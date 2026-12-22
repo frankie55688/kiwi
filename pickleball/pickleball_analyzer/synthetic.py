@@ -140,7 +140,7 @@ def _home(side, x_slot, at_kitchen):
     return np.array([x_slot, NET_Y + y_off if side == NEAR else NET_Y - y_off])
 
 
-def simulate_match(n_rallies: int = 4, seed: int = 7) -> Timeline:
+def simulate_match(n_rallies: int = 4, seed: int = 7, shots_range: tuple[int, int] = (5, 9)) -> Timeline:
     rng = np.random.default_rng(seed)
     tl = Timeline()
     t = 0.5
@@ -149,7 +149,9 @@ def simulate_match(n_rallies: int = 4, seed: int = 7) -> Timeline:
     serving_team = NEAR
     for r in range(n_rallies):
         ending = endings[r % len(endings)]
-        n_shots = int(rng.integers(5, 9))
+        n_shots = int(rng.integers(shots_range[0], shots_range[1]))
+        if ending == "kitchen_fault":
+            n_shots = max(n_shots, 7)
         t = _simulate_rally(tl, t, serving_team, server_right=(r % 2 == 0), n_shots=n_shots,
                             ending=ending, rng=rng)
         winner = tl.rallies[-1]["winner"]
@@ -215,6 +217,12 @@ def _simulate_rally(tl: Timeline, t: float, serving: str, server_right: bool, n_
         elif last and ending == "winner":
             target = np.array([rng.choice([1.5, 18.5]), 12.0 if opp == FAR else 32.0])
             T = 0.6
+        elif i >= 4 and rng.random() < 0.22 and not (i + 1 == kitchen_fault_shot):
+            # speed-up：又平又快地打向對手（對方多半會截擊 → counter / block）
+            d = rng.uniform(10, 15)
+            target = np.array([rng.uniform(3, 17), NET_Y - d if opp == FAR else NET_Y + d])
+            T = float(rng.uniform(0.42, 0.55))
+            contact[2] = max(contact[2], 2.6)
         else:  # 第三拍放小球 / dink：落在對方廚房
             d = rng.uniform(2.0, 5.5)
             target = np.array([rng.uniform(3, 17), NET_Y - d if opp == FAR else NET_Y + d])
@@ -232,7 +240,8 @@ def _simulate_rally(tl: Timeline, t: float, serving: str, server_right: bool, n_
         tl.key(partner, t + 0.9, _home(side, COURT_WIDTH - home[0], advance))
 
         # ---- 對方的處理方式
-        volley = (not last) and i >= 3 and (rng.random() < 0.35 or i + 1 == kitchen_fault_shot)
+        fast = T < 0.6 and not last
+        volley = (not last) and i >= 3 and (rng.random() < (0.8 if fast else 0.3) or i + 1 == kitchen_fault_shot)
         if last:
             fb = bounce_flight(fl, t + T)
             tl.flights.append(fb)
@@ -260,7 +269,7 @@ def _simulate_rally(tl: Timeline, t: float, serving: str, server_right: bool, n_
             fb = bounce_flight(fl, t + T)
             tl.flights.append(fb)
             tl.bounces.append({"t": t + T, "xy": fb.p0[:2].tolist()})
-            tc = t + T + 1.15 * fb.v0[2] / G_FTPS2
+            tc = t + T + 1.0 * fb.v0[2] / G_FTPS2
             fb.t1 = tc
             cpt = fb.pos(tc)
         # 接球者：對方離擊球點最近的球員
@@ -345,10 +354,16 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
     if not writer.isOpened():
         raise RuntimeError(f"無法寫入影片 {path}")
     ball_gt = []
+    players_gt = {p: [] for p in (1, 2, 3, 4)}
+    noise_bank = [rng.normal(0, noise, (cam.height, cam.width, 3)).astype(np.int16) for _ in range(6)] \
+        if noise > 0 else []
     for i in range(n):
         t = i / fps
         img = static.copy()
         players = sorted((1, 2, 3, 4), key=lambda p: tl.player_pos(p, t)[1])
+        if i % 5 == 0:
+            for p in (1, 2, 3, 4):
+                players_gt[p].append([i, *map(float, tl.player_pos(p, t))])
         b = tl.ball(t)
         far_players = [p for p in players if tl.player_pos(p, t)[1] < NET_Y]
         near_players = [p for p in players if p not in far_players]
@@ -365,7 +380,7 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
             cv2.circle(img, (int(round(uv[0])), int(round(uv[1]))), r, BALL_COLOR, -1, cv2.LINE_AA)
             ball_gt.append([i, float(uv[0]), float(uv[1]), *map(float, b)])
         if noise > 0:
-            img = np.clip(img + rng.normal(0, noise, img.shape), 0, 255).astype(np.uint8)
+            img = np.clip(img.astype(np.int16) + noise_bank[i % len(noise_bank)], 0, 255).astype(np.uint8)
         writer.write(img)
     writer.release()
 
@@ -382,13 +397,14 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
         "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
         "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
         "ball": ball_gt,
+        "players": players_gt,
     }
     return gt
 
 
 def generate(video_path: str, gt_path: str | None = None, n_rallies: int = 4, seed: int = 7,
-             fps: float = 30.0) -> dict:
-    tl = simulate_match(n_rallies=n_rallies, seed=seed)
+             fps: float = 30.0, shots_range: tuple[int, int] = (5, 9)) -> dict:
+    tl = simulate_match(n_rallies=n_rallies, seed=seed, shots_range=shots_range)
     gt = render_video(tl, video_path, fps=fps, seed=seed)
     if gt_path:
         with open(gt_path, "w") as f:
