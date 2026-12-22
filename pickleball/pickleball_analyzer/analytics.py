@@ -58,6 +58,15 @@ def _net_crossing(rt: RallyTrack, f0: int, f1: int):
     return None, None
 
 
+def _min_height(rt: RallyTrack, f0: int, f1: int) -> float:
+    zs = []
+    for seg in rt.segments:
+        a, b = max(seg.start, f0), min(seg.end, f1)
+        if b > a:
+            zs.append(seg.pos(np.linspace(a, b, 20) / seg.fps)[:, 2].min())
+    return float(min(zs)) if zs else np.inf
+
+
 def _flight_speed(rt: RallyTrack, f0: int, f1: int) -> float:
     """擊球後到下一個事件的平均球速 (ft/s)：沿擬合弧線的路徑長 / 時間，比單點速度穩定。"""
     if f1 <= f0:
@@ -168,13 +177,26 @@ def build_rally(rt: RallyTrack, players: dict, fps: float, partial: bool = False
         bounces = [b for b in rt.events if b.kind == "bounce" and ev.frame < b.frame <= nxt]
         prev_bounces = [b for b in rt.events if b.kind == "bounce" and
                         (hits[k - 1].frame if k else -1) < b.frame < ev.frame]
-        speed = _flight_speed(rt, ev.frame, (bounces[0].frame if bounces else nxt)) * FTPS_TO_MPH
+        f_end = bounces[0].frame if bounces else nxt
+        speed = _flight_speed(rt, ev.frame, f_end) * FTPS_TO_MPH
+        # 健全性：路徑速度不應遠大於「起點→終點直線距離 / 時間」（重建抖動會灌高路徑長）
+        end_ev = next((e for e in rt.events if e.frame == f_end), None)
+        if end_ev is not None and f_end > ev.frame:
+            chord = np.linalg.norm(end_ev.pos - ev.pos) / ((f_end - ev.frame) / fps) * FTPS_TO_MPH
+            speed = min(speed, 1.25 * chord + 3.0)
+        speed = min(speed, 75.0)  # 職業比賽極限附近；超過幾乎一定是重建誤差
         clearance, _ = _net_crossing(rt, ev.frame, nxt)
+        nxt_side = side_of(hits[k + 1].pos[1]) if k + 1 < len(hits) else None
+        if clearance is not None and clearance < 0 and nxt_side is not None and nxt_side != side:
+            clearance = None  # 球確實過網但重建出負的過網高度：數值不可靠，不顯示
         apex = _apex(rt, ev.frame, nxt)
         landing = bounces[0].pos[:2] if bounces else None
         lands_kitchen = landing is not None and in_kitchen(*landing) and side_of(landing[1]) != side
         foot_kd = kitchen_distance(foot[1], side) if foot is not None else None
-        volley = k > 0 and not prev_bounces
+        # 截擊：上一拍到這一拍之間沒有落地。漏偵測的落地會讓弧線在中途貼近地面，
+        # 所以也要求重建的飛行最低點離地 > 0.5 ft，避免誤判截擊（進而誤判雙彈跳/廚房犯規）
+        in_air_min = _min_height(rt, hits[k - 1].frame + 2, ev.frame - 2) if k > 0 else 0.0
+        volley = k > 0 and not prev_bounces and in_air_min > 0.5
         shot = {
             "n": k + 1,
             "frame": int(ev.frame),
@@ -185,6 +207,7 @@ def build_rally(rt: RallyTrack, players: dict, fps: float, partial: bool = False
             "foot": [round(float(c), 2) for c in foot] if foot is not None else None,
             "speed_mph": round(speed, 1),
             "net_clearance_in": None if clearance is None else round(clearance, 2),
+            "in_air_min_ft": round(float(min(in_air_min, 99.0)), 2),
             "apex_ft": round(apex, 2),
             "volley": bool(volley),
             "off_kitchen_ft": None if foot_kd is None else round(float(foot_kd), 2),
@@ -224,8 +247,18 @@ def judge(rally: dict, players: dict) -> dict:
         lx, ly = serve["landing"]
         if not (x0 - 0.1 <= lx <= x1 + 0.1 and y0 - 0.1 <= ly <= y1 + 0.1):
             faults.append({"shot": 1, "side": serving, "type": "serve_fault"})
-    for s in ([] if partial else shots[1:3]):  # 雙彈跳規則：接發與第三拍必須先落地
-        if s["volley"]:
+    # 拍數編號可信的前綴：一旦出現「兩拍之間落地兩次以上」或「同側連續擊球」，代表中間漏拍，
+    # 後面的拍數就不可信，依拍數的規則（雙彈跳）不能再套用
+    reliable = len(shots)
+    for k in range(1, len(shots)):
+        a, b = shots[k - 1], shots[k]
+        nb = sum(1 for x in rally["bounces"] if a["frame"] < x["frame"] < b["frame"])
+        if nb >= 2 or a["side"] == b["side"]:
+            reliable = k
+            break
+    for s in ([] if partial else shots[1:min(3, reliable)]):  # 雙彈跳規則：接發與第三拍必須先落地
+        # 證據要夠強才判：職業比賽幾乎不會犯這條，漏偵測一次落地遠比真的犯規常見
+        if s["volley"] and s.get("in_air_min_ft", 0) > 1.5:
             faults.append({"shot": s["n"], "side": s["side"], "type": "two_bounce_fault"})
     for s in shots:
         if s["volley"] and s["off_kitchen_ft"] is not None and s["off_kitchen_ft"] < 0:
@@ -272,7 +305,8 @@ def player_stats(rallies: list[dict], player_tracks: dict, fps: float) -> dict:
             steps = np.linalg.norm(np.diff(sm, axis=0), axis=1)
             dist = float(steps[gaps <= 3].sum())
         side = side_of(float(np.median(pts[:, 1]))) if len(pts) else None
-        kitchen_time = float(np.mean([in_kitchen(x, y) for x, y in pts])) if len(pts) else 0.0
+        # 「網前時間」：站在廚房區內或廚房線後 3 ft 以內（職業雙打的主要站位）
+        kitchen_time = float(np.mean([abs(y - 22.0) <= 7.0 + 3.0 and 0 <= x <= 20 for x, y in pts])) if len(pts) else 0.0
         my = [s for r in rallies for s in r["shots"] if s["player"] == pid]
         types: dict[str, int] = {}
         for s in my:

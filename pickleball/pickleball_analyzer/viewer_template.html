@@ -307,12 +307,25 @@ function drawBallAndArc(f) {
   }
   return b;
 }
+// 標籤避讓：同一幀已放置的方框，新方框若重疊就往上/下挪
+let placed = [];
+function place(x, y, w, h) {
+  const hit = (a) => placed.some(b => a.x < b.x + b.w + 6 && b.x < a.x + a.w + 6 && a.y < b.y + b.h + 6 && b.y < a.y + a.h + 6);
+  let r = { x, y, w, h };
+  for (let i = 0; i < 10 && hit(r); i++) {
+    const up = { x, y: y - (i + 1) * (h * 0.5 + 6), w, h }, dn = { x, y: y + (i + 1) * (h * 0.5 + 6), w, h };
+    if (up.y > 6 && !hit(up)) { r = up; break; }
+    if (dn.y + h < cam.H - 6 && !hit(dn)) { r = dn; break; }
+  }
+  placed.push(r); return r;
+}
 function callout(anchor, x, y, lines, color) {
   const pa = proj(anchor); if (!pa) return;
   ctx.font = "600 22px system-ui, sans-serif"; const big = ctx.measureText(lines[1]).width;
   ctx.font = "12px ui-monospace, monospace"; const sm = Math.max(ctx.measureText(lines[0]).width, ctx.measureText(lines[2] || "").width);
   const w = Math.max(big, sm) + 28, h = lines[2] ? 74 : 56;
-  const bx = Math.min(Math.max(8, x - w / 2), cam.W - w - 8), by = Math.min(Math.max(8, y), cam.H - h - 8);
+  const pr = place(Math.min(Math.max(8, x - w / 2), cam.W - w - 8), Math.min(Math.max(8, y), cam.H - h - 8), w, h);
+  const bx = pr.x, by = pr.y;
   ctx.strokeStyle = color; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(pa[0], pa[1]);
   ctx.lineTo(bx + w / 2, by + (by > pa[1] ? 0 : h)); ctx.stroke();
   ctx.beginPath(); ctx.arc(pa[0], pa[1], 6, 0, 7); ctx.stroke();
@@ -339,6 +352,7 @@ function render() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   setupCamera(W, H);
   const f = frame(), r = rally(), k = currentShotIndex(), s = r.shots[k];
+  placed = [];
   drawCourt();
   // 依深度排序：遠的先畫；網子放在中間
   for (const pid in D.player_tracks) { const xy = playerAt(pid, f); if (xy) drawPlayer(+pid, xy, f, false, -1); }
@@ -363,9 +377,10 @@ function render() {
     const al = Math.min(1, (1.6 - age) * 2), col = TYPE_COLOR[s.type] || "#3ee6c0", txt = s.type.toUpperCase();
     ctx.globalAlpha = al; ctx.font = "800 15px system-ui, sans-serif"; const tw = ctx.measureText(txt).width;
     ctx.font = "12px ui-monospace, monospace"; const sw = ctx.measureText(s.speed_mph.toFixed(1) + " MPH").width; const w = Math.max(tw, sw) + 22;
-    ctx.fillStyle = "rgba(8,12,16,.85)"; roundRect(ph[0] - w / 2, ph[1] - 40, w, 40, 7); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.textAlign = "center"; ctx.fillStyle = col; ctx.font = "800 15px system-ui, sans-serif"; ctx.fillText(txt, ph[0], ph[1] - 22);
-    ctx.fillStyle = "#e6ebf0"; ctx.font = "12px ui-monospace, monospace"; ctx.fillText(s.speed_mph.toFixed(1) + " MPH", ph[0], ph[1] - 7);
+    const lr = place(ph[0] - w / 2, ph[1] - 40, w, 40), cx = lr.x + w / 2, cy = lr.y + 40;
+    ctx.fillStyle = "rgba(8,12,16,.85)"; roundRect(lr.x, lr.y, w, 40, 7); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.textAlign = "center"; ctx.fillStyle = col; ctx.font = "800 15px system-ui, sans-serif"; ctx.fillText(txt, cx, cy - 22);
+    ctx.fillStyle = "#e6ebf0"; ctx.font = "12px ui-monospace, monospace"; ctx.fillText(s.speed_mph.toFixed(1) + " MPH", cx, cy - 7);
     ctx.textAlign = "left"; ctx.globalAlpha = 1; } }
   if (holo) { ctx.fillStyle = "rgba(62,230,192,.9)"; ctx.font = "700 13px ui-monospace, monospace";
     ctx.fillText(`● HOLODECK FREEZE · SHOT ${String(k + 1).padStart(2, "0")} · ${REASON[r.reason] || r.reason}`, 16, 26); }
@@ -462,7 +477,7 @@ function buildTables() {
   $("rallies").innerHTML = "<tr><th>回合</th><th>發球方</th><th>拍數</th><th>時長 (s)</th><th>勝方</th><th>原因</th><th>比分 近-遠</th></tr>" +
     R.map((r, i) => `<tr><td>${i + 1}</td><td>${r.serving ?? "—"}</td><td>${r.shots.length}</td><td>${r.duration_s}</td><td style="color:${teamColor(r.winner)}">${r.winner ?? "—"}</td><td class="reason">${REASON[r.reason] || r.reason}</td><td>${r.score_after.near}-${r.score_after.far}</td></tr>`).join("");
   const S = D.player_stats;
-  $("pstats").innerHTML = "<tr><th>球員</th><th>隊</th><th>擊球</th><th>截擊</th><th>均速 mph</th><th>最快 mph</th><th>移動 ft</th><th>廚房區 %</th><th>犯規</th><th>主要球路</th></tr>" +
+  $("pstats").innerHTML = "<tr><th>球員</th><th>隊</th><th>擊球</th><th>截擊</th><th>均速 mph</th><th>最快 mph</th><th>移動 ft</th><th>網前 %</th><th>犯規</th><th>主要球路</th></tr>" +
     D.players.map(p => { const s = S[p.id] || {}; const top = Object.entries(s.shot_types || {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k}×${v}`).join(", ");
       return `<tr><td style="color:${p.color}">${p.name}</td><td>${p.team}</td><td>${s.shots ?? 0}</td><td>${s.volleys ?? 0}</td><td>${s.avg_speed_mph ?? "—"}</td><td>${s.max_speed_mph ?? "—"}</td><td>${s.distance_ft ?? "—"}</td><td>${s.kitchen_time_pct ?? "—"}</td><td>${s.faults ?? 0}</td><td style="text-align:left">${top}</td></tr>`; }).join("");
   $("shots").innerHTML = "<tr><th>回合.拍</th><th>球員</th><th>球路</th><th>mph</th><th>過網 in</th><th>最高 ft</th><th>離廚房 ft</th><th>落點</th></tr>" +

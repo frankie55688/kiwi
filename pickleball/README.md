@@ -78,7 +78,7 @@ python -m pickleball_analyzer viewer out/replay.json -o viewer.html
    - 廚房區截擊犯規。
    - 界內/界外、掛網。
    - 傳統發球得分制計分。
-   - 球員的移動距離、站在廚房區的時間比例、球種分布。
+   - 球員的移動距離、站在網前（廚房線後 3 ft 內）時間比例、球種分布。
 
 ## 準確度（合成比賽，`evaluate`，誤差容忍 ±3 幀）
 

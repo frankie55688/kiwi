@@ -93,6 +93,7 @@ def _fit_all(P, traj, fps, bounds):
 
 def reconstruct_rally(P, traj, fps, s, e, min_seg=4, merge_px=2.5, drag_c=0.3,
                      noise_px=1.0, bounce_tol=1.25, bounce_abs=2.0, anchor_fn=None, anchor_w=1.5) -> RallyTrack:
+
     cands = candidate_events(traj, s, e, abs_thr=2.0 * 30 / fps)
     # 遮擋造成的空白中間可能藏著事件：把空白中點也當候選（多餘的會被合併掉）
     nan = np.isnan(traj[s:e + 1, 0])
@@ -185,46 +186,57 @@ def reconstruct_rally(P, traj, fps, s, e, min_seg=4, merge_px=2.5, drag_c=0.3,
 
 
 def _repair_missing_hits(P, traj, fps, bounds, segs, ground, drag_c, min_seg):
-    """回合結構修補：球在 S 側落地後，下一個事件必須是 S 側的擊球。
+    """回合結構修補：用比賽規則找出「一定漏了一拍」的地方，搜尋並補上。
 
-    若下一個事件是另一側的落地/擊球，或球在空中飛了很久才結束，代表中間漏了一拍
-    （落地後很快被擊回時，兩段弧線在影像上容易被當成一條）。在兩事件之間搜尋
-    最佳的新交界，若新交界在 S 側、方向反轉且誤差明顯下降，就補上這一拍。
+    1. 球在 S 側落地後，下一個事件必須是 S 側的擊球。
+    2. 兩個相鄰的擊球不能在同一側（每一拍都要過網），中間一定漏了對面那一拍。
+    3. 球在空中飛很久才結束（> 0.6 s 且之前剛落地）也代表漏拍。
+    在兩事件之間搜尋最佳的新交界，若它在該有的那一側、方向反轉且誤差明顯下降，就補上。
     """
-    from .court import side_of
+    from .court import other_side, side_of
 
     def side_at(i):
         return side_of(segs[i].p0[1])
 
     i = 1
-    while i < len(bounds) - 1:
-        if i not in ground:
-            i += 1
-            continue
-        S = side_at(i)
+    guard = 0
+    while i < len(bounds) - 1 and guard < 60:
+        guard += 1
         j = i + 1
-        nxt_ok = j < len(bounds) - 1 and j not in ground and side_at(j) == S
-        long_end = j == len(bounds) - 1 and (bounds[j] - bounds[i]) > 0.6 * fps
-        if nxt_ok or not (j < len(bounds) - 1 or long_end):
+        last = len(bounds) - 1
+        need = None
+        if i in ground:
+            S = side_at(i)
+            nxt_ok = j < last and j not in ground and side_at(j) == S
+            long_end = j == last and (bounds[j] - bounds[i]) > 0.6 * fps
+            if not nxt_ok and (j < last or long_end):
+                need = S
+        elif j < last and j not in ground and side_at(j) == side_at(i):
+            need = other_side(side_at(i))
+        if need is None or bounds[j] - bounds[i] < 2 * min_seg:
             i += 1
             continue
         base = segs[i].rmse_px
         best = None
-        for f in range(bounds[i] + min_seg, bounds[j] - min_seg + 1):
+        step = 1 if bounds[j] - bounds[i] < 40 else 2
+        for f in range(bounds[i] + min_seg, bounds[j] - min_seg + 1, step):
             nb = bounds[:i + 1] + [f] + bounds[i + 1:]
             ng = {k if k <= i else k + 1 for k in ground}
             trial = fit_chain(P, traj, fps, nb, drag_c=drag_c, ground_knots=ng)
             cost = trial[i].rmse_px + trial[i + 1].rmse_px
             if best is None or cost < best[0]:
                 best = (cost, f, nb, ng, trial)
+        accepted = False
         if best is not None:
             cost, f, nb, ng, trial = best
             t = f / fps
             vin, vout = trial[i].vel(t), trial[i + 1].vel(t)
             kp = trial[i + 1].p0
-            if (cost < 0.7 * base and _reversed(vin, vout) and side_of(kp[1]) == S and 0.3 < kp[2] < 10):
+            if (cost < 0.7 * base and _reversed(vin, vout) and side_of(kp[1]) == need and 0.3 < kp[2] < 10):
                 bounds, ground, segs = nb, ng, trial
-        i += 1
+                accepted = True
+        if not accepted:
+            i += 1
     return bounds, segs, ground
 
 

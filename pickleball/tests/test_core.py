@@ -64,6 +64,7 @@ def test_event_detection_on_synthetic_track(tmp_path, synth_cam):
 
 def _shot(n, side, volley=False, kd=2.0, landing=None, frame=0):
     return {"n": n, "side": side, "volley": volley, "off_kitchen_ft": kd, "landing": landing,
+            "in_air_min_ft": 3.0 if volley else 0.0,
             "contact": [15.0, 44.0 if side == "near" else 0.0, 2.0], "frame": frame}
 
 
