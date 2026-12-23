@@ -93,6 +93,11 @@ def _detector(k):
     return _S["det"][k]
 
 
+def _people_seen(frames) -> float:
+    """偵測器在幾張畫面裡通常找到幾個球員。"""
+    return float(np.median([len(_detector(0)(f)) for f in frames]))
+
+
 def _detect(batch, colors):
     """每幀 → (編號, 機位, 球的候選, 球員偵測 | None, 對齊變換 | None)。"""
     out, sc = [], _S["scene"]
@@ -189,11 +194,16 @@ def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: 
 
 def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: int | None = None, progress=None,
            people_hz: float = 10.0) -> Raw:
-    workers = workers or min(8, os.cpu_count() or 1)
+    workers, auto = workers or min(8, os.cpu_count() or 1), detector == "auto"
     detector = prepare(detector)
     courts = [v.cal.court for v in scene.views]
     ball_px = [_ball_px(c, info.size)[0] for c in courts]
-    pool = make_pool(workers, (scene, ball_px, detector, [v.samples for v in scene.views] if detector == "motion" else None))
+    start = lambda kind: make_pool(workers, (scene, ball_px, kind, [v.samples for v in scene.views] if kind == "motion" else None))
+    pool = start(detector)
+    if auto and detector != "motion" and pool.submit(_people_seen, scene.views[0].samples[::6][:5]).result() < 1.5:
+        pool.shutdown()  # 模型認不出人（動畫、人太小）：改找場上和背景不一樣的東西
+        detector = "motion"
+        pool = start(detector)
     tell = progress or (lambda f: None)
     try:
         gap = max(2, int(round(info.fps / 15)))

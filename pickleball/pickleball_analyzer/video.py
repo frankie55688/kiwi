@@ -29,6 +29,8 @@ class VideoInfo:
     timed: bool = True  # 時間戳可用
     first: int = 0  # 從檔案的第幾幀開始分析
     crop: tuple[int, int, int, int] | None = None  # 黑邊以內的範圍 (x0, y0, x1, y1)，原始影片的像素
+    source: tuple[int, int] | None = None  # 原始影片的大小
+    start_s: float = 0.0  # 時間格 0 是檔案的第幾秒
 
     def prepare(self, f: np.ndarray) -> np.ndarray:
         """原始影片的一幀 → 分析用的影像（裁掉黑邊、縮放）。"""
@@ -119,7 +121,10 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
     d = np.diff(ts)
     good = d[(d > 1e-4) & (d < 0.5)]
     timed = len(good) > 0.5 * len(d)
-    file_fps = 1.0 / float(np.median(good)) if timed else nominal
+    file_fps = nominal
+    if timed:  # 有些格式的時間戳只精確到毫秒（17、17、16…），所以取「正常間隔」的平均，不能只看中位數
+        mid = float(np.median(good))
+        file_fps = 1.0 / float(np.mean(good[np.abs(good - mid) < 0.2 * mid + 0.0012]))
     real = np.concatenate(series)
     real = real[np.isfinite(real)]
     moved = real[real >= 3]
@@ -129,11 +134,12 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
         ratio, src = cadence([c < _dup_level(change) for c in series], file_fps)
     elif abs(fps / file_fps - 1) > 0.03 and fps < file_fps:
         ratio = fps / file_fps
+    source = (W, H)
     if crop:
         W, H = crop[2] - crop[0], crop[3] - crop[1]
     scale = min(1.0, max_width / max(W, H))
     return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, count if end else max(count, len(real)), float(file_fps),
-                     float(ratio), change, timed, first, crop)
+                     float(ratio), change, timed, first, crop, source, float(ts[0]) if timed else first / nominal)
 
 
 def _dup_level(change: float) -> float:

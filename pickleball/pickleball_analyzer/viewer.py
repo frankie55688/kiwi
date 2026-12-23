@@ -13,8 +13,8 @@ import os
 TEMPLATE = os.path.join(os.path.dirname(__file__), "web", "viewer.html")
 
 
-def render_viewer(result: dict, note: str = "", autoplay: bool = True) -> str:
-    """note：顯示在「說明」分頁最上面的一段話（例如資料來源）。"""
+def render_viewer(result: dict, note: str = "", autoplay: bool = True, video: str | None = None, back: str | None = None) -> str:
+    """note：顯示在「說明」分頁最上面的一段話（例如資料來源）。video：原影片的網址（可以和 3D 畫面疊著比對）。back：回上一頁的網址。"""
     with open(TEMPLATE, encoding="utf-8") as f:
         page = f.read()
     raw = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
@@ -23,7 +23,7 @@ def render_viewer(result: dict, note: str = "", autoplay: bool = True) -> str:
     title = html.escape(meta.get("title") or "匹克球 3D 回放")
     desc = html.escape(f"匹克球比賽的 3D 重建回放：{summary.get('rallies', 0)} 回合、{summary.get('shots', 0)} 拍，"
                        "每一拍的球速、過網高度、擊球點與落點，可以自由換視角觀看。")
-    options = json.dumps({"auto": autoplay}) + ";window.__NOTE__=" + json.dumps(note, ensure_ascii=False).replace("</", "<\\/")
+    options = json.dumps({"auto": autoplay, **{k: v for k, v in (("video", video), ("back", back)) if v}}).replace("</", "<\\/") + ";window.__NOTE__=" + json.dumps(note, ensure_ascii=False).replace("</", "<\\/")
     return (page.replace("__TITLE__", title, 1).replace("__DESC__", desc, 1)
             .replace("<script id=\"replay\"", f"<script>window.__OPTS__={options}</script>\n<script id=\"replay\"", 1)
             .replace("__DATA__", data, 1))

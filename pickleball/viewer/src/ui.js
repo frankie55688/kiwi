@@ -17,15 +17,15 @@ const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>
 const colorOf = (side) => `var(--${side})`;
 
 export class UI {
-  constructor(root, replay, act) {
-    this.R = replay; this.act = act; this.root = root; this.tab = "log"; this.filter = 0;
+  constructor(root, replay, act, opts = {}) {
+    this.R = replay; this.act = act; this.root = root; this.opts = opts; this.tab = "log"; this.filter = 0;
     const m = replay.meta, multi = replay.rallies.length > 1;
     this.scored = replay.rallies.some((r) => r.serving && r.score_after && r.score_after.near + r.score_after.far > 0) && !replay.rallies.some((r) => r.partial && r.i === 0);
-    const cams = MODES.concat(m.cameras && m.cameras[0] && m.cameras[0].P ? [["origin", "原機位"]] : []);
+    const cams = MODES.concat(m.cameras && m.cameras[0] && m.cameras[0].P ? [["origin", "原機位"], ...(opts.video ? [["video", "疊上原片"]] : [])] : []);
     root.innerHTML = `
       <section id="stage" aria-label="3D 球場"><video id="vid" playsinline muted hidden></video><canvas id="gl"></canvas>
         <div id="over"><svg id="ink" aria-hidden="true"></svg><div id="cals"></div>
-          <div class="bug"><div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored ? "" : "hidden"}>0</b></div>
+          <div class="bug">${opts.back ? `<a class="bk" href="${esc(opts.back)}" aria-label="回到分析清單"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg></a>` : ""}<div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored ? "" : "hidden"}>0</b></div>
             <div class="rl"><span data-k="rl"></span></div></div>
           <div class="tag" data-k="tag"></div>
           <div class="end off"><strong></strong><span></span></div>
@@ -105,7 +105,8 @@ export class UI {
     return `<div class="txt">${window.__NOTE__ ? `<p>${esc(window.__NOTE__)}</p>` : ""}<h3>這些數字怎麼來的</h3><p>程式從一般影片裡找出球場線、球和球員，算出攝影機的位置，再用拋體運動（重力、空氣阻力、彈跳）和匹克球規則，解出每一刻球在三度空間的位置。人物動作來自影片裡的骨架。</p>
       <dl>${row("攝影機", `<span class="n">${cams || "—"}</span> 個機位，球場線吻合 <span class="n">${c.lines_matched == null ? "—" : Math.round(c.lines_matched * 100)}</span>%`)}${row("球可見", `<span class="n">${m.ball_visible == null ? "—" : Math.round(m.ball_visible * 100)}</span>% 的畫面`)}${row("軌跡誤差", `<span class="n">${rm.length ? (rm.reduce((a, b) => a + b, 0) / rm.length).toFixed(2) : "—"}</span> 像素（投影回影片）`)}${row("更新率", `每秒 <span class="n">${Math.round(m.fps || 0)}</span> 格`)}</dl>
       <h3>可信度</h3><p>標籤上的 ± 是程式估計的一個標準差。單一攝影機看「深度」最不準，所以擊球點前後的位置誤差比左右、高低大；落點因為有地面可以對照，通常準得多。球的轉速沒有量測，畫面上的旋轉只是示意。看不清楚的項目會顯示「—」，不會猜。</p>
-      <h3>和原影片比對</h3><p>選擇你手機裡的同一支影片，3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>
+      <h3>和原影片比對</h3>${this.opts.video ? `<p>3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。</p><p><button class="btn" data-cam="video">疊上原片</button></p>` : `<p>選擇你手機裡的同一支影片，3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>`}
+      ${this.opts.back ? `<h3>原始數據</h3><p><a class="btn" href="shots.csv">下載逐拍數據（CSV）</a></p>` : ""}
       <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到導播。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p></div>`;
   }
 
@@ -142,7 +143,7 @@ export class UI {
   set(key, on, icon) { const b = this.root.querySelector(`[data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
   text(key, s) { this.root.querySelector(`[data-a=${key}]`).textContent = s; }
   playing(on) { const b = this.set("play", null, on ? "pause" : "play"); b.setAttribute("aria-label", on ? "暫停" : "播放"); }
-  camera(k) { this.tag.style.opacity = 1; clearTimeout(this.tagT); if (k === "auto") this.tagT = setTimeout(() => { this.tag.style.opacity = 0; }, 2200); for (const b of this.root.querySelectorAll("[data-cam]")) b.setAttribute("aria-pressed", b.dataset.cam === k); this.tag.textContent = k ? (MODES.find((m) => m[0] === k) || [0, "原機位"])[1] + (k === "auto" ? "鏡頭" : "") : "自由視角"; }
+  camera(k) { this.tag.style.opacity = 1; clearTimeout(this.tagT); if (k === "auto") this.tagT = setTimeout(() => { this.tag.style.opacity = 0; }, 2200); for (const b of this.root.querySelectorAll("[data-cam]")) b.setAttribute("aria-pressed", b.dataset.cam === k); this.tag.textContent = k === "video" ? "原片比對" : k ? (MODES.find((m) => m[0] === k) || [0, "原機位"])[1] + (k === "auto" ? "鏡頭" : "") : "自由視角"; }
 
   /** 量測標籤：[{x, y, html, big, ax, ay, w}]，自動錯開 */
   callouts(list, W, H) {

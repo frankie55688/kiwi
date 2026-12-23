@@ -28,7 +28,7 @@ from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, NET_HEIGHT_CENTER, NET_
 from .physics import G_FTPS2
 
 DRAG_K = 0.0125  # ½ρCdA/m（1/ft）。匹克球：直徑約 74 mm、26 g、Cd≈0.42
-E_Z, E_XY = 0.64, 0.76  # 落地：垂直恢復係數（官方規格：78 吋落下彈起 30–34 吋）、水平速度保留比例
+E_Z = 0.71  # 落地的垂直恢復係數：真實轉播 50 個落地點平均 0.72（官方規格 78 吋落下彈起 30–34 吋 → 較快的 20 ft/s 約 0.64）
 
 
 @dataclass
@@ -294,19 +294,30 @@ def _meet(m, C, c, mu, var):
     return m2, 0.5 * (C2 + np.swapaxes(C2, 1, 2)), c + 0.5 * (d * y).sum(1)
 
 
-_BE = np.array([E_XY, E_XY, -E_Z])
-_BQ = np.array([5.5, 5.5, 3.0]) ** 2  # 反彈速度的變異數
+_KEEP_SD, _SIDE_SD, _UP_SD = 0.15, 1.8, 2.0  # 反彈：沿飛行方向保留比例的誤差、側向與垂直速度的誤差 (ft/s)
 
 
-def _bounce(m, C, c, var_z):
-    """落地：z = 0；v_out = E·v_in + 雜訊。"""
+def _rebound(v):
+    """落地前後的速度比 (..., 3)。地面摩擦沿著飛行方向作用：球落得越陡，水平速度掉得越多（係數由真實轉播量得）。
+
+    摩擦只會讓球沿原方向變慢，幾乎不會把球推向側邊；所以在畫面上看得準的那個分量，也決定了看不準的深度分量。
+    """
+    steep = (1 + E_Z) * np.abs(v[..., 2]) / np.maximum(np.hypot(v[..., 0], v[..., 1]), 1.0)
+    keep = 1.0 - 0.38 * np.minimum(steep, 1.25)
+    return np.stack([keep, keep, np.full_like(keep, -E_Z)], -1)
+
+
+def _bounce(m, C, c, var_z, gain):
+    """落地：z = 0；v_out = 速度比 · v_in + 雜訊（主要沿著飛行方向）。"""
     S = C[:, 2, 2] + var_z
     K = C[:, :, 2] / S[:, None]
     m2 = m - K * m[:, 2:3]
     C2 = C - K[:, :, None] * C[:, None, 2]
-    B = np.concatenate([np.ones(3), _BE])
-    C2 = C2 * B[:, None] * B
-    C2[:, [3, 4, 5], [3, 4, 5]] += _BQ
+    B = np.concatenate([np.ones_like(gain), gain], 1)
+    C2 = C2 * B[:, :, None] * B[:, None, :]
+    h = np.clip(m[:, 3:5], -80, 80)
+    C2[:, 3:5, 3:5] += _KEEP_SD**2 * h[:, :, None] * h[:, None, :]
+    C2[:, [3, 4, 5], [3, 4, 5]] += np.square([_SIDE_SD, _SIDE_SD, _UP_SD])
     return m2 * B, C2, c + 0.5 * m[:, 2] ** 2 / S
 
 
@@ -743,7 +754,8 @@ class RallyDecoder:
 
         every = np.arange(len(m))
         # ---- 落地
-        mb, Cb, cb = _bounce(m, loosen(every, vin * (1 - _BE)), cx, 0.06**2 + (st * E_Z * vin[:, 2]) ** 2)
+        gain = _rebound(vin)
+        mb, Cb, cb = _bounce(m, loosen(every, vin * (1 - gain)), cx, 0.06**2 + (st * E_Z * vin[:, 2]) ** 2, gain)
         landed = np.where(mb[:, 1] > NET_Y, 0, 1)
         own = after_hit & (landed == side)
         dead = own | after_bounce | self.lab_dead[src]
@@ -913,7 +925,12 @@ class _Refiner:
         if kind == "bounce":
             r.append(B[..., 2:3] / 0.05)
             if A is not None and C is not None:
-                r.append((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) / np.sqrt(_BQ))
+                vi = self.v_in(A, B, i - 1)
+                v0 = vi.reshape(-1, 3)[0]  # 權重與速度比取自目前的估計，不隨微擾改變
+                h = max(np.hypot(v0[0], v0[1]), 1e-6)
+                u, d = v0[:2] / h, self.v_out(B, C, i) - _rebound(v0) * vi
+                r.append(np.stack([(d[..., 0] * u[0] + d[..., 1] * u[1]) / np.hypot(_KEEP_SD * h, _SIDE_SD),
+                                   (d[..., 1] * u[0] - d[..., 0] * u[1]) / _SIDE_SD, d[..., 2] / _UP_SD], -1))
         elif kind == "hit":
             mu, w = self.d._hit_prior(lab % self.d.H, self.ev[i][0], i == 0)
             w = np.sqrt(w)

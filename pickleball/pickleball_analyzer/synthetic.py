@@ -181,11 +181,22 @@ def _launch_over_net(t, p0, target, T, k, lift, side, margin):
 
 
 def bounce_flight(f, t_bounce: float, rng=None) -> Flight:
-    """落地反彈。官方規格：球從 78 吋落下反彈 30–34 吋 → 垂直恢復係數約 0.62–0.66。"""
+    """落地反彈：薄殼球 + 庫侖摩擦。
+
+    垂直恢復係數隨撞擊速度下降（官方規格 78 吋落下彈起 30–34 吋 → 20 ft/s 時約 0.64；真實轉播 15 ft/s 時約 0.72）。
+    水平方向：抓地後的速度比是 0.6 + 0.4·(旋轉/速度)，但摩擦力最多只能改變 μ(1+e)|vz|，抓不住就一路滑。
+    """
     p, v = f.pos(t_bounce), f.vel(t_bounce)
     p[2] = 0.0
-    e, fr, kick = (0.64, 0.75, 0.0) if rng is None else (rng.uniform(0.58, 0.71), rng.uniform(0.62, 0.88), rng.normal(0, 0.7))
-    return Flight(t_bounce, np.inf, p, np.array([fr * v[0] + kick, fr * v[1], -e * v[2]]), f.k)
+    de, mu, top, cork = (0.0, 0.42, 0.0, 0.0) if rng is None else (rng.normal(0, 0.035), rng.uniform(0.32, 0.5), rng.normal(-0.1, 0.3), rng.normal(0, 0.12))
+    e = float(np.clip(0.64 + 0.016 * (20.0 + v[2]) + de, 0.52, 0.84))
+    h = max(float(np.hypot(v[0], v[1])), 1e-6)
+    u, side = v[:2] / h, np.array([-v[1], v[0]]) / h
+    grip, most = (1 + e) * -v[2] * mu, 0.6 + 0.4 * (top - 1.6 * f.lift)
+    along = float(np.clip(most * h, h - grip, h + grip))
+    across = float(np.clip(0.4 * cork * h, -0.4 * grip, 0.4 * grip))
+    out = along * u + across * side
+    return Flight(t_bounce, np.inf, p, np.array([out[0], out[1], -e * v[2]]), f.k)
 
 
 # ---------------------------------------------------------------- 比賽模擬

@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>匹克球分析</title>
+<meta name="theme-color" content="#060e1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="匹克球分析">
+<link rel="icon" href="/static/icon.png">
+<link rel="apple-touch-icon" href="/static/icon.png">
+<style>
+@font-face{font-family:"Barlow Condensed";font-weight:600;font-display:swap;src:url(/static/bc-SemiBold.woff2) format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:700;font-display:swap;src:url(/static/bc-Bold.woff2) format("woff2")}
+:root{--ink:#eaf1f9;--mute:#93a7bf;--dim:#64798f;--bg:#060e1a;--panel:#0b1728;--raise:#11213a;--line:rgba(160,200,255,.14);--near:#ff7a66;--far:#35d3c2;--ball:#e8ff3c;--num:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;color-scheme:dark}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;padding-bottom:max(40px,env(safe-area-inset-bottom))}
+button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:2px solid var(--ball);outline-offset:2px}
+[hidden]{display:none!important}
+.n{font-family:var(--num);font-weight:600;font-variant-numeric:tabular-nums lining-nums}
+.wrap{width:min(1120px,100%);margin:0 auto;padding:0 max(16px,env(safe-area-inset-left))}
+header{position:relative;height:min(46vh,390px);min-height:280px;overflow:hidden}
+#hero{position:absolute;inset:0;width:100%;height:100%;display:block}
+header:after{content:"";position:absolute;inset:auto 0 0;height:60%;background:linear-gradient(transparent,rgba(6,14,26,.86) 56%,var(--bg));pointer-events:none}
+header .wrap{position:absolute;inset:auto 0 18px;z-index:1}
+h1{font-size:clamp(29px,7.6vw,46px);line-height:1.22;font-weight:700;letter-spacing:.01em;text-wrap:balance}
+header p{color:#bccbdc;margin-top:6px;max-width:34em;text-wrap:pretty}
+main,main>div{display:grid;gap:18px;align-items:start}main>*{min-width:0}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+label.t{display:block;font-size:14px;color:var(--mute);margin-bottom:6px}
+.in{display:flex;background:#071120;border:1px solid var(--line);border-radius:9px;transition:border-color .15s}
+.in:focus-within{border-color:var(--ball)}
+.in input{flex:1;min-width:0;height:50px;padding:0 14px;background:none;border:0;font-size:16px;outline:0}
+input::placeholder{color:#64798f}
+.in button{flex:none;padding:0 16px;color:var(--ball);font-weight:600;font-size:15px}
+.or{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:14px;margin:13px 0}.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+.pick{position:relative;display:flex;align-items:center;gap:14px;min-height:72px;padding:12px 16px;border:1px dashed rgba(160,200,255,.32);border-radius:9px;cursor:pointer;transition:background .15s,border-color .15s}
+.pick:hover,.pick.over{background:rgba(232,255,60,.06);border-color:var(--ball)}
+.pick svg{flex:none;width:32px;height:32px;stroke:var(--ball);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.pick strong{display:block;line-height:1.35}.pick small{color:var(--mute);font-size:14px}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick:focus-within{outline:2px solid var(--ball);outline-offset:2px}
+#clip video{display:block;width:100%;max-height:44vh;border-radius:9px;background:#000}
+.trim{position:relative;height:52px;margin:12px 13px 4px;touch-action:none;user-select:none;-webkit-user-select:none}
+.trim canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:4px;background:#0a1526}
+.trim .out{position:absolute;top:0;bottom:0;background:rgba(6,14,26,.76)}
+.trim .sel{position:absolute;top:0;bottom:0;border:solid var(--ball);border-width:3px 0}
+.trim .h{position:absolute;top:0;bottom:0;width:44px;margin-left:-22px;cursor:ew-resize;display:grid;place-items:center}
+.trim .h:before{content:"";width:14px;height:100%;background:var(--ball);border-radius:4px}
+.trim .h:after{content:"";position:absolute;width:2px;height:18px;background:#1c2500}
+.trim .now{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
+.said{display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:14px;padding:4px 2px 0}.said b{color:var(--ink);font-weight:600}
+.span{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.span .in input{height:46px}
+.go{display:block;width:100%;height:54px;margin-top:16px;border-radius:9px;background:var(--ball);color:#141b00;font-weight:700;font-size:18px;transition:transform .1s,filter .15s}
+.go:hover{filter:brightness(1.07)}.go:active{transform:scale(.985)}.go:disabled{filter:saturate(.25) brightness(.7);cursor:default}
+.lnk{color:var(--mute);font-size:14px;min-height:44px;padding:0 4px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--dim)}.lnk:hover{color:var(--ink)}
+.bad{color:#ffb3a6;font-size:15px;margin-top:12px;text-wrap:pretty}
+h2{font-size:18px;font-weight:700;margin:0 0 10px}
+.view{position:relative;aspect-ratio:16/9;border-radius:9px;overflow:hidden;background:#071120 radial-gradient(120% 90% at 50% 100%,#12305a,transparent)}
+.view img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .6s}.view img.on{opacity:1}
+.view .scan{position:absolute;inset:0;background:linear-gradient(90deg,transparent 0,rgba(232,255,60,.16) 49%,rgba(232,255,60,.75) 50%,transparent 50.4%) 0 0/200% 100%;animation:scan 3.6s linear infinite;mix-blend-mode:screen}
+@keyframes scan{from{background-position:100% 0}to{background-position:-100% 0}}
+a.view{color:inherit;text-decoration:none}.view p{position:absolute;left:0;right:0;bottom:0;padding:26px 14px 10px;background:linear-gradient(transparent,rgba(4,9,18,.88));font-size:15px}
+.pb{height:6px;border-radius:3px;background:var(--raise);overflow:hidden;margin:14px 0 10px}.pb i{display:block;height:100%;background:var(--ball);border-radius:3px;transition:width .8s cubic-bezier(.3,.7,.3,1)}
+.pr{display:flex;align-items:baseline;gap:12px}.pr .n{font-size:34px;font-weight:700;line-height:1}.pr span:last-child{color:var(--mute);font-size:15px}
+.steps{display:flex;gap:6px;padding:0;margin:14px 0 2px;list-style:none;font-size:13px;color:var(--dim)}
+.steps li{flex:1;border-top:3px solid var(--raise);padding-top:6px;line-height:1.4}.steps .ok{border-color:rgba(232,255,60,.45);color:var(--mute)}.steps .on{border-color:var(--ball);color:var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.item{position:relative;display:flex;gap:14px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
+.item:first-of-type{border-top:0}
+.item .im{flex:none;width:104px;aspect-ratio:16/9;border-radius:6px;background:#0a1830 center/cover;position:relative;overflow:hidden}
+.item a.main{color:inherit;text-decoration:none;flex:1;min-width:0}.item a.main:before{content:"";position:absolute;inset:0}
+.item strong{display:block;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.item small{display:block;color:var(--mute);font-size:14px;line-height:1.5}.item small .n{color:var(--ink);font-size:17px}
+.item.er small{color:#ffb3a6}
+.item .x{position:relative;flex:none;min-width:44px;height:44px;color:var(--dim);font-size:14px}.item .x:hover{color:var(--ink)}
+.item .x svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;vertical-align:middle}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 2px}.stats div{background:var(--raise);border-radius:8px;padding:9px 12px 8px}.stats .n{display:block;font-size:30px;font-weight:700;line-height:1.1}.stats small{font-size:15px;font-weight:600;margin-left:2px}.stats span:last-child{color:var(--mute);font-size:13px}
+a.go{display:grid;place-items:center;text-decoration:none}
+details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:#bccbdc;list-style:none}details summary::-webkit-details-marker{display:none}details summary:before{content:"";width:8px;height:8px;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(-45deg);margin:0 12px 0 3px;transition:transform .2s}details[open] summary:before{transform:rotate(45deg)}
+details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin:5px 0}
+.foot{color:var(--dim);font-size:13px;margin-top:22px;text-align:center;text-wrap:balance}
+@media(min-width:900px){header{height:410px}header .wrap{inset:auto 0 26px}main{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px}.box{padding:20px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header><canvas id="hero" aria-hidden="true"></canvas><div class="wrap"><h1>把比賽影片變成 3D 回放</h1><p>自動找出球場、球和球員，還原每一拍的球速、過網高度與落點。</p></div></header>
+<main class="wrap">
+  <form class="box" id="form" novalidate>
+    <div id="byLink"><label class="t" for="url">影片連結</label>
+      <div class="in"><input id="url" type="url" inputmode="url" placeholder="貼上 YouTube、Instagram… 連結" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" id="paste" hidden>貼上</button></div>
+      <div class="or">或</div></div>
+    <label class="pick" id="pick"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6.500" width="26" height="19" rx="3.500"/><path d="M13.500 12v8l6.500-4z"/></svg><span><strong>選擇影片檔</strong><small>手機錄影、螢幕錄影都可以</small></span><input id="file" type="file" accept="video/*,.mov,.mkv"></label>
+    <div id="clip" hidden><video id="vid" playsinline muted controls preload="metadata"></video>
+      <div class="trim" id="trim"><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="now"></div>
+        <div class="h" data-h="a" role="slider" tabindex="0" aria-label="起點"></div><div class="h" data-h="b" role="slider" tabindex="0" aria-label="終點"></div></div>
+      <div class="said"><span id="len"></span><span id="eta"></span></div>
+      <button type="button" class="lnk" id="other">換一支影片</button></div>
+    <details id="part"><summary>只分析其中一段</summary><div class="span" style="margin-top:4px"><div><label class="t" for="a">從</label><div class="in"><input id="a" inputmode="numeric" placeholder="1:20" autocomplete="off"></div></div><div><label class="t" for="b">到</label><div class="in"><input id="b" inputmode="numeric" placeholder="1:50" autocomplete="off"></div></div></div></details>
+    <p class="bad" id="err" role="alert" hidden></p>
+    <button class="go" id="go">開始分析</button>
+  </form>
+  <div>
+    <section class="box" id="now" aria-live="polite" hidden></section>
+    <section class="box" id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
+    <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>一次一兩個回合最快：每 10 秒的影片大約要算 1 分鐘。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>
+  </div>
+</main>
+<p class="foot wrap">影片和結果只存在這台電腦裡。請只分析你有權使用的影片。</p>
+<script>
+"use strict";
+const $ = (s, e = document) => e.querySelector(s), esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const about = (s) => (s < 50 ? `${Math.max(5, Math.ceil(s / 5) * 5)} 秒` : s < 3000 ? `${Math.max(1, Math.round(s / 60))} 分鐘` : `${(s / 3600).toFixed(1)} 小時`);
+const api = async (path, body) => { const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-App": "pickle.replay" }, body: JSON.stringify(body) }), d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || "連不到分析程式，請確認電腦上的程式還開著。"); return d; };
+const fail = (e) => { const p = $("#err"); p.hidden = !e; p.textContent = e ? e.message || e : ""; };
+
+// ---- 表單
+let file = null, busy = false, trim = null, pace = 5.5; // pace：每秒影片要算幾秒
+$("#paste").hidden = !(navigator.clipboard && navigator.clipboard.readText);
+$("#paste").onclick = async () => { try { $("#url").value = (await navigator.clipboard.readText()).trim(); } catch { $("#url").focus(); } };
+$("#file").onchange = (e) => e.target.files[0] && choose(e.target.files[0]);
+$("#other").onclick = () => { drop(); $("#file").click(); };
+const pick = $("#pick");
+for (const k of ["dragenter", "dragover"]) document.addEventListener(k, (e) => { e.preventDefault(); pick.classList.add("over"); });
+for (const k of ["dragleave", "drop"]) document.addEventListener(k, (e) => { e.preventDefault(); pick.classList.remove("over"); });
+document.addEventListener("drop", (e) => { const f = [...e.dataTransfer.files].find((q) => q.type.startsWith("video/") || /\.(mov|mp4|mkv|webm|avi|m4v)$/i.test(q.name)); if (f) choose(f); });
+
+function drop() { if (file) URL.revokeObjectURL($("#vid").src); file = null; trim = null; $("#vid").removeAttribute("src"); $("#clip").hidden = true; $("#byLink").hidden = pick.hidden = $("#part").hidden = false; $("#file").value = ""; }
+function choose(f) {
+  fail(); file = f; const v = $("#vid"); v.src = URL.createObjectURL(f); $("#clip").hidden = false; $("#byLink").hidden = pick.hidden = $("#part").hidden = true; $("#trim").hidden = true; $("#len").textContent = f.name; $("#eta").textContent = "";
+  v.onloadedmetadata = () => { if (!Number.isFinite(v.duration) || v.duration < 2) return; trim = { a: 0, b: v.duration, n: v.duration }; $("#trim").hidden = false; v.currentTime = Math.min(0.1, v.duration / 2); paint(); strip(v.src, v.duration, v.videoWidth / v.videoHeight); };
+}
+function paint() {
+  if (!trim) return; const P = (x) => `${(100 * x) / trim.n}%`, q = (s) => $(s, $("#trim"));
+  q("[data-h=a]").style.left = P(trim.a); q("[data-h=b]").style.left = P(trim.b); q("[data-o=a]").style.cssText = `left:0;width:${P(trim.a)}`; q("[data-o=b]").style.cssText = `right:0;width:${P(trim.n - trim.b)}`; q(".sel").style.cssText = `left:${P(trim.a)};width:${P(trim.b - trim.a)}`;
+  for (const k of ["a", "b"]) { const h = q(`[data-h=${k}]`); h.setAttribute("aria-valuemin", 0); h.setAttribute("aria-valuemax", Math.round(trim.n)); h.setAttribute("aria-valuenow", Math.round(trim[k])); h.setAttribute("aria-valuetext", mmss(trim[k])); }
+  const s = trim.b - trim.a; $("#len").innerHTML = `${mmss(trim.a)} – ${mmss(trim.b)}，<b>${s < 60 ? `${s.toFixed(0)} 秒` : mmss(s)}</b>`; $("#eta").textContent = `約需 ${about(s * pace + 15)}`;
+}
+function move(k, t) { const gap = Math.min(2, trim.n / 2); trim[k] = k === "a" ? clamp(t, 0, trim.b - gap) : clamp(t, trim.a + gap, trim.n); const v = $("#vid"); v.pause(); v.currentTime = trim[k]; paint(); }
+for (const h of document.querySelectorAll(".trim .h")) {
+  const k = h.dataset.h; h.onpointerdown = (e) => { e.preventDefault(); h.setPointerCapture(e.pointerId); h.focus({ preventScroll: true }); };
+  h.onpointermove = (e) => { if (!h.hasPointerCapture(e.pointerId) || !trim) return; const r = $("#trim").getBoundingClientRect(); move(k, (trim.n * (e.clientX - r.left)) / r.width); };
+  h.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1, PageDown: -10, PageUp: 10 }[e.key]; if (d && trim) { e.preventDefault(); move(k, trim[k] + d); } };
+}
+$("#vid").ontimeupdate = () => { const v = $("#vid"); if (trim) { $(".trim .now").style.left = `${(100 * v.currentTime) / trim.n}%`; if (!v.paused && v.currentTime > trim.b) v.pause(); } };
+/** 時間軸上的縮圖 */
+async function strip(src, dur, ratio) {
+  const c = $(".trim canvas"), w = (c.width = c.clientWidth * 2), h = (c.height = 104), g = c.getContext("2d"), v = document.createElement("video"), step = Math.max(40, h * (ratio || 1.8)), n = Math.min(12, Math.ceil(w / step)); v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = src;
+  for (let i = 0; i < n && file; i++) {
+    const ok = await new Promise((r) => { const t = setTimeout(() => r(false), 2500); v.onseeked = () => { clearTimeout(t); r(true); }; v.onerror = () => { clearTimeout(t); r(false); }; v.currentTime = Math.min(dur - 0.05, ((i + 0.5) * dur) / n); });
+    if (!ok) return; try { const sw = Math.min(v.videoWidth, (v.videoHeight * (w / n)) / h); g.drawImage(v, (v.videoWidth - sw) / 2, 0, sw, v.videoHeight, (i * w) / n, 0, w / n + 1, h); } catch { return; }
+  }
+}
+
+$("#form").onsubmit = async (e) => {
+  e.preventDefault(); if (busy) return; fail(); const go = $("#go"); busy = go.disabled = true;
+  try {
+    if (file) await upload(go); else { if (!$("#url").value.trim()) { $("#url").focus(); throw new Error("先貼上影片連結，或選一支影片。"); } go.textContent = "加入中…"; await api("/api/jobs", { url: $("#url").value, start: $("#a").value, end: $("#b").value }); $("#url").value = ""; }
+    drop(); $("#a").value = $("#b").value = ""; await refresh(); $("#now").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (x) { fail(x); }
+  busy = go.disabled = false; go.textContent = "開始分析";
+};
+function upload(go) {
+  return new Promise((res, rej) => {
+    const x = new XMLHttpRequest(), all = !trim || (trim.a < 0.05 && trim.b > trim.n - 0.05); x.open("POST", "/api/upload"); x.setRequestHeader("X-App", "pickle.replay"); x.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    if (!all) { x.setRequestHeader("X-Start", trim.a.toFixed(2)); x.setRequestHeader("X-End", trim.b.toFixed(2)); }
+    x.upload.onprogress = (e) => { go.textContent = e.lengthComputable ? `上傳中 ${Math.round((100 * e.loaded) / e.total)}%` : "上傳中…"; };
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status < 300 ? res(d) : rej(new Error(d.error || "上傳失敗，請再試一次。")); }; x.onerror = () => rej(new Error("上傳中斷了。請確認手機和電腦連著同一個 Wi-Fi，再試一次。")); x.send(file);
+  });
+}
+
+// ---- 進度與紀錄
+const STEPS = [["download", "下載"], ["track", "球與球員"], ["pose", "動作骨架"], ["decode", "還原球路"], ["done", "完成"]], SAY = { done: "正在整理結果", download: "正在下載影片", track: "正在找出球場線、球和球員", pose: "正在重建每位球員的動作", decode: "正在用物理和規則解出 3D 球路" };
+let shown = null, flip = 0, timer = 0, watching = new Set(), keep = "";
+const DONE = (j) => { const r = j.result || {}, c = []; if (r.rallies === 0) return "沒有找到完整的來回"; c.push(`<span class="n">${r.rallies}</span> 回合`, `<span class="n">${r.shots}</span> 拍`); if (r.top_mph) c.push(`最快 <span class="n">${Math.round(r.top_mph * 1.609)}</span> km/h`); return c.join("　"); };
+
+function running(j) {
+  const box = $("#now"), steps = STEPS.filter(([k]) => k !== "download" || j.source === "link"), at = steps.findIndex(([k]) => k === j.stage);
+  if (shown !== j.id || box.dataset.s !== "run") {
+    shown = j.id; box.dataset.s = "run"; flip = 0; box.hidden = false;
+    box.innerHTML = `<div class="view"><img alt=""><img alt=""><div class="scan"></div><p></p></div><div class="pb"><i style="width:0"></i></div><div class="row"><div class="pr"><span class="n"></span><span></span></div><button class="lnk" data-do="cancel" data-id="${j.id}">取消</button></div><ol class="steps">${steps.map(([, n]) => `<li>${n}</li>`).join("")}</ol>`;
+  }
+  $(".view p", box).textContent = j.state === "queued" ? "排隊中，等前一支影片分析完" : SAY[j.stage] || "準備中"; $(".pb i", box).style.width = `${100 * j.progress}%`; $(".pr .n", box).textContent = `${Math.round(100 * j.progress)}%`;
+  const rest = j.progress > 0.06 && j.elapsed > 6 ? (j.elapsed / j.progress) * (1 - j.progress) : 0; $(".pr span:last-child", box).textContent = rest ? `大約還要 ${about(rest)}` : esc(j.title || "");
+  $(".steps", box).childNodes.forEach((li, i) => { li.className = i < at ? "ok" : i === at ? "on" : ""; }); document.title = `${Math.round(100 * j.progress)}% 分析中`;
+  if (j.previews) { // 輪流播放已經有的預覽圖
+    const im = box.querySelectorAll(".view img"), k = flip % j.previews, a = im[flip % 2], b = im[(flip + 1) % 2]; flip++; const src = `/r/${j.id}/preview${k}.jpg`;
+    if (a.getAttribute("src") !== src) { a.onload = () => { a.classList.add("on"); b.classList.remove("on"); }; a.src = src; } else { a.classList.add("on"); b.classList.remove("on"); }
+  }
+}
+function finished(j) {
+  const box = $("#now"), r = j.result || {}; shown = j.id; if (box.dataset.s === "end" + j.id) return; box.dataset.s = "end" + j.id; box.hidden = false; document.title = "分析完成";
+  if (j.state !== "done") { box.innerHTML = `<h2>${j.state === "canceled" ? "已取消" : "這支影片沒有分析成功"}</h2><p class="bad" style="margin-top:0">${esc(j.message)}</p><button class="go" data-do="retry" data-id="${j.id}">再試一次</button>`; return; }
+  const cell = (v, u, n) => `<div><span class="n">${v}${u ? `<small>${u}</small>` : ""}</span><span>${n}</span></div>`;
+  box.innerHTML = `<a class="view" style="display:block" href="/r/${j.id}/" aria-label="觀看 3D 回放">${j.previews ? `<img class="on" alt="" src="/r/${j.id}/preview${j.previews - 1}.jpg">` : ""}<p><strong>${esc(j.title)}</strong></p></a>
+    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? Math.round(r.top_mph * 1.609) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}`;
+}
+function when(t) { const d = new Date(t * 1000), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; }
+async function refresh() {
+  clearTimeout(timer); let jobs; try { ({ jobs } = await api("/api/jobs")); } catch (e) { timer = setTimeout(refresh, 4000); if (shown) $(".pr span:last-child", $("#now")) && ($(".pr span:last-child", $("#now")).textContent = "連線中斷，重新連線中…"); return; }
+  const live = jobs.filter((j) => j.state === "running" || j.state === "queued").sort((a, b) => a.created - b.created); live.forEach((j) => watching.add(j.id));
+  const paced = jobs.filter((j) => j.result && j.result.clip_s > 3); if (paced.length) { pace = paced.slice(0, 5).reduce((s, j) => s + j.result.processing_s / j.result.clip_s, 0) / Math.min(5, paced.length); }
+  const top = live.find((j) => j.state === "running") || live[0], last = !top && jobs.find((j) => watching.has(j.id));
+  if (top) running(top); else if (last) finished(last); else { $("#now").hidden = true; shown = null; }
+  const rest = jobs.filter((j) => j !== top && j !== last), html = rest.map((j) => {
+    const ok = j.state === "done", wait = j.state === "queued" || j.state === "running";
+    return `<div class="item ${ok || wait ? "" : "er"}"><div class="im" ${j.previews ? `style="background-image:url(/r/${j.id}/preview${j.previews - 1}.jpg)"` : ""}></div><${ok ? `a class="main" href="/r/${j.id}/"` : 'div class="main" style="flex:1;min-width:0"'}><strong>${esc(j.title || j.url)}</strong><small>${ok ? DONE(j) : wait ? "排隊中" : esc(j.message)}</small><small>${when(j.created)}</small></${ok ? "a" : "div"}><button class="x" data-do="delete" data-id="${j.id}" aria-label="刪除"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></button></div>`;
+  }).join(""); if (html !== keep) { keep = html; $("#list").innerHTML = html; } $("#past").hidden = !rest.length; $("#tips").hidden = rest.length > 2;
+  timer = setTimeout(refresh, document.hidden ? 5000 : live.length ? 1200 : 8000);
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-do]"); if (!b) return; const { do: act, id } = b.dataset;
+  if (act === "delete" && !b.dataset.sure) { b.dataset.sure = 1; const was = b.innerHTML; b.textContent = "刪除？"; b.style.color = "#ffb3a6"; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.innerHTML = was; b.style.color = ""; } }, 3000); return; }
+  if (act === "delete") watching.delete(id); b.disabled = true; try { await api(`/api/jobs/${id}/${act}`, {}); } catch (x) { fail(x); } keep = ""; $("#now").dataset.s = ""; refresh();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+refresh();
+
+// ---- 首頁動畫：一段真的由影片還原出來的來回
+(() => {
+  const E = [[0,4.3,3.1,.1,0],[.25,2.6,-6.2,1.7,2],[1.36,2.9,40,.1,0],[1.66,2.8,45.2,2.3,1],[2.66,6.6,16,.1,0],[3.03,7.8,11.2,2.3,2],[3.88,3.3,28.7,.1,0],[4.16,2.7,31.4,1.7,1],[4.97,7.2,16,.1,0],[5.34,8.8,12.3,1.4,2],[6.06,10.9,29.1,2.2,1],[6.78,7.6,14.4,.1,0],[6.86,7.4,13.7,.2,2],[7.78,16.6,27.7,.1,0],[8.04,17.7,30.3,1.8,1],[8.8,17.4,14.8,.5,2],[9.76,3.5,25.4,.1,0],[10.11,2,26.7,1.7,1],[10.89,9.6,15.5,.1,0],[11.31,10.8,13.8,1.3,2],[12.11,11.2,26.9,.1,0],[12.36,11.3,29.6,1.8,1],[13.13,7.3,15.5,.7,2],[13.96,16.8,27.6,.1,0],[14.21,18.5,29.2,1.9,1],[15.05,6.3,15.3,.1,0],[15.12,5.7,14.4,.6,2],[16.08,16.6,28,.1,0],[16.35,18.8,28.9,2.1,1],[17,18.5,15.9,1.4,2],[17.96,2.3,26.2,.1,0],[18.3,-.4,26.9,1.4,1],[19.15,16.9,16.5,.1,0],[19.38,19.7,15.6,1.7,2],[20.15,5.9,26.1,.1,0],[20.51,2.8,28.6,1.4,1],[21.35,6.6,15.6,.1,0],[21.7,6.3,14,1.5,2],[22.44,11.2,42.4,.1,0]];
+  const c = $("#hero"), g = c.getContext("2d"), still = matchMedia("(prefers-reduced-motion:reduce)").matches, T = E[E.length - 1][0]; let w = 0, h = 0, cam;
+  const size = () => { const d = Math.min(2, devicePixelRatio || 1); w = c.clientWidth; h = c.clientHeight; c.width = w * d; c.height = h * d; g.setTransform(d, 0, 0, d, 0, 0); };
+  const at = (t) => { let i = 0; while (i < E.length - 2 && E[i + 1][0] <= t) i++; const a = E[i], b = E[i + 1], d = b[0] - a[0], s = clamp(t - a[0], 0, d), u = s / d; return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u + 15 * s * (d - s)]; };
+  const look = (t) => { const a = 0.42 * Math.sin(t * 0.09) + 0.35, wide = w > 700, R = wide ? 37 : 44, eye = [10 + R * Math.sin(a), 22 + R * Math.cos(a), wide ? 13.5 : 19], to = [10, 21, wide ? 3.4 : -1.5], f = eye.map((v, i) => to[i] - v), n = Math.hypot(...f); f.forEach((v, i) => (f[i] = v / n)); const m = Math.hypot(f[0], f[1]), r = [-f[1] / m, f[0] / m, 0], up = [-f[2] * r[1], f[2] * r[0], f[0] * r[1] - f[1] * r[0]]; cam = { eye, f, r: r.map((v) => -v), up: up.map((v) => v * Math.sign(up[2] || 1)), k: (wide ? 0.62 : 1.02) * w, y: h * (wide ? 0.44 : 0.4) }; };
+  const P = (p) => { const d = p.map((v, i) => v - cam.eye[i]), z = d[0] * cam.f[0] + d[1] * cam.f[1] + d[2] * cam.f[2]; return [w * 0.5 + (cam.k * (d[0] * cam.r[0] + d[1] * cam.r[1])) / z, cam.y - (cam.k * (d[0] * cam.up[0] + d[1] * cam.up[1] + d[2] * cam.up[2])) / z, z]; };
+  const poly = (a, close) => { g.beginPath(); a.forEach((p, i) => { const q = P(p); i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]); }); close && g.closePath(); };
+  const ring = (x, y, r, col, a) => { g.globalAlpha = a; g.strokeStyle = col; g.lineWidth = 1.6; poly(Array.from({ length: 28 }, (_, i) => [x + r * Math.cos(i * 0.2244), y + r * Math.sin(i * 0.2244), 0]), true); g.stroke(); g.globalAlpha = 1; };
+  function draw(ms) {
+    if (c.clientWidth !== w || c.clientHeight !== h) size(); if (!w) return; const now = ms / 1000, t = still ? 7.3 : (now % (T + 1.6)); look(still ? 0 : now); g.clearRect(0, 0, w, h);
+    g.fillStyle = "#0e2a55"; poly([[0, 0, 0], [20, 0, 0], [20, 44, 0], [0, 44, 0]], true); g.fill(); g.fillStyle = "#17538a"; poly([[0, 15, 0], [20, 15, 0], [20, 29, 0], [0, 29, 0]], true); g.fill();
+    g.strokeStyle = "rgba(226,238,252,.82)"; g.lineWidth = 1.5; g.lineJoin = "round"; for (const a of [[[0, 0, 0], [20, 0, 0], [20, 44, 0], [0, 44, 0], [0, 0, 0]], [[0, 15, 0], [20, 15, 0]], [[0, 29, 0], [20, 29, 0]], [[10, 0, 0], [10, 15, 0]], [[10, 29, 0], [10, 44, 0]]]) { poly(a); g.stroke(); }
+    for (const [s, x, y, , k] of E) { const u = t - s; if (u > 0 && u < 1.1) ring(x, y, (k ? 1.7 : 0.5) + u * (k ? 1.3 : 2), k === 1 ? "#ff7a66" : k === 2 ? "#35d3c2" : "#e8ff3c", 0.8 * (1 - u / 1.1)); }
+    const net = () => { g.fillStyle = "rgba(180,205,235,.13)"; poly([[-1, 22, 0], [21, 22, 0], [21, 22, 3], [10, 22, 2.83], [-1, 22, 3]], true); g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 2; poly([[-1, 22, 3], [10, 22, 2.83], [21, 22, 3]]); g.stroke(); }, b = at(Math.min(t, T)), behind = b[1] < 22; if (!behind) net();
+    if (t < T + 0.8) {
+      g.lineCap = "round"; const N = 44; for (let i = 1; i < N; i++) { const u = i / N, a = t - 1.15 * (1 - u), q = t - 1.15 * (1 - (i - 1) / N); if (q < 0 || a > T) continue; const A = P(at(q)), B = P(at(a)); g.strokeStyle = `rgba(232,255,60,${0.75 * u * u})`; g.lineWidth = 0.8 + 3.2 * u; g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); g.stroke(); }
+      const s = P([b[0], b[1], 0]), q = P(b); g.fillStyle = "rgba(2,8,18,.5)"; g.beginPath(); g.ellipse(s[0], s[1], 7, 3, 0, 0, 7); g.fill(); const r = (cam.k * 0.26) / q[2]; g.shadowColor = "#e8ff3c"; g.shadowBlur = 18; g.fillStyle = "#f2ff8a"; g.beginPath(); g.arc(q[0], q[1], Math.max(3.2, r), 0, 7); g.fill(); g.shadowBlur = 0;
+    }
+    if (behind) net(); if (!still) requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw); if (still) addEventListener("resize", () => draw(0));
+})();
+</script>
+</body>
+</html>

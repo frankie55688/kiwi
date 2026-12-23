@@ -129,8 +129,8 @@ def _keypoints(kps: dict, keys: np.ndarray, g: int, cam: np.ndarray, reach: int)
 
 
 def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float = 25.0, kind: str = "full", workers: int | None = None,
-           progress=None) -> dict[int, RawPose]:
-    """在 spans（幀的範圍）裡，每秒 hz 次估計每位球員的骨架。"""
+           progress=None, watch=None) -> dict[int, RawPose]:
+    """在 spans（幀的範圍）裡，每秒 hz 次估計每位球員的骨架。watch(幀編號, 影像)：每處理一幀呼叫一次（給預覽用）。"""
     from .vision import make_pool
 
     landmark_model(kind)  # 先下載好，避免每個工作行程各下載一次
@@ -165,6 +165,8 @@ def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float =
             if g >= trk.n or not want[g] or trk.dup[g] or g - last < step:
                 continue
             last = g
+            if watch:
+                watch(g, frame)
             H = trk.moves.get(g)
             for p, boxes in trk.boxes.items():
                 if not np.isfinite(boxes[g, 0]):

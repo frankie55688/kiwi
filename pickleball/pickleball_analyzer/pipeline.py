@@ -19,6 +19,7 @@ from .physics import cubic
 from .sync import estimate_delays, to_world_time
 from .view import find_views
 from .vision import Tracks, track
+from .visualize import annotate_video, court_image, tracking_image
 
 TEAM_COLORS = {NEAR: "#ff3d8b", FAR: "#3ee6c0"}
 
@@ -41,12 +42,14 @@ def analyze(
     start: float = 0.0,
     end: float | None = None,
     skeletons: bool = True,
+    preview=None,
 ) -> dict:
     """影片 → 分析結果（dict，與 replay.json 內容相同）。start、end：只分析這一段（秒）。
 
     court：影像中的球場四角（原始影片的像素座標）；沒給就自動從球場線找。
     skeletons：要不要多跑一輪逐人的 3D 骨架（擊球者、擊球點、腳的位置會準很多，時間大約加倍）。
     progress(stage, fraction)：stage 為 "track" | "pose" | "decode" | "done"。
+    preview(image)：分析途中拿到幾張預覽圖（球場校正、追蹤結果）。
     """
     t_start = time.time()
     report = progress or (lambda *_: None)
@@ -57,6 +60,9 @@ def analyze(
     main = scene.views[0]
     cal, camera = main.cal, main.cal.camera
     report("track", 0.02)
+    if preview:
+        for v in scene.views:
+            preview(court_image(v.clean, v.cal.court))
     cadence = f"（檔案 {info.file_fps:.2f} fps，含重複幀）" if info.ratio < 1 else ""
     say(f"[1/4] 約 {info.n} 幀，{info.fps:.2f} fps{cadence}，{info.size[0]}x{info.size[1]}；"
         f"相機 f={camera.focal:.0f}px，位置 {np.round(camera.center, 1)} ft")
@@ -76,7 +82,8 @@ def analyze(
         pad = int(0.5 * trk.fps)
         spans = [(a - pad, b + pad) for a, b in visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam)]
         try:
-            trk.skeletons = pose.detect(info, trk, spans, workers=workers, progress=lambda f: report("pose", f))
+            trk.skeletons = pose.detect(info, trk, spans, workers=workers, progress=lambda f: report("pose", f),
+                                        watch=preview and _snapshots(trk, preview))
         except (OSError, RuntimeError, ValueError, cv2.error) as e:  # 沒有模型、不能下載
             trk.skeletons = {}
             say(f"      略過骨架：{str(e)[:160]}")
@@ -98,7 +105,8 @@ def analyze(
     for k in np.where(np.abs(delays) >= 0.5)[0]:
         say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
     result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": trk.n,
-                      "image_size": list(info.size), "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
+                      "image_size": list(info.size), "source": {"size": list(info.source), "crop": list(info.crop) if info.crop else None, "start_s": round(info.start_s, 3)},
+                      "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
                       "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
                                    "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
                                    "delay_s": round(float(delays[k] / trk.fps), 4),  # 影片時間 = 回放時間 + delay_s
@@ -119,12 +127,23 @@ def analyze(
 
         write_viewer(result, os.path.join(out_dir, "viewer.html"))
         if annotate:
-            from .visualize import annotate_video
-
             annotate_video(info, trk, result, os.path.join(out_dir, "annotated.mp4"))
     report("done", 1.0)
     say(f"[4/4] 完成（{time.time() - t_start:.1f}s）" + (f" → {out_dir}" if out_dir else ""))
     return result
+
+
+def _snapshots(trk: Tracks, preview, every: float = 2.5, most: int = 24):
+    """挑幾個看得到球的瞬間，把追蹤結果畫出來。"""
+    state = {"next": 0, "count": 0}
+    gap = max(int(every * trk.fps), int(np.isfinite(trk.ball[:, 0]).sum() / most))
+
+    def watch(g, frame):
+        if g >= state["next"] and state["count"] < most and np.isfinite(trk.ball[g, 0]):
+            state.update(next=g + gap, count=state["count"] + 1)
+            preview(tracking_image(frame, trk, g))
+
+    return watch
 
 
 def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,

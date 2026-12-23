@@ -1,0 +1,496 @@
+"""網頁服務：在手機或電腦的瀏覽器貼上影片連結、或上傳影片，看著進度跑完，直接打開 3D 回放。
+
+  python -m pickleball_analyzer serve          # 只有這台電腦能開
+  python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能開（掃終端機裡的 QR code）
+
+只用標準函式庫。每支影片在獨立的行程裡分析：可以隨時取消，出錯也不會影響網頁。結果都留在自己的電腦上。
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from dataclasses import asdict, dataclass, field
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from .fetch import FetchError, fetch, is_link, parse_time
+
+WEB = os.path.join(os.path.dirname(__file__), "web")
+VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpg", ".mpeg", ".ts", ".3gp")
+SPAN = {"download": (0.0, 0.12), "track": (0.12, 0.5), "pose": (0.5, 0.84), "decode": (0.84, 0.99), "done": (1.0, 1.0)}  # 各階段佔整體進度
+MARK = "@@progress "  # 分析行程印出進度時的行首
+
+
+@dataclass
+class Job:
+    id: str
+    title: str
+    source: str  # "link" | "file"
+    url: str = ""
+    file: str = ""  # 影片檔名（在這個工作的資料夾裡）
+    start: float | None = None  # 要分析原影片的哪一段（秒）
+    end: float | None = None
+    cut: list | None = None  # 從連結下載回來的檔案裡，要分析的是哪一段
+    state: str = "queued"  # queued | running | done | error | canceled
+    stage: str = ""
+    progress: float = 0.0
+    message: str = ""
+    created: float = field(default_factory=time.time)
+    began: float | None = None
+    ended: float | None = None
+    result: dict | None = None
+    previews: int = 0
+
+
+class Jobs:
+    """工作清單：存在硬碟上，一次分析一支（分析本身就會用滿所有核心）。"""
+
+    def __init__(self, root: str, cookies: str | None = None):
+        self.root, self.cookies = os.path.abspath(root), cookies
+        os.makedirs(self.root, exist_ok=True)
+        self.lock, self.todo, self.jobs, self.process = threading.RLock(), queue.Queue(), {}, {}
+        for name in sorted(os.listdir(self.root)):
+            try:
+                with open(self.path(name, "job.json"), encoding="utf-8") as f:
+                    job = Job(**json.load(f))
+            except (OSError, ValueError, TypeError):
+                continue
+            if job.state in ("queued", "running"):
+                job.state, job.message = "error", "上次分析到一半時服務被關掉了，請再試一次。"
+            self.jobs[job.id] = job
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def path(self, job_id: str, *parts: str) -> str:
+        return os.path.join(self.root, job_id, *parts)
+
+    def _save(self, job: Job):
+        tmp = self.path(job.id, "job.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(asdict(job), f, ensure_ascii=False)
+        os.replace(tmp, self.path(job.id, "job.json"))
+
+    def set(self, job: Job, save: bool = True, **values):
+        with self.lock:
+            for k, v in values.items():
+                setattr(job, k, v)
+            if save and os.path.isdir(self.path(job.id)):
+                self._save(job)
+
+    def new(self, **values) -> Job:
+        """建立資料夾與紀錄，但還不開始（上傳時要先有地方放檔案）。"""
+        job = Job(id=time.strftime("%m%d-%H%M%S-") + secrets.token_hex(3), **values)
+        os.makedirs(self.path(job.id))
+        with self.lock:
+            self.jobs[job.id] = job
+            self._save(job)
+        return job
+
+    def start(self, job: Job):
+        self.set(job, state="queued", stage="", progress=0.0, message="", result=None, began=None, ended=None, previews=0)
+        self.todo.put(job.id)
+
+    def view(self, job: Job) -> dict:
+        with self.lock:
+            d = asdict(job)
+        d["position"] = sum(1 for j in self.jobs.values() if j.state == "queued" and j.created < job.created) if job.state == "queued" else 0
+        d["elapsed"] = round((job.ended or time.time()) - job.began, 1) if job.began else 0.0
+        return d
+
+    def listing(self) -> list[dict]:
+        with self.lock:
+            jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
+        return [self.view(j) for j in jobs[:60]]
+
+    def cancel(self, job: Job):
+        with self.lock:
+            if job.state not in ("queued", "running"):
+                return
+            self.set(job, state="canceled", message="已取消", ended=time.time())
+            p = self.process.pop(job.id, None)
+        if p is not None:
+            _stop(p)
+
+    def remove(self, job: Job):
+        self.cancel(job)
+        with self.lock:
+            self.jobs.pop(job.id, None)
+        shutil.rmtree(self.path(job.id), ignore_errors=True)
+
+    # ---------------------------------------------------------------- 背景執行緒
+    def _work(self):
+        while True:
+            job = self.jobs.get(self.todo.get())
+            if job is None or job.state != "queued":
+                continue
+            self.set(job, state="running", began=time.time(), stage="download" if job.source == "link" else "track")
+            try:
+                self._run(job)
+            except FetchError as e:
+                self._fail(job, str(e))
+            except Exception as e:  # noqa: BLE001 — 背景執行緒不能死掉
+                self._fail(job, f"分析失敗：{e}")
+
+    def _fail(self, job: Job, message: str):
+        if job.state != "canceled":
+            self.set(job, state="error", message=message[:400], ended=time.time())
+
+    def _run(self, job: Job):
+        folder = self.path(job.id)
+        if job.source == "link" and not job.file:
+            def tell(f):
+                if job.state == "canceled":
+                    raise FetchError("已取消")
+                self._progress(job, "download", f)
+
+            clip = fetch(job.url, os.path.join(folder, "video"), job.start, job.end, cookies=self.cookies, progress=tell)
+            self.set(job, title=job.title or clip.title, file=os.path.relpath(clip.path, folder), cut=[clip.start, clip.end])
+        if job.state == "canceled":
+            return
+        start, end = job.cut or (job.start or 0.0, job.end)
+        cmd = [sys.executable, "-m", "pickleball_analyzer", "analyze", os.path.join(folder, job.file), "-o", folder, "--title", job.title or "匹克球回放",
+               "--progress", "--start", str(start)] + (["--end", str(end)] if end is not None else [])
+        flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join([os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.environ.get("PYTHONPATH", "")])}
+        with self.lock:
+            if job.state == "canceled":
+                return
+            p = self.process[job.id] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", env=env, **flags)
+        tail = []
+        for line in p.stdout:
+            if line.startswith(MARK):
+                d = json.loads(line[len(MARK):])
+                if "preview" in d:
+                    self.set(job, previews=int(d["preview"]))
+                else:
+                    self._progress(job, d["stage"], d["f"])
+            else:
+                tail = (tail + [line.rstrip()])[-60:]
+        code = p.wait()
+        with self.lock:
+            self.process.pop(job.id, None)
+        with open(os.path.join(folder, "log.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(tail))
+        if job.state == "canceled":
+            return
+        if code:
+            return self._fail(job, _reason(tail))
+        with open(os.path.join(folder, "replay.json"), encoding="utf-8") as f:
+            self.set(job, state="done", progress=1.0, stage="done", ended=time.time(), result=brief(json.load(f)))
+
+    def _progress(self, job: Job, stage: str, f: float):
+        a, b = SPAN.get(stage, (0.0, 0.0))
+        if job.state == "running":
+            self.set(job, save=stage != job.stage, stage=stage, progress=round(a + (b - a) * min(max(f, 0.0), 1.0), 4))
+
+
+def _stop(p: subprocess.Popen):
+    """連同它開的工作行程一起結束。"""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+        else:
+            os.killpg(p.pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def _reason(tail: list[str]) -> str:
+    """分析行程最後印出的錯誤 → 給人看的一句話。"""
+    last = next((s for s in reversed(tail) if s.strip()), "")
+    last = re.sub(r"^\w*(Error|Exception):\s*", "", last.strip())
+    return last[:300] or "分析失敗，原因不明（詳見 log.txt）"
+
+
+def brief(result: dict) -> dict:
+    """清單上顯示的摘要。"""
+    shots = [s for r in result["rallies"] for s in r["shots"]]
+    fast = max((s for s in shots if s["speed_mph"] is not None), key=lambda s: s["speed_mph"], default=None)
+    return {"rallies": len(result["rallies"]), "shots": len(shots), "longest": max((len(r["shots"]) for r in result["rallies"]), default=0),
+            "top_mph": fast and fast["speed_mph"], "winners": sum(r["reason"] in ("winner", "ace") for r in result["rallies"]),
+            "clip_s": round(result["meta"]["frames"] / result["meta"]["fps"], 1), "processing_s": result["meta"].get("processing_s", 0.0)}
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    jobs: Jobs
+    key: str | None = None  # 開放給區網時的通行碼
+    max_bytes = 8 << 30
+
+    def log_message(self, *_):
+        pass
+
+    # ---- 回應
+    def _send(self, code: int, body: bytes = b"", kind: str = "text/plain; charset=utf-8", **headers):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in {"Cache-Control": "no-store", **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, value, code: int = 200):
+        self._send(code, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _error(self, code: int, message: str):
+        self._json({"error": message}, code)
+
+    def _file(self, path: str, download: str | None = None, cache: bool = False):
+        """回傳檔案；支援 Range（Safari 播放影片一定要）。"""
+        try:
+            size = os.path.getsize(path)
+            f = open(path, "rb")
+        except OSError:
+            return self._error(404, "找不到檔案")
+        with f:
+            a, b, code = 0, size - 1, 200
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+            if m and any(m.groups()):
+                if m[1]:
+                    a, b = int(m[1]), min(int(m[2]), size - 1) if m[2] else size - 1
+                else:
+                    a = max(0, size - int(m[2]))
+                if a > b:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                code = 206
+            kind = mimetypes.guess_type(path)[0] or "application/octet-stream"
+            self.send_response(code)
+            self.send_header("Content-Type", {"text/html": "text/html; charset=utf-8", "text/csv": "text/csv; charset=utf-8", "video/quicktime": "video/mp4"}.get(kind, kind))
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+            if code == 206:
+                self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+            if download:
+                self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            f.seek(a)
+            left = b - a + 1
+            try:
+                while left > 0 and (chunk := f.read(min(1 << 18, left))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):  # 瀏覽器拖動進度條時會中途斷線
+                self.close_connection = True
+
+    # ---- 權限
+    def _allowed(self, url) -> bool:
+        """本機模式：只接受 localhost（避免別的網站借道）。區網模式：要有通行碼（網址或 cookie）。"""
+        if self.key is None:
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host in ("localhost", "127.0.0.1", "::1"):
+                return True
+            self._error(403, "只能從這台電腦開啟。要給手機用，請加上 --lan。")
+            return False
+        given = parse_qs(url.query).get("k", [""])[0]
+        if given and secrets.compare_digest(given, self.key):  # 從 QR code 進來：記住通行碼，網址清乾淨
+            self._send(303, Location=url.path or "/", Set_Cookie=f"k={self.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000")
+            return False
+        c = SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie", ""))
+        except Exception:  # noqa: BLE001 — 別的程式留下的奇怪 cookie
+            pass
+        if "k" in c and secrets.compare_digest(c["k"].value, self.key):
+            return True
+        self._send(403, "請用電腦終端機上顯示的網址（或 QR code）開啟。".encode())
+        return False
+
+    # ---- 路由
+    def do_GET(self):
+        url = urlparse(self.path)
+        if not self._allowed(url):
+            return
+        path = unquote(url.path)
+        if path == "/":
+            return self._file(os.path.join(WEB, "app.html"))
+        if m := re.fullmatch(r"/static/([\w.-]+)", path):
+            return self._file(os.path.join(WEB, m[1]), cache=True) if m[1] in ("icon.png", "bc-Medium.woff2", "bc-SemiBold.woff2", "bc-Bold.woff2") else self._error(404, "找不到")
+        if path == "/api/jobs":
+            return self._json({"jobs": self.jobs.listing()})
+        if m := re.fullmatch(r"/api/jobs/([\w-]+)", path):
+            job = self.jobs.jobs.get(m[1])
+            return self._json(self.jobs.view(job)) if job else self._error(404, "這筆紀錄已經不在了")
+        if m := re.fullmatch(r"/r/([\w-]+)(?:/([\w.-]*))?", path):
+            job, name = self.jobs.jobs.get(m[1]), m[2]
+            if job is None:
+                return self._error(404, "這筆紀錄已經不在了")
+            if name is None:
+                return self._send(301, Location=path + "/")
+            if name == "":
+                return self._replay(job)
+            if name == "video":
+                return self._file(self.jobs.path(job.id, job.file)) if job.file else self._error(404, "沒有影片")
+            if name in ("replay.json", "shots.csv"):
+                return self._file(self.jobs.path(job.id, name), download=f"{job.id}-{name}")
+            if re.fullmatch(r"preview\d+\.jpg", name):
+                return self._file(self.jobs.path(job.id, name))
+        self._error(404, "找不到這個頁面")
+
+    do_HEAD = do_GET
+
+    def _replay(self, job: Job):
+        from .viewer import render_viewer
+
+        try:
+            with open(self.jobs.path(job.id, "replay.json"), encoding="utf-8") as f:
+                result = json.load(f)
+        except OSError:
+            return self._error(404, "這支影片還沒有分析完")
+        self._send(200, render_viewer(result, video="video" if job.file else None, back="/").encode(), "text/html; charset=utf-8")
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if not self._allowed(url):
+            self.close_connection = True
+            return
+        if self.headers.get("X-App") != "pickle.replay":  # 自訂標頭：別的網站的表單送不出來
+            self.close_connection = True
+            return self._error(403, "請從網頁操作")
+        path, size = unquote(url.path), int(self.headers.get("Content-Length") or 0)
+        if path == "/api/upload":
+            return self._upload(size)
+        body = self.rfile.read(min(size, 1 << 16)) if size else b""
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            return self._error(400, "資料格式錯誤")
+        if path == "/api/jobs":
+            link = str(data.get("url") or "").strip()
+            link = next(iter(re.findall(r"https?://\S+", link)), link)  # 分享時常常連文字一起貼
+            if not is_link(link):
+                return self._error(400, "這不是影片連結。連結應該以 https:// 開頭。")
+            try:
+                start, end = _span(data.get("start"), data.get("end"))
+            except ValueError as e:
+                return self._error(400, str(e))
+            job = self.jobs.new(title="", source="link", url=link, start=start, end=end)
+            self.jobs.start(job)
+            return self._json(self.jobs.view(job), 201)
+        if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry)", path):
+            job = self.jobs.jobs.get(m[1])
+            if job is None:
+                return self._error(404, "這筆紀錄已經不在了")
+            if m[2] == "retry" and job.state in ("error", "canceled"):
+                self.jobs.start(job)
+            elif m[2] != "retry":
+                (self.jobs.cancel if m[2] == "cancel" else self.jobs.remove)(job)
+            return self._json({"ok": True})
+        self._error(404, "找不到這個功能")
+
+    def _upload(self, size: int):
+        name = os.path.basename(unquote(self.headers.get("X-File-Name") or "video.mp4"))
+        ext = os.path.splitext(name)[1].lower()
+        self.close_connection = True  # 提早拒絕時，剩下的內容不讀了
+        try:
+            start, end = _span(self.headers.get("X-Start"), self.headers.get("X-End"))
+        except ValueError as e:
+            return self._error(400, str(e))
+        if ext not in VIDEO_TYPES:
+            return self._error(415, "請選影片檔（mp4、mov…）")
+        if not 0 < size <= self.max_bytes:
+            return self._error(413, "檔案是空的，或太大了")
+        if shutil.disk_usage(self.jobs.root).free < size + (1 << 30):
+            return self._error(507, "電腦的硬碟空間不夠")
+        job = self.jobs.new(title=os.path.splitext(name)[0][:80], source="file", file="video" + ext, start=start, end=end)
+        left = size
+        try:
+            with open(self.jobs.path(job.id, job.file), "wb") as f:
+                while left > 0 and (chunk := self.rfile.read(min(1 << 20, left))):
+                    f.write(chunk)
+                    left -= len(chunk)
+        except OSError:
+            left = 1
+        if left:
+            self.jobs.remove(job)
+            return self._error(400, "上傳中斷了，請再試一次")
+        self.jobs.start(job)
+        self.close_connection = False
+        self._json(self.jobs.view(job), 201)
+
+
+def _span(start, end) -> tuple[float | None, float | None]:
+    a, b = parse_time(start), parse_time(end)
+    if b is not None and b <= (a or 0.0) + 1:
+        raise ValueError("終點要比起點晚至少 1 秒")
+    return a, b
+
+
+def lan_address() -> str:
+    """這台電腦在區網裡的位址（不會真的送出任何資料）。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def qr_text(text: str) -> str:
+    """終端機裡的 QR code（用半格方塊字元，深色背景也掃得到）。"""
+    import cv2
+    import numpy as np
+
+    m = cv2.QRCodeEncoder_create().encode(text)
+    m = np.pad((m > 127)[(m == 0).any(1)][:, (m == 0).any(0)], 2, constant_values=True)
+    if len(m) % 2:
+        m = np.vstack([m, np.ones((1, m.shape[1]), bool)])
+    return "\n".join("  " + "".join("█" if a and b else "▀" if a else "▄" if b else " " for a, b in zip(m[i], m[i + 1])) for i in range(0, len(m), 2))
+
+
+def serve(folder: str = "replays", port: int = 8000, lan: bool = False, cookies: str | None = None, open_browser: bool = True):
+    handler = type("BoundHandler", (Handler,), {"jobs": Jobs(folder, cookies), "key": secrets.token_urlsafe(9) if lan else None})
+    server = None
+    for p in range(port, port + 20):
+        try:
+            server = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", p), handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        sys.exit(f"{port}–{port + 19} 的連接埠都被佔用了，請用 --port 換一個。")
+    server.daemon_threads = True
+    port, query = server.server_address[1], f"/?k={handler.key}" if lan else "/"
+    here = f"http://127.0.0.1:{port}{query}"
+    print(f"\n  匹克球分析已啟動：{here}\n  結果存放在：{os.path.abspath(folder)}")
+    if lan:
+        there = f"http://{lan_address()}:{port}{query}"
+        print(f"\n  手機連同一個 Wi-Fi，掃描或輸入：{there}\n")
+        try:
+            print(qr_text(there))
+        except Exception:  # noqa: BLE001 — 舊版 OpenCV 沒有 QR 編碼器，或終端機不支援這些字元
+            pass
+    print("\n  按 Ctrl+C 結束\n", flush=True)
+    if open_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(here)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("  已結束")
+    finally:
+        for p in list(handler.jobs.process.values()):
+            _stop(p)
+        server.server_close()

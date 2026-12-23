@@ -21,11 +21,11 @@ export async function start(data, opts = {}) {
     play: () => (S.play ? pause() : play()), prev: () => step(-1), next: () => step(1), rate: () => { S.rate = RATES[(RATES.indexOf(S.rate) + 1) % 3]; ui.text("rate", S.rate === 1 ? "1×" : S.rate === 0.5 ? "½×" : "¼×"); },
     unit: () => { unit.metric = !unit.metric; ui.text("unit", unit.metric ? "km/h" : "mph"); const s = S.shot; ui.show(ui.tab); S.shot = undefined; ui.shot(s); fresh = true; },
     paths: () => { S.paths = !S.paths; ui.set("paths", S.paths); fx.overview(S.r, S.paths); }, sound: () => { const on = sound.toggle(); ui.set("sound", on, on ? "sound" : "mute"); },
-    camera: (k) => { if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
+    camera: (k) => { if (k === "video") return compare(opts.video); uncompare(); if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
     rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); },
     seek: (u, live) => { if (live && S.play) { S.resume = true; pause(true); } go(lerp(S.r.start_t, S.r.end_t, u)); }, release: () => { if (S.resume) { S.resume = false; play(); } }, video: (f) => compare(f),
   };
-  const ui = new UI(root, R, act), stage = new Stage(ui.gl, { reduced, preserve: !!opts.preserve }), sound = new Sound();
+  const ui = new UI(root, R, act, opts), stage = new Stage(ui.gl, { reduced, preserve: !!opts.preserve }), sound = new Sound();
   const players = R.players.map((p, i) => new Player(p, i, R, COLORS)); players.forEach((p) => stage.scene.add(p.group));
   const fx = new Effects(stage.scene, R, COLORS), dir = new Director(stage.camera, R, players), rulers = ["#ffffff", "#ffffff", "#ffffff"].map((c) => new Ruler(fx.group, c));
   stage.hideInMirror.push(stage.arena.towers, fx.arc.mesh, ...fx.rings); let fresh = true;
@@ -60,9 +60,12 @@ export async function start(data, opts = {}) {
     return null;
   }
 
-  function compare(file) {
-    if (S.url) URL.revokeObjectURL(S.url); S.url = URL.createObjectURL(file); ui.vid.src = S.url; ui.vid.hidden = false; S.video = true; ui.wipe.hidden = false; dir.set("origin"); ui.camera("origin"); layout();
+  /** 把原影片墊在 3D 畫面底下，用同一個機位疊著看。src：使用者選的檔案，或影片網址 */
+  function compare(src) {
+    if (S.url) URL.revokeObjectURL(S.url); S.url = src instanceof Blob ? URL.createObjectURL(src) : null;
+    if (S.url || !ui.vid.getAttribute("src")) ui.vid.src = S.url || src; ui.vid.hidden = false; S.video = true; ui.wipe.hidden = false; dir.set("origin"); S.hold = null; ui.camera("video"); layout();
   }
+  function uncompare() { if (!S.video) return; S.video = false; ui.vid.pause(); ui.vid.hidden = ui.wipe.hidden = true; wipeTo(S.wipe); }
   function wipeTo(u) { S.wipe = clamp(u, 0.02, 0.98); ui.wipe.style.left = `${S.wipe * 100}%`; ui.gl.style.clipPath = S.video && dir.mode === "origin" && !dir.free ? `inset(0 0 0 ${S.wipe * 100}%)` : ""; }
 
   // ---- 量測標註
@@ -82,7 +85,12 @@ export async function start(data, opts = {}) {
     ui.callouts(out, stage.w, stage.h);
   }
 
-  function layout() { const r = ui.stage.getBoundingClientRect(); if (r.width < 2) return; stage.resize(r.width, r.height); dir.aspect = r.width / r.height; dir.first = true; ui.lineKey = null; wipeTo(S.wipe); fresh = true; }
+  /** 讓原影片裡分析的範圍（黑邊以內）剛好對上 3D 的原機位 */
+  function placeVideo() {
+    const [W, H] = R.meta.image_size || [16, 9], q = R.meta.source || { size: [W, H] }, k = Math.min(stage.w / W, stage.h / H), [x0, y0, x1] = q.crop || [0, 0, q.size[0]], z = (k * W) / (x1 - x0), px = (v) => `${v.toFixed(2)}px`;
+    Object.assign(ui.vid.style, { left: px((stage.w - W * k) / 2 - x0 * z), top: px((stage.h - H * k) / 2 - y0 * z), width: px(q.size[0] * z), height: px(q.size[1] * z) });
+  }
+  function layout() { const r = ui.stage.getBoundingClientRect(); if (r.width < 2) return; stage.resize(r.width, r.height); placeVideo(); dir.aspect = r.width / r.height; dir.first = true; ui.lineKey = null; wipeTo(S.wipe); fresh = true; }
   new ResizeObserver(layout).observe(ui.stage); layout();
 
   function frame(dt) {
@@ -98,7 +106,7 @@ export async function start(data, opts = {}) {
     for (const p of players) p.update(S.t, bp);
     const f = focus(); dir.outro = S.wait > 0 || (over && !S.play && S.t >= r.end_t - 0.005) ? { r, u: (dir.outro ? dir.outro.u : 0) + dt } : null; let slow = f ? f.w : 0; if (f) f.root = f.kind === "hit" && f.s.player ? (players.find((p) => p.id === f.s.player) || players[0]).root : f.at;
     S.slow = lerp(S.slow || 0, slow, 0.2); fx.update(S.t, dt, stage.camera, { slow: S.slow }); dir.update(S.t, dt, f);
-    if (S.video) { const k = Math.max(0, R.cameraAt(S.t)), c = R.meta.cameras[k], vt = S.t + ((c && c.delay_s) || 0); if (Math.abs(ui.vid.currentTime - vt) > (S.play ? 0.09 : 0.008) && !ui.vid.seeking) ui.vid.currentTime = vt; if (S.play && ui.vid.paused) { ui.vid.playbackRate = S.rate; ui.vid.play().catch(() => 0); } wipeTo(S.wipe); }
+    if (S.video) { const k = Math.max(0, R.cameraAt(S.t)), c = R.meta.cameras[k], vt = S.t + ((c && c.delay_s) || 0) + ((R.meta.source && R.meta.source.start_s) || 0); if (Math.abs(ui.vid.currentTime - vt) > (S.play ? 0.09 : 0.008) && !ui.vid.seeking) ui.vid.currentTime = vt; if (S.play && ui.vid.paused) { ui.vid.playbackRate = S.rate; ui.vid.play().catch(() => 0); } wipeTo(S.wipe); }
     annotate(); ui.timeline(S.t, r); ui.telemetry(S.t, b); stage.render(performance.now() / 1000, S.slow);
   }
 
@@ -107,14 +115,14 @@ export async function start(data, opts = {}) {
   ui.stage.addEventListener("pointerdown", (e) => { if (e.target.closest("button,#wipe")) return; ui.stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; });
   ui.stage.addEventListener("pointermove", (e) => {
     const p = pts.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); if (moved < 7) return;
-    if (!dir.free) { dir.grab(); S.hold = null; ui.camera(null); wipeTo(S.wipe); }
+    if (!dir.free) { uncompare(); dir.grab(); S.hold = null; ui.camera(null); }
     if (pts.size === 1) dir.drag(dx, dy);
     else { const o = [...pts.entries()].find(([k]) => k !== e.pointerId)[1], a = Math.hypot(p[0] - o[0], p[1] - o[1]), b = Math.hypot(e.clientX - o[0], e.clientY - o[1]); if (a > 1 && b > 1) dir.zoom(a / b); dir.pan(dx / 2, dy / 2); }
     p[0] = e.clientX; p[1] = e.clientY; fresh = true;
   });
   const lift = (e) => { if (!pts.delete(e.pointerId) || moved >= 7 || e.type === "pointercancel") return; const n = performance.now(); if (n - tap < 320) { tap = 0; act.camera("auto"); } else { tap = n; } };
   ui.stage.addEventListener("pointerup", lift); ui.stage.addEventListener("pointercancel", lift);
-  ui.stage.addEventListener("wheel", (e) => { e.preventDefault(); if (!dir.free) { dir.grab(); ui.camera(null); } dir.zoom(Math.exp(e.deltaY * 0.0012)); fresh = true; }, { passive: false });
+  ui.stage.addEventListener("wheel", (e) => { e.preventDefault(); if (!dir.free) { uncompare(); dir.grab(); ui.camera(null); } dir.zoom(Math.exp(e.deltaY * 0.0012)); fresh = true; }, { passive: false });
   const wm = (e) => { const r = ui.stage.getBoundingClientRect(); wipeTo((e.clientX - r.left) / r.width); fresh = true; };
   ui.wipe.addEventListener("pointerdown", (e) => { ui.wipe.setPointerCapture(e.pointerId); wm(e); }); ui.wipe.addEventListener("pointermove", (e) => { if (e.buttons) wm(e); });
   addEventListener("keydown", (e) => {

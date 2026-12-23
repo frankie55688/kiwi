@@ -8,12 +8,13 @@ button,input{font:inherit;color:inherit}button{background:none;border:0;padding:
 #app{display:grid;height:100vh;height:100dvh;grid-template:minmax(0,1.32fr) auto minmax(0,1fr)/minmax(0,1fr)}
 #stage{position:relative;overflow:hidden;background:#04080f;user-select:none;-webkit-user-select:none;touch-action:none;cursor:grab}
 #stage:active{cursor:grabbing}
-#gl,#vid{position:absolute;inset:0;width:100%;height:100%;display:block}
-#vid{object-fit:contain;background:#04080f}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+#vid{position:absolute;display:block;object-fit:fill;max-width:none}
 #over{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 #over button{pointer-events:auto}
 #ink{position:absolute;inset:0;width:100%;height:100%}
 .bug{position:absolute;left:max(12px,env(safe-area-inset-left));top:max(12px,env(safe-area-inset-top));display:flex;align-items:stretch;background:rgba(5,13,25,.78);border-radius:6px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.bug{pointer-events:auto}.bug .bk{display:grid;place-items:center;width:40px;margin:-6px 0;color:var(--ink);border-right:1px solid var(--line)}.bug .bk svg{width:22px;height:22px}
 .bug .tm{display:flex;align-items:center;gap:7px;padding:5px 11px 5px 0;font-size:13px}
 .bug .tm:before{content:"";width:5px;align-self:stretch;margin:-5px 3px -5px 0;background:var(--c)}
 .bug .tm b{font:700 21px/1 var(--num)}

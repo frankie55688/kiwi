@@ -1,4 +1,5 @@
 """命令列：
+  python -m pickleball_analyzer serve --lan                               # 打開網頁：貼連結或上傳影片（手機也能用）
   python -m pickleball_analyzer analyze VIDEO -o out/                     # 影片檔，球場自動校正
   python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
   python -m pickleball_analyzer synth out.mp4 --gt out.json
@@ -44,10 +45,44 @@ def cmd_analyze(a):
         except FetchError as e:
             sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail else str(e))
         video, title, start, end = clip.path, title or clip.title, clip.start, clip.end
-    res = analyze(video, court=court, out_dir=a.out, detector=a.detector, names=names, start=start or 0.0, end=end,
-                  title=title or "Pickleball replay", annotate=a.annotate, focal=a.focal, fps=a.fps,
-                  track_cache=a.track_cache, rally_scoring=a.rally_scoring)
+    tell = _teller(a.out) if a.progress else {}
+    try:
+        res = analyze(video, court=court, out_dir=a.out, detector=a.detector, names=names, start=start or 0.0, end=end,
+                      title=title or "匹克球回放", annotate=a.annotate, focal=a.focal, fps=a.fps,
+                      track_cache=a.track_cache, rally_scoring=a.rally_scoring, **tell)
+    except RuntimeError as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
+        sys.exit(str(e))
     _print_summary(res)
+
+
+def _teller(folder: str) -> dict:
+    """給網頁服務看的進度：每行一個 JSON，預覽圖存成 preview0.jpg、preview1.jpg……"""
+    import cv2
+
+    from .serve import MARK
+
+    last, count = {}, [0]
+
+    def progress(stage, f):
+        if stage != last.get("stage") or f - last["f"] >= 0.01:
+            last.update(stage=stage, f=f)
+            print(MARK + json.dumps({"stage": stage, "f": round(float(f), 3)}), flush=True)
+
+    def preview(image):
+        k = min(1.0, 1280 / image.shape[1])
+        path = os.path.join(folder, f"preview{count[0]}.jpg")
+        cv2.imwrite(path, cv2.resize(image, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else image, [cv2.IMWRITE_JPEG_QUALITY, 82])
+        count[0] += 1
+        print(MARK + json.dumps({"preview": count[0]}), flush=True)
+
+    os.makedirs(folder, exist_ok=True)
+    return {"progress": progress, "preview": preview}
+
+
+def cmd_serve(a):
+    from .serve import serve
+
+    serve(a.folder, a.port, a.lan, a.cookies, not a.no_browser)
 
 
 def cmd_synth(a):
@@ -106,7 +141,15 @@ def main(argv=None):
     s.add_argument("--rally-scoring", action="store_true", help="每球得分制（預設為發球方得分制）")
     s.add_argument("--fps", type=float, help="強制指定幀率（預設由時間戳推算）")
     s.add_argument("--track-cache", help="偵測/追蹤結果快取檔（.pkl）：存在就直接讀取，方便調整後續參數")
+    s.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_analyze)
+    s = sub.add_parser("serve", help="打開網頁：貼連結或上傳影片就能分析")
+    s.add_argument("--lan", action="store_true", help="讓同一個 Wi-Fi 的手機也能開（會顯示 QR code）")
+    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--folder", default="replays", help="影片與結果存放的資料夾")
+    s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
+    s.add_argument("--no-browser", action="store_true", help="不要自動打開瀏覽器")
+    s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("synth", help="產生合成比賽影片與標準答案")
     s.add_argument("video")
     s.add_argument("--gt")
