@@ -1,4 +1,5 @@
-numpy>=1.24
-opencv-python-headless>=4.8
-# 選用：真實影片的球員偵測
-# ultralytics>=8.0
+numpy>=1.26
+opencv-python-headless>=4.10
+# 選用（沒裝也能跑，只是真人影片的球員辨識會差很多、也不能貼連結）：
+# ultralytics>=8.4      球員偵測（AGPL-3.0）
+# yt-dlp[default]       從影片連結下載

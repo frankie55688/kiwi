@@ -89,12 +89,21 @@ def _one_flight(traj, cam, sig, c, fps):
     return sides
 
 
+def _vote(cost: np.ndarray, n: int, usual: float = 0.75) -> np.ndarray:
+    """一次切換對「延遲幾幀」的看法（負對數概似）。切換前後剛好有彈跳或擊球時，任何延遲都解釋不好：當成離群值，不影響結果。
+
+    usual：每個觀測的代價超過這麼多，就不像是同一段飛行。"""
+    good, bad = -cost, -usual * n
+    return -np.logaddexp(good, bad)
+
+
 def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3,
                     verbose: bool = False) -> np.ndarray:
     """各機位比 0 號機位慢幾幀（可以是小數）。traj：去除鏡頭變形的影像座標。看不出來的機位回傳 0。"""
     count = len(P)
     sigma = np.broadcast_to(np.asarray(sigma, float), count)
     grid = np.arange(-round(reach * fps), round(reach * fps) + 0.1, 0.5)
+    zero = len(grid) // 2
     votes: dict[tuple[int, int], np.ndarray] = {}
     for c in np.where((cam[1:] != cam[:-1]) & (cam[1:] >= 0) & (cam[:-1] >= 0))[0] + 1:
         a, b = _one_flight(traj, cam, sigma[np.maximum(cam, 0)], c, fps)
@@ -103,22 +112,19 @@ def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float
         i, j, fr = int(cam[c - 1]), int(cam[c]), np.r_[a, b]
         # d：切換後的機位比切換前的慢多少；它的第 g 幀其實是在 g − d 拍的
         cost = np.array([_joint_cost(P, traj[fr], cam[fr], np.r_[a, b - d].astype(float), sigma, fps) for d in grid])
-        k = int(np.argmin(cost))
-        ok = cost[k] < 1.6 * len(fr) and 0 < k < len(grid) - 1
         if verbose:
-            print(f"   切換 {c / fps:.2f}s 機位 {i}→{j}，{len(a)}+{len(b)} 個觀測：延遲 {grid[k]:+.1f} 幀，代價 {cost[k]:.1f}（不修正 {cost[len(grid) // 2]:.1f}）"
-                  + ("" if ok else "，不採用"))
-        if ok:
-            v = np.minimum(cost - cost[k], 25.0)
-            key, v = ((i, j), v) if i < j else ((j, i), v[::-1])
-            votes[key] = votes.get(key, 0.0) + v
+            k = int(np.argmin(cost))
+            print(f"   切換 {c / fps:.2f}s 機位 {i}→{j}，{len(a)}+{len(b)} 個觀測：延遲 {grid[k]:+.1f} 幀，每個觀測的代價 {cost[k] / len(fr):.2f}（不修正 {cost[zero] / len(fr):.2f}）")
+        v = _vote(cost, len(fr))
+        key, v = ((i, j), v) if i < j else ((j, i), v[::-1])
+        votes[key] = votes.get(key, 0.0) + v
     rel = {}
     for key, v in votes.items():
         k = int(np.argmin(v))
-        f, gain = float(grid[k]), float(v[len(grid) // 2] - v[k])
-        if gain < 5:  # 和「沒有延遲」分不出來
+        f, gain = float(grid[k]), float(v[zero] - v[k])
+        if gain < 5 or not 0 < k < len(grid) - 1:  # 和「沒有延遲」分不出來，或超出合理範圍
             f = 0.0
-        elif 0 < k < len(grid) - 1:  # 拋物線內插
+        else:  # 拋物線內插
             l, m, r = v[k - 1:k + 2]
             f += float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)) * (grid[1] - grid[0])
         rel[key] = (f, float(np.ptp(v)))

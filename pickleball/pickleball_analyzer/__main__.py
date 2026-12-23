@@ -4,6 +4,7 @@
   python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
   python -m pickleball_analyzer synth out.mp4 --gt out.json
   python -m pickleball_analyzer evaluate            # 合成影片 → 分析 → 與標準答案比對
+  python -m pickleball_analyzer evaluate --matches 24   # 只評估 3D 重建，一次很多場
   python -m pickleball_analyzer viewer replay.json -o viewer.html
 """
 from __future__ import annotations
@@ -101,9 +102,18 @@ def cmd_viewer(a):
     print(f"已輸出 {a.out}")
 
 
+def _print_report(rep: dict):
+    print("\n=== 與標準答案比對 ===")
+    for k, v in rep.items():
+        print(f"  {k}: {v}")
+
+
 def cmd_evaluate(a):
     from .court import Court
-    from .evaluate import evaluate
+    from .evaluate import evaluate, evaluate_many
+
+    if a.matches:
+        return _print_report(evaluate_many(a.matches, a.seed, a.long, a.two_cameras))
     from .pipeline import analyze
     from .synthetic import generate
 
@@ -117,9 +127,7 @@ def cmd_evaluate(a):
     rep = evaluate(res, gt)
     with open(os.path.join(a.out, "evaluation.json"), "w") as f:
         json.dump(rep, f, indent=1, ensure_ascii=False)
-    print("\n=== 與標準答案比對 ===")
-    for k, v in rep.items():
-        print(f"  {k}: {v}")
+    _print_report(rep)
 
 
 def main(argv=None):
@@ -160,6 +168,8 @@ def main(argv=None):
     s.add_argument("-o", "--out", default="out_eval")
     s.add_argument("--rallies", type=int, default=4)
     s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--matches", type=int, help="不產生影片，直接用模擬的軌跡評估這麼多場（每場約 10 秒）")
+    s.add_argument("--two-cameras", action="store_true", help="搭配 --matches：兩個機位輪流切換，延遲不同")
     s.add_argument("--annotate", action="store_true")
     s.add_argument("--long", action="store_true", help="長回合（14–26 拍）")
     s.add_argument("--title", default="Synthetic match")

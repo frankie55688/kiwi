@@ -1,6 +1,8 @@
 """把分析結果和合成比賽的標準答案做比對。"""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 # 合成器的球種 → 可以接受的分類
@@ -44,31 +46,34 @@ def map_players(result: dict, gt: dict) -> dict:
 
 
 def evaluate(result: dict, gt: dict, tol_s: float = 0.1) -> dict:
-    """result: analyze() 的輸出；gt: 標準答案（render_video 或 track_truth 的輸出）。"""
+    """result: analyze() 的輸出；gt: 標準答案（render_video 或 simulate_tracks 的輸出）。"""
     shots = {s["t"]: s for r in result["rallies"] for s in r["shots"]}
     bounces = {b["t"]: b for r in result["rallies"] for b in r["bounces"]}
     nets = [b["t"] for r in result["rallies"] for b in r["nets"]]
-    G = {h["t"]: h for h in gt["shots"]}
+    G = {h["t"]: h for h in gt["shots"] if h.get("vis", True)}
+    unseen = [h["t"] for h in gt["shots"] if not h.get("vis", True)]
     GB = {b["t"]: b for b in gt["bounces"] if b.get("vis", True)}
     hp, bp = _match(list(shots), list(G), tol_s), _match(list(bounces), list(GB), tol_s)
-    # 死球後的彈跳、球不在畫面裡的落地：偵測到不算錯，也不算漏
+    # 死球後的彈跳、球不在畫面裡的擊球與落地：偵測到不算錯，也不算漏
     free = [b["t"] for b in gt.get("dead_bounces", [])] + [b["t"] for b in gt["bounces"] if not b.get("vis", True)]
     taken = {d for _, d in bp}
     n_free = len(_match([t for t in bounces if t not in taken], free, tol_s))
+    n_shots = len(shots) - len(_match([t for t in shots if t not in {d for _, d in hp}], unseen, 0.25))
     mapping = map_players(result, gt)
     pairs = [(G[g], shots[d]) for g, d in hp]
     n_g = max(1, len(hp))
-    rows, score_ok = [], 0
+    rows, serves = [], []
     for gr in gt["rallies"]:
         c = [r for r in result["rallies"] if r["start_t"] <= gr["t1"] and r["end_t"] >= gr["t0"]]
         c = max(c, key=lambda r: min(r["end_t"], gr["t1"]) - max(r["start_t"], gr["t0"])) if c else None
         same = {"winner": {"winner", "ace"}}.get(gr["reason"], {gr["reason"]})
         rows.append((c is not None and c["winner"] == gr["winner"], c is not None and c["reason"] in same))
-        score_ok += c is not None and c["serving"] == gr["serving"]
+        if not any(gr["t0"] - 0.1 <= t <= gr["t0"] + 0.6 for t in unseen):  # 看得到發球的回合
+            serves.append(c is not None and c["serving"] == gr["serving"])
     mis = [(g["kind"], s["type"]) for g, s in pairs if g["kind"] in SAME_TYPE and s["type"] not in SAME_TYPE[g["kind"]]]
     kinds = sum(g["kind"] in SAME_TYPE for g, _ in pairs)
     return {
-        "hits": {**_prf(len(hp), len(shots), len(G)), "detected": len(shots), "truth": len(G)},
+        "hits": {**_prf(len(hp), n_shots, len(G)), "detected": n_shots, "truth": len(G)},
         "bounces": {**_prf(len(bp), len(bounces) - n_free, len(GB)), "detected": len(bounces) - n_free, "truth": len(GB)},
         "nets": {"detected": len(nets), "truth": len(gt["nets"]), "matched": len(_match(nets, [n["t"] for n in gt["nets"]], tol_s))},
         "rallies": {"detected": len(result["rallies"]), "truth": len(gt["rallies"])},
@@ -85,7 +90,7 @@ def evaluate(result: dict, gt: dict, tol_s: float = 0.1) -> dict:
         "event_time_error_ms": _err([(g - d) * 1000 for g, d in hp + bp], 1),
         "rally_winner_accuracy": f"{sum(a for a, _ in rows)}/{len(rows)}",
         "rally_reason_accuracy": f"{sum(b for _, b in rows)}/{len(rows)}",
-        "serving_side_accuracy": f"{score_ok}/{len(rows)}",
+        "serving_side_accuracy": f"{sum(serves)}/{len(serves)}",
         "player_id_mapping": mapping,
     }
 
@@ -112,3 +117,37 @@ def merge(reports: list[dict]) -> dict:
             conf[a] = conf.get(a, 0) + n
     out["shot_type_confusions"] = conf
     return out
+
+
+def evaluate_tracks(seed: int, long: bool = False, workers: int = 1, **options) -> dict:
+    """不經影片，只評估 3D 解碼器與規則（一場約十秒）。options 會傳給 simulate_tracks。"""
+    from .camera import Camera
+    from .court import Court
+    from .pipeline import analyze_tracks
+    from .synthetic import simulate_tracks
+
+    d = simulate_tracks(seed, shots_range=(14, 27) if long else (5, 9), **options)
+    cams = [Camera(Court(c.corners()), (c.width, c.height)) for c in d["cams"]]
+    res = analyze_tracks(cams, d["traj"], d["feet"], d["fps"], cam=d["cam"], workers=workers)
+    res.pop("sync")
+    return evaluate(res, d["gt"])
+
+
+def _one(a) -> dict:
+    seed, long, two = a
+    options = {}
+    if two:  # 轉播常見的組合：底線後方的長鏡頭＋場邊低機位，而且兩台的延遲不同
+        from .synthetic import SynthCamera
+
+        rng = np.random.default_rng(seed)
+        options = {"cams": [SynthCamera(position=(10, 137, 30), target=(10, 21, 0.0), focal=3700.0), SynthCamera(position=(34, 22, 8), target=(10, 22, 1.5), focal=470.0)],
+                   "cuts": np.cumsum(rng.uniform(3, 7, 40)).tolist(), "delays": [0.0, float(rng.uniform(-0.2, 0.2))]}
+    return evaluate_tracks(seed, long, **options)
+
+
+def evaluate_many(matches: int, seed: int = 0, long: bool = False, two_cameras: bool = False) -> dict:
+    """平行跑很多場，合併成一份報告。"""
+    from multiprocessing import Pool
+
+    with Pool(min(matches, os.cpu_count() or 1)) as p:
+        return merge(p.map(_one, [(seed + i, long, two_cameras) for i in range(matches)], chunksize=1))

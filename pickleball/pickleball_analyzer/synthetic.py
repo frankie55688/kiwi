@@ -45,12 +45,12 @@ class SynthCamera:
         cam = np.array(self.position, float)
         fwd = np.array(self.target, float) - cam
         fwd /= np.linalg.norm(fwd)
-        right = np.array([1.0, 0, 0]) - fwd[0] * fwd
+        right = np.array([-fwd[1], fwd[0], 0.0])  # 水平：站在近端底線後面時是 +x，站在右邊線外時是朝遠端
         right /= np.linalg.norm(right)
         up = np.array([0, 0, 1.0]) - fwd[2] * fwd
         up -= right * (up @ right)
         up /= np.linalg.norm(up)
-        R = np.stack([right, -up, fwd])  # 影像右=+x，與球場座標一致
+        R = np.stack([right, -up, fwd])
         t = -R @ cam
         K = np.array([[self.focal, 0, self.width / 2], [0, self.focal, self.height / 2], [0, 0, 1]])
         self.P = K @ np.column_stack([R, t])
@@ -602,6 +602,60 @@ def gt_shots(tl: Timeline) -> list[dict]:
     return out
 
 
+def simulate_tracks(seed: int = 7, n_rallies: int = 3, shots_range: tuple[int, int] = (5, 9), fps: float = 30.0, cams: list | None = None,
+                    cuts: list[float] | None = None, delays: list[float] | None = None, px_noise: float = 0.6, drop: float = 0.06, foot_noise: float = 0.5) -> dict:
+    """不渲染影片，直接由模擬器產生「追蹤結果」：球的 2D 軌跡（取整、雜訊、漏失、短暫遮擋）與球員腳的位置。
+
+    幾秒內就能評估 3D 解碼器，不受偵測器影響。cams：多機位時的相機；cuts：每隔幾秒輪流切換機位；delays：各機位慢幾秒。
+    回傳 {traj, feet, cam, cams, fps, gt}；gt 的格式和 render_video 相同，可以直接交給 evaluate()。
+    """
+    cams, delays = cams or [SynthCamera()], delays or [0.0] * len(cams or [1])
+    tl = simulate_match(n_rallies=n_rallies, seed=seed, shots_range=shots_range)
+    rng = np.random.default_rng(1000 + seed)
+    n = int((max(b for _, b in tl.visible) + 0.5) * fps)
+    cam = np.zeros(n, int)
+    for i, c in enumerate(cuts or []):
+        cam[int(c * fps):] = (i + 1) % len(cams)
+    traj = np.full((n, 2), np.nan)
+    for i in range(n):
+        c = cams[cam[i]]
+        b = tl.ball(i / fps - delays[cam[i]])
+        if b is not None:
+            uv = np.round(c.project([b])[0]) + rng.normal(0, px_noise, 2)
+            if 4 < uv[0] < c.width - 4 and 4 < uv[1] < c.height - 4:
+                traj[i] = uv
+    lost = rng.random(n) < 0.5 * drop
+    for s in np.where(rng.random(n) < 0.1 * drop)[0]:
+        lost[s:s + int(rng.integers(3, 8))] = True
+    for r in tl.rallies:  # 發球那一刻看得到球
+        s = int(np.ceil(r["t0"] * fps))
+        lost[s:s + 3] = False
+    traj[lost] = np.nan
+    feet = {p: np.array([tl.player_pos(p, i / fps - delays[cam[i]]) for i in range(n)]) + rng.normal(0, foot_noise, (n, 2)) for p in TEAM_OF}
+    gt = _truth(tl, fps, n)
+    gt["players"] = {p: [[i, *map(float, tl.player_pos(p, i / fps))] for i in range(0, n, 5)] for p in TEAM_OF}
+    for e in gt["bounces"] + gt["shots"]:  # 前後球都不在畫面裡：不能要求模型看到
+        f = int(round(e["t"] * fps))
+        e["vis"] = bool(np.isfinite(traj[max(0, f - 4):f + 5, 0]).any())
+    return {"traj": traj, "feet": feet, "cam": cam, "cams": cams, "fps": fps, "gt": gt}
+
+
+def _truth(tl: Timeline, fps: float, n: int) -> dict:
+    def fr(t):
+        return int(round(t * fps))
+
+    return {
+        "fps": fps,
+        "frames": n,
+        "hits": [{**h, "frame": fr(h["t"]), "team": TEAM_OF[h["pid"]]} for h in tl.hits],
+        "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
+        "dead_bounces": tl.dead_bounces,
+        "nets": [{**b, "frame": fr(b["t"])} for b in tl.nets],
+        "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
+        "shots": gt_shots(tl),
+    }
+
+
 def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: float = 30.0,
                  noise: float = 2.0, seed: int = 0) -> dict:
     cam = cam or SynthCamera()
@@ -643,21 +697,11 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
         writer.write(img)
     writer.release()
 
-    def fr(t):
-        return int(round(t * fps))
-
     gt = {
-        "fps": fps,
-        "frames": n,
+        **_truth(tl, fps, n),
         "image_size": [cam.width, cam.height],
         "focal": cam.focal,
         "corners": cam.corners().tolist(),
-        "hits": [{**h, "frame": fr(h["t"]), "team": TEAM_OF[h["pid"]]} for h in tl.hits],
-        "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
-        "dead_bounces": tl.dead_bounces,
-        "nets": [{**b, "frame": fr(b["t"])} for b in tl.nets],
-        "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
-        "shots": gt_shots(tl),
         "ball": ball_gt,
         "players": players_gt,
     }

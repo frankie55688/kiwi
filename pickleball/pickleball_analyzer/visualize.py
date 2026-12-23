@@ -43,9 +43,10 @@ def _path(img, pts, color, width=2, glow=True):
     cv2.polylines(img, [p], False, color, width, cv2.LINE_AA, 4)
 
 
-def _label(img, xy, text, color=INK, scale=0.55, back=(37, 19, 9)):
+def _label(img, xy, text, color=INK, scale=0.55, back=(37, 19, 9), right=0):
+    """right：右邊要留給小地圖的寬度。"""
     (w, h), b = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, scale, 1)
-    x, y = int(np.clip(xy[0], 2, img.shape[1] - w - 16)), int(np.clip(xy[1], h + 10, img.shape[0] - 8))
+    x, y = int(np.clip(xy[0], 2, max(2, img.shape[1] - w - 16 - right))), int(np.clip(xy[1], h + 10, img.shape[0] - 8))
     part = img[y - h - 7:y + b + 3, x:x + w + 14]
     part[:] = (part * 0.22 + np.array(back) * 0.78).astype(np.uint8)
     cv2.putText(img, text, (x + 7, y - 1), cv2.FONT_HERSHEY_DUPLEX, scale, color, 1, cv2.LINE_AA)
@@ -179,7 +180,7 @@ def annotate_video(info: VideoInfo, trk: Tracks, result: dict, out_path: str):
             if t - s["t"] < 0.9:
                 at = project(k, [s["contact"]])[0]
                 _path(frame, [at, at + [26, -34]], INK, 1, glow=False)
-                _label(frame, at + [26, -34], text.split("  ", 2)[2], heat(s["speed_mph"] or 20.0), 0.6)
+                _label(frame, at + [26, -34], text.split("  ", 2)[2], heat(s["speed_mph"] or 20.0), 0.6, right=150)
             _label(frame, (14, h - 16), text, INK, 0.7)
         b = ball_at(result, t)
         draw_minimap(frame, feet, teams, None if b is None else b[:2])

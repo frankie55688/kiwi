@@ -497,6 +497,18 @@ class RallyDecoder:
                 x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
         return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right
 
+    def _origin(self, f, m, c):
+        """線性化時用的起點：目前的候選狀態中，代價低而且靠近當下視線的那一個。
+
+        只看代價的話，發球瞬間常會選到對面底線的接發者，離真正的位置十幾公尺，片段就擬合不起來。
+        """
+        k = self._nv[f]
+        d = self.ref[k] - self.C[k]
+        off = m[:, :3] - self.C[k]
+        off = off - (off @ d)[:, None] * d / (d @ d)
+        near = 4.0 + 50.0 * abs(int(k) - int(f)) / self.fps  # 看不到球的時間越久，離視線越遠都有可能 (ft)
+        return m[int(np.argmin(c + 0.5 * (off**2).sum(1) / near**2)), :3]
+
     def _hit_prior(self, h, f, serve=False):
         """擊球先驗：擊球者 h 的狀態 (K, v_out) 的平均值與資訊矩陣對角線。serve：回合的第一拍。"""
         serve = bool(serve and h >= len(self.pids))  # 看不到發球者時，只知道他一定在底線附近
@@ -657,7 +669,7 @@ class RallyDecoder:
             # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併。觀測越多只會越難擬合，
             # 所以從短的開始分批算，整批都不行就不用再往後看
             bound = np.minimum(best_pre[ks], min(base_c, ends_c[:i + 1].min()) + skip[ks] + 20.0) + cfg.prune
-            parts, lo, K0 = [], 0, m[int(np.argmin(c)), :3]
+            parts, lo, K0 = [], 0, self._origin(knots[i], m, c)
             for limit_s in (0.5, 1.0, 1.7, np.inf):
                 hi = int(np.searchsorted(Tall[ks], limit_s, side="right"))
                 if hi == lo:
