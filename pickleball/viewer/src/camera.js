@@ -71,6 +71,23 @@ export class Director {
 
   smoothFeet(id, t) { let x = 0, y = 0, n = 0; for (let i = -3; i <= 3; i++) { const p = this.R.feet(id, t + i * 0.18); if (p) { x += p[0]; y += p[1]; n++; } } return n ? [x / n, y / n] : [10, 40]; }
 
+  /** 從 pos 看 look 時，其他球員擋住畫面的程度（0 = 沒人擋；越靠近鏡頭、越靠中間越嚴重） */
+  blocked(pos, look, skip) {
+    const dx = look.x - pos.x, dz = look.z - pos.z, d = Math.hypot(dx, dz) || 1; let bad = 0;
+    for (const p of this.players) {
+      if (p.id === skip || !p.visible) continue; const x = p.root.x - pos.x, z = p.root.z - pos.z, along = (x * dx + z * dz) / d, off = Math.abs(x * dz - z * dx) / d;
+      if (along > d + 0.3) continue; if (Math.hypot(x, z) < 0.8) { bad += 6; continue; } if (along < 0.1) continue;
+      const reach = along * 0.42 * Math.min(1, this.aspect) + 0.42; if (off < reach) bad += (1 - off / reach) * (1 + 3 / along);
+    }
+    return bad;
+  }
+
+  /** 環繞定格要往哪一邊轉：挑沒有人擋住的那一邊 */
+  openSide(f, skip) {
+    const pos = new V3(), look = new V3(), cost = (side) => { let c = side === f.side ? 0 : 0.25; for (const u of [0.35, 0.5, 0.65, 0.85, 1]) { this.orbit({ ...f, side, u, root: (this.players.find((p) => p.id === skip) || { root: f.at }).root }, pos, look); c += this.blocked(pos, look, skip); } return c; };
+    return cost(f.side) <= cost(-f.side) ? f.side : -f.side;
+  }
+
   /** 定格特寫：f = {at, kind, u（0–1 進度）, inn（淡入）} */
   orbit(f, pos, look) {
     const c = f.at, u = ease(clamp(f.u, 0, 1)), side = f.side || 1;
@@ -107,8 +124,10 @@ export class Director {
   /** 回合結束：繞著打出決勝球的人（或整個球場）慢慢轉 */
   hero(o, dt) {
     const s = o.r.shots.find((q) => q.n === o.r.decided_by), p = s && this.players.find((q) => q.id === s.player && q.visible), key = "hero" + o.r.i, c = this.cam, tall = this.aspect < 1;
-    if (this.lastKey !== key) { this.lastKey = key; const g = p ? Math.atan2(p.look.x, p.look.z) : 0; this.az = g + 0.75; this.fov = this.lens(p ? 34 : 40, p ? 34 : 38); }
-    const a = this.az - 0.16 * o.u, r = (p ? 3.9 : 15) * (tall ? 1.1 : 1); if (p) this.look.set(p.root.x, 0.98, p.root.z); else this.look.set(0, 0.6, 0);
+    if (this.lastKey !== key) { this.lastKey = key; const g = p ? Math.atan2(p.look.x, p.look.z) : 0, at = p ? p.root : null, R = 3.9 * (tall ? 1.1 : 1);
+      const cost = (o) => { let c = Math.abs(Math.abs(o) - 0.75) * 0.9; for (const k of [0, 0.35, 0.7]) { const a = g + o - Math.sign(o) * k; c += this.blocked({ x: at.x + Math.sin(a) * R, z: at.z + Math.cos(a) * R }, at, p.id); } return c; }; // 看得到臉、又沒有人擋住的角度
+      this.turn = p ? [0.75, -0.75, 1.1, -1.1, 0.4, -0.4, 1.5, -1.5, 2, -2, 2.6, -2.6].reduce((a, b) => (cost(b) < cost(a) - 1e-6 ? b : a)) : 0.75; this.az = g + this.turn; this.fov = this.lens(p ? 34 : 40, p ? 34 : 38); }
+    const a = this.az - Math.sign(this.turn) * 0.16 * o.u, r = (p ? 3.9 : 15) * (tall ? 1.1 : 1); if (p) this.look.set(p.root.x, 0.98, p.root.z); else this.look.set(0, 0.6, 0);
     this.pos.set(this.look.x + Math.sin(a) * r, p ? 1.15 : 6.5, this.look.z + Math.cos(a) * r); c.position.copy(this.pos); c.up.set(0, 1, 0); c.lookAt(this.look); c.fov = this.fov; c.updateProjectionMatrix(); this.first = false;
   }
 

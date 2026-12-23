@@ -2,7 +2,7 @@
 import { FT, clamp, netHeight } from "./replay.js";
 import { heat } from "./fx.js";
 import { MODES } from "./camera.js";
-import { REASON, TEAM, TYPE, dist, num, pmDist, pmSmall, small, speed, unit } from "./labels.js";
+import { TEAM, TYPE, dist, ending, num, pmDist, pmSmall, small, speed, unit } from "./labels.js";
 
 const $ = (h) => { const t = document.createElement("template"); t.innerHTML = h.trim(); return t.content.firstElementChild; };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -68,7 +68,7 @@ export class UI {
       const sub = [];
       if (s.net_clearance_in != null) sub.push(s.net_cord ? "擦網" : `過網 ${small(s.net_clearance_in).join(" ")}`);
       if (s.volley) sub.push("截擊"); if (s.reaction_s != null && s.volley) sub.push(`反應 ${s.reaction_s.toFixed(2)} 秒`); else if (s.contact) sub.push(`擊球高 ${dist(s.contact[2]).join(" ")}`);
-      const res = s.result && s.result !== "in_play" ? `（${REASON[s.result] || s.result}）` : "";
+      const res = s.result && s.result !== "in_play" ? `（${ending(s.result, this.R.rallies[s.rally])}）` : "";
       return `<button class="shot" data-shot="${this.R.shots.indexOf(s)}" style="--c:${colorOf(s.side)}"><span class="tm n">${s.t.toFixed(1)}</span><span class="bd">${s.player || "?"}</span><span><strong>${TYPE[s.type] || s.type}${res}</strong><small>${sub.join(" · ")}</small></span>
         <span class="sp n">${speed(s.speed_mph)[0]}<i style="width:${Math.round((44 * (s.speed_mph || 0)) / top)}px;--h:#${heat(s.speed_mph || 0).getHexString()}"></i></span></button>`;
     }).join("");
@@ -136,8 +136,8 @@ export class UI {
   result(r) {
     this.end.classList.toggle("off", !r); if (r) this.card.classList.add("off"); if (!r) return; this.score(r, true);
     this.end.style.setProperty("--c", r.winner ? colorOf(r.winner) : "var(--dim)"); const s = r.shots.find((x) => x.n === r.decided_by);
-    this.end.querySelector("strong").textContent = REASON[r.reason] || r.reason;
-    this.end.querySelector("span").textContent = r.winner ? `${TEAM[r.winner]}得分${s && s.player ? ` · ${this.R.byId[s.player] ? this.name(s.player) : ""}` : ""} · ${r.shots.length} 拍` : `${r.shots.length} 拍`;
+    this.end.querySelector("strong").textContent = ending(r.reason, r);
+    this.end.querySelector("span").innerHTML = r.winner ? `${TEAM[r.winner]}得分${s && this.R.byId[s.player] ? ` · ${this.name(s.player)} ${["winner", "ace"].includes(r.reason) ? "致勝" : "失誤"}` : ""} · ${r.shots.length} 拍` : `${r.shots.length} 拍`;
   }
 
   set(key, on, icon) { const b = this.root.querySelector(`[data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
@@ -152,9 +152,9 @@ export class UI {
     this.calPool.forEach((p, i) => {
       const c = list[i]; p.e.hidden = !c; if (!c) return;
       if (p.html !== c.html || p.big !== c.big) { p.e.innerHTML = p.html = c.html; p.e.classList.toggle("big", !!(p.big = c.big)); p.w = p.e.offsetWidth; p.h = p.e.offsetHeight; }
-      const left = c.side < 0, gap = c.gap || 30; let x = c.x + (left ? -gap - p.w : gap), y = c.y + (c.dy || 0) - p.h / 2;
-      x = clamp(x, 8, W - p.w - 8); y = clamp(y, 50, H - p.h - 104);
-      for (let k = 0; k < 8; k++) { const o = used.find((u) => x < u.x + u.w + 6 && x + p.w + 6 > u.x && y < u.y + u.h + 5 && y + p.h + 5 > u.y); if (!o) break; y = c.y + (c.dy || 0) < o.y + o.h / 2 ? o.y - p.h - 6 : o.y + o.h + 6; }
+      const left = c.side < 0, gap = c.gap || 30; const x = clamp(c.x + (left ? -gap - p.w : gap), 8, W - p.w - 8), lo = 50, hi = Math.max(lo, H - p.h - 104), want = clamp(c.y + (c.dy || 0) - p.h / 2, lo, hi);
+      const near = used.filter((u) => x < u.x + u.w + 6 && x + p.w + 6 > u.x), free = (v) => v >= lo && v <= hi && near.every((u) => v >= u.y + u.h + 5 || v + p.h + 5 <= u.y);
+      const y = [want, ...near.flatMap((u) => [u.y - p.h - 6, u.y + u.h + 6])].filter(free).sort((a, b) => Math.abs(a - want) - Math.abs(b - want))[0] ?? want; // 最近、沒被佔、也不會被下方卡片蓋住的位置
       used.push({ x, y, w: p.w, h: p.h }); p.e.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; p.e.style.opacity = c.w;
       const ex = c.x < x ? x : c.x > x + p.w ? x + p.w : c.x, ey = y + p.h / 2; ink += `<path d="M${c.x.toFixed(1)} ${c.y.toFixed(1)}L${ex.toFixed(1)} ${ey.toFixed(1)}" stroke="#fff" stroke-opacity="${(0.65 * c.w).toFixed(2)}" stroke-width="1.3"/>`;
     });

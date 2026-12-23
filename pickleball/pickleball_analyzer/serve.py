@@ -229,9 +229,16 @@ class Handler(BaseHTTPRequestHandler):
     jobs: Jobs
     key: str | None = None  # 開放給區網時的通行碼
     max_bytes = 8 << 30
+    grant: str | None = None  # 這次回應要順便發的 cookie
 
     def log_message(self, *_):
         pass
+
+    def end_headers(self):
+        if self.grant:
+            self.send_header("Set-Cookie", self.grant)
+            self.grant = None
+        super().end_headers()
 
     # ---- 回應
     def _send(self, code: int, body: bytes = b"", kind: str = "text/plain; charset=utf-8", **headers):
@@ -306,15 +313,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(403, "只能從這台電腦開啟。要給手機用，請加上 --lan。")
             return False
         given = parse_qs(url.query).get("k", [""])[0]
-        if given and secrets.compare_digest(given, self.key):  # 從 QR code 進來：記住通行碼，網址清乾淨
-            self._send(303, Location=url.path or "/", Set_Cookie=f"k={self.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000")
-            return False
+        if given and secrets.compare_digest(given.encode(), self.key.encode()):  # 從 QR code 進來：記住通行碼
+            self.grant = f"k={self.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+            return True  # 網址保留通行碼：iPhone「加入主畫面」的圖示有自己的 cookie，要靠網址再帶一次
         c = SimpleCookie()
         try:
             c.load(self.headers.get("Cookie", ""))
         except Exception:  # noqa: BLE001 — 別的程式留下的奇怪 cookie
             pass
-        if "k" in c and secrets.compare_digest(c["k"].value, self.key):
+        if "k" in c and secrets.compare_digest(c["k"].value.encode(), self.key.encode()):
             return True
         self._send(403, "請用電腦終端機上顯示的網址（或 QR code）開啟。".encode())
         return False
@@ -461,8 +468,24 @@ def qr_text(text: str) -> str:
     return "\n".join("  " + "".join("█" if a and b else "▀" if a else "▄" if b else " " for a, b in zip(m[i], m[i + 1])) for i in range(0, len(m), 2))
 
 
+def access_key(folder: str) -> str:
+    """區網模式的通行碼：存在資料夾裡，重開服務後手機不用重掃。刪掉這個檔案就會換一組。"""
+    path = os.path.join(folder, ".access-key")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if re.fullmatch(r"[\w-]{12,}", key := f.read().strip()):
+                return key
+    except OSError:
+        pass
+    key = secrets.token_urlsafe(9)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(key)
+    return key
+
+
 def serve(folder: str = "replays", port: int = 8000, lan: bool = False, cookies: str | None = None, open_browser: bool = True):
-    handler = type("BoundHandler", (Handler,), {"jobs": Jobs(folder, cookies), "key": secrets.token_urlsafe(9) if lan else None})
+    jobs = Jobs(folder, cookies)
+    handler = type("BoundHandler", (Handler,), {"jobs": jobs, "key": access_key(jobs.root) if lan else None})
     server = None
     for p in range(port, port + 20):
         try:

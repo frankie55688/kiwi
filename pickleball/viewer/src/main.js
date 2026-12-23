@@ -45,7 +45,7 @@ export async function start(data, opts = {}) {
     if (S.hold) { S.hold.u += dt / S.hold.dur; if (S.hold.u >= 1) { S.hold.h.after = 1; S.hold = null; } return; }
     if (show) for (const h of H[r.i]) {
       const d = h.t - S.t;
-      if (!S.done.has(h)) { if (d > 0 && d < h.pre) rate *= lerp(0.16, 1, smooth(0, h.pre, d)); if (d <= rate * dt && d > -0.05) { S.t = h.t; S.done.add(h); S.hold = { h, u: 0, dur: h.dur }; h.az0 = dir.azimuthTo(h.at); h.side = h.at.x > 0 ? -1 : 1; if (Math.abs(h.az0) > 2) h.side *= -1; return; } }
+      if (!S.done.has(h)) { if (d > 0 && d < h.pre) rate *= lerp(0.16, 1, smooth(0, h.pre, d)); if (d <= rate * dt && d > -0.05) { S.t = h.t; S.done.add(h); S.hold = { h, u: 0, dur: h.dur }; h.az0 = dir.azimuthTo(h.at); h.side = h.at.x > 0 ? -1 : 1; if (Math.abs(h.az0) > 2) h.side *= -1; h.side = dir.openSide(h, h.s.player); return; } }
       else if (d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
     }
     S.t += dt * rate;
@@ -93,10 +93,12 @@ export async function start(data, opts = {}) {
   function layout() { const r = ui.stage.getBoundingClientRect(); if (r.width < 2) return; stage.resize(r.width, r.height); placeVideo(); dir.aspect = r.width / r.height; dir.first = true; ui.lineKey = null; wipeTo(S.wipe); fresh = true; }
   new ResizeObserver(layout).observe(ui.stage); layout();
 
+  /** 場邊看板跟著這一拍變 */
+  function led() { const s = S.shot, v = s && s.speed_mph != null ? speed(s.speed_mph) : null; stage.arena.boards.show(v ? v.join(" ").toUpperCase() : "3D REPLAY", s ? `RALLY ${s.n}` : "RALLY", s ? (s.side === "near" ? "#ff8a73" : "#4fe6d2") : "#ff8a73"); }
   function frame(dt) {
     if (S.play) advance(dt);
     const r = R.rallyAt(S.t); if (r !== S.r) { S.r = r; ui.rally(r); fx.overview(r, S.paths); S.shot = undefined; }
-    const s = R.shotAt(S.t), cur = s && s.rally === r.i ? s : null; if (cur !== S.shot) { if (cur && S.play && S.shot !== undefined) sound.hit(cur.speed_mph || 15); S.shot = cur; ui.shot(cur); }
+    const s = R.shotAt(S.t), cur = s && s.rally === r.i ? s : null; if (cur !== S.shot) { if (cur && S.play && S.shot !== undefined) sound.hit(cur.speed_mph || 15); S.shot = cur; ui.shot(cur); led(); }
     const nb = r.bounces.filter((b) => b.t <= S.t).length; if (nb !== S.nb) { if (S.play && nb === S.nb + 1) sound.bounce(); S.nb = nb; }
     for (const n of r.nets) if (S.t >= n.t && S.t - n.t < 0.1 && S.net !== n) { S.net = n; stage.arena.netHit(n.pos[0], n.pos[2], r.shots[r.shots.length - 1].side === "near" ? -1 : 1); }
     const nh = stage.arena.hitAt, uh = stage.arena.net.userData.uni.uHit.value, nt = S.net && S.net.t <= S.t ? S.t - S.net.t : 9; if (nh) uh.set(nh.x, nh.y, 0.16 * nh.dir, nt);
@@ -112,7 +114,7 @@ export async function start(data, opts = {}) {
 
   // ---- 手勢：單指環繞、兩指縮放平移、點兩下回導播
   const pts = new Map(); let moved = 0, tap = 0;
-  ui.stage.addEventListener("pointerdown", (e) => { if (e.target.closest("button,#wipe")) return; ui.stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; });
+  ui.stage.addEventListener("pointerdown", (e) => { if (e.target.closest("a,button,#wipe")) return; ui.stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; });
   ui.stage.addEventListener("pointermove", (e) => {
     const p = pts.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; moved += Math.abs(dx) + Math.abs(dy); if (moved < 7) return;
     if (!dir.free) { uncompare(); dir.grab(); S.hold = null; ui.camera(null); }
@@ -168,7 +170,7 @@ function measures(R, m) {
     return out;
   }
   if (m.kind === "cross") {
-    const p = toScene(m.x.pos, new V3()), top = new V3(p.x, netHeight(m.x.pos[0]) * FT, 0); out.push({ a: top, b: new V3(p.x, Math.max(p.y, top.y + 0.012), 0), at: top.clone().lerp(p, 0.5), dy: -44, html: s.net_cord ? "擦網而過" : `過網 ${num(small(s.net_clearance_in))}${pmSmall(s.net_clearance_sd_in)}` });
+    const p = toScene(m.x.pos, new V3()), top = new V3(p.x, netHeight(m.x.pos[0]) * FT, 0); out.push({ a: top, b: new V3(p.x, Math.max(p.y, top.y + 0.012), 0), at: top.clone().lerp(p, 0.5), dy: -44, html: s.net_cord ? "擦網而過" : `過網 ${num(small(s.net_clearance_in))}${pmSmall(s.net_clearance_sd_in)}<br>${WHY.tight}` });
     out.push({ at: p, dy: 40, html: `${TYPE[s.type] || ""} ${num(speed(s.speed_mph))}` }); return out;
   }
   if (m.kind === "net") { const p = toScene(m.n.pos, new V3()), top = p.clone(); top.y = netHeight(m.n.pos[0]) * FT; out.push({ a: p, b: top, at: p.clone().lerp(top, 0.5), html: `低於網頂 ${num(dist(Math.max(0, netHeight(m.n.pos[0]) - m.n.pos[2])))}` }); return out; }

@@ -163,7 +163,7 @@ export class Replay {
     const add = (s, why, w) => { if (s && !pick.some((p) => p.s === s)) pick.push({ s, why, w }); };
     if (r.reason !== "unknown") add(live.find((s) => s.n === r.decided_by) || last, r.reason, 10);
     const fast = live.filter((s) => s.speed_mph != null && s.role !== "serve").sort((a, b) => b.speed_mph - a.speed_mph)[0];
-    add(fast, "fastest", 4);
+    const top = (list) => list.reduce((a, s) => Math.max(a, s.speed_mph || 0), 0); if (fast) add(fast, fast.speed_mph >= top(this.shots) ? "fastest" : fast.speed_mph >= top(live) ? "rally" : "rest", 4);
     const low = live.filter((s) => s.net_clearance_in != null && s.net_clearance_in >= 0 && s.net_clearance_in < 4).sort((a, b) => a.net_clearance_in - b.net_clearance_in)[0];
     add(low, "tight", 5);
     const quick = live.filter((s) => s.volley && s.reaction_s != null && s.reaction_s < 0.55).sort((a, b) => a.reaction_s - b.reaction_s)[0];

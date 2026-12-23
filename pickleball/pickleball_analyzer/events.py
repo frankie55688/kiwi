@@ -35,6 +35,19 @@ class RallyTrack:
         return None
 
 
+def settle(events: list[Event], flights: list[Flight], after: float = 1.6) -> tuple[list[Event], list[Flight]]:
+    """回合結束後，球會被踢、被撿、被拍回去，飛行模型不再適用：最多多留 after 秒，一發現對不上畫面就收掉。"""
+    last = max((i for i, e in enumerate(events) if e.kind == "hit"), default=None)
+    over = None if last is None else next((i for i in range(last + 1, len(events)) if events[i].dead or events[i].kind == "net"), None)
+    if over is None:
+        return events, flights
+    usual = float(np.median([f.rmse_px for f in flights[:over] if f.n_obs] or [1.0]))
+    n = over
+    while n < len(flights) and flights[n].t0 < events[over].t + after and flights[n].rmse_px <= 3.0 * max(1.0, usual):
+        n += 1
+    return events[:n + 1], flights[:n]
+
+
 def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0, cam: np.ndarray | None = None) -> list[tuple[int, int]]:
     """連續看得到球的區段；中間消失不超過 max_gap 幀的視為同一段。
 
@@ -134,5 +147,10 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
             collect(map(_decode_span, jobs))
     else:
         collect(map(_decode_span, jobs))
-    out = [RallyTrack(d.events[0].t, d.events[-1].t, d.events, d.flights, d.rmse_px) for d in decoded]
+    out = []
+    for d in decoded:
+        ev, fl = settle(d.events, d.flights)
+        seen = np.array([f.n_obs for f in fl], float)
+        rmse = float(np.sqrt((seen * np.square([f.rmse_px for f in fl])).sum() / max(1.0, seen.sum())))
+        out.append(RallyTrack(ev[0].t, ev[-1].t, ev, fl, rmse))
     return sorted(out, key=lambda r: r.start)

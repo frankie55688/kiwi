@@ -133,36 +133,38 @@ function net() {
   return g;
 }
 
+/** 場邊 LED 看板：文字繞場一圈接續不斷，其中兩格即時顯示這一拍的球速與拍數 */
 function boards(uni) {
-  const tex = textTexture(2048, 128, (x, w, h) => {
-    x.fillStyle = "#04101f"; x.fillRect(0, 0, w, h);
-    const items = [["pickle.replay", "#eaf6ff", 700], ["3D REBUILD", "#5fe0d0", 600], ["pickle.replay", "#eaf6ff", 700], ["EVERY SHOT MEASURED", "#ff8a73", 600]];
-    x.textBaseline = "middle"; x.textAlign = "center";
+  const tex = textTexture(2048, 128, () => 0), x = tex.image.getContext("2d"), w = tex.image.width, h = tex.image.height; let last = "";
+  const show = (speed, count, color) => {
+    const items = [["pickle.replay", "#eaf6ff", 700], [count, "#5fe0d0", 600], ["pickle.replay", "#eaf6ff", 700], [speed, color, 700]], key = items.join(); if (key === last) return; last = key;
+    x.fillStyle = "#04101f"; x.fillRect(0, 0, w, h); x.textBaseline = "middle"; x.textAlign = "center";
     items.forEach(([s, c, wt], i) => {
-      const big = s === "pickle.replay" ? 92 : 70; x.font = `${wt} ${big}px ${FONT}`;
-      const k = Math.min(1, (w / 4 - 70) / x.measureText(s).width); x.font = `${wt} ${Math.floor(big * k)}px ${FONT}`;
+      const big = i === 1 ? 74 : 92; x.font = `${wt} ${big}px ${FONT}`; const k = Math.min(1, (w / 4 - 70) / x.measureText(s).width); x.font = `${wt} ${Math.floor(big * k)}px ${FONT}`;
       x.fillStyle = c; x.fillText(s, (i + 0.5) * (w / 4), h / 2 + 4); x.fillStyle = "#12395f"; x.fillRect(i * (w / 4) - 3, 30, 6, h - 60);
     });
-  });
-  tex.wrapS = THREE.RepeatWrapping;
-  uni.uBoard = { value: tex };
+    tex.needsUpdate = true;
+  };
+  show("3D REPLAY", "RALLY", "#ff8a73"); tex.wrapS = THREE.RepeatWrapping; uni.uBoard = { value: tex };
   const mat = new THREE.ShaderMaterial({ uniforms: uni,
-    vertexShader: "attribute float aRep; varying vec3 vU; void main() { vU = vec3(uv, aRep); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
-    fragmentShader: `uniform sampler2D uBoard; uniform float uTime, uExcite; varying vec3 vU; void main() {
-      vec2 u = vec2(vU.x * vU.z - uTime * .012, vU.y); vec3 c = texture2D(uBoard, u).rgb;
-      vec2 px = vec2(vU.x * vU.z * 620., vU.y * 38.); float led = mix(.82, 1.12, smoothstep(.45, .15, length(fract(px) - .5))); led = mix(led, 1., clamp(max(fwidth(px.x), fwidth(px.y)) * 1.4, 0., 1.));
-      vec3 wave = vec3(1., .42, .3) * smoothstep(.12, 0., abs(fract(vU.x * vU.z * 2. - uTime * .9) - .5) - .1) * uExcite;
+    vertexShader: "varying vec2 vU; void main() { vU = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
+    fragmentShader: `uniform sampler2D uBoard; uniform float uTime, uExcite; varying vec2 vU; void main() {
+      vec3 c = texture2D(uBoard, vec2(vU.x - uTime * .012, vU.y)).rgb;
+      vec2 px = vec2(vU.x * 620., vU.y * 38.); float led = mix(.82, 1.12, smoothstep(.45, .15, length(fract(px) - .5))); led = mix(led, 1., clamp(max(fwidth(px.x), fwidth(px.y)) * 1.4, 0., 1.));
+      vec3 wave = vec3(1., .42, .3) * smoothstep(.12, 0., abs(fract(vU.x * 2. - uTime * .9) - .5) - .1) * uExcite;
       float frame = smoothstep(.03, .07, vU.y) * smoothstep(.97, .93, vU.y);
       gl_FragColor = vec4((c * 1.7 * led + wave * .8) * frame + vec3(.003, .008, .016), 1.); }` });
-  const g = new THREE.Group(), h = 0.78, X = 6.5, Z = 11.3, back = new THREE.MeshStandardMaterial({ color: 0x0a1220, roughness: 0.9 });
-  const add = (len, x, z, ry) => {
-    const p = new THREE.PlaneGeometry(len, h); p.setAttribute("aRep", new THREE.BufferAttribute(new Float32Array(4).fill(len / 11), 1));
-    const m = new THREE.Mesh(p, mat); m.position.set(x, h / 2 + 0.03, z); m.rotation.y = ry; g.add(m);
-    const b = new THREE.Mesh(new THREE.BoxGeometry(len, h + 0.04, 0.1), back); b.position.copy(m.position); b.rotation.y = ry; b.translateZ(-0.06); g.add(b);
+  const g = new THREE.Group(), H = 0.78, X = 6.5, Z = 11.3, gap = 1.1, back = new THREE.MeshStandardMaterial({ color: 0x0a1220, roughness: 0.9 }), per = (4 * X + 4 * Z) / 6; // 一圈剛好重複六次
+  /** at：這塊看板左端是繞場第幾公尺 */
+  const add = (len, px, pz, ry, at) => {
+    const p = new THREE.PlaneGeometry(len, H), uv = p.attributes.uv; for (let i = 0; i < 4; i++) uv.setX(i, (at + uv.getX(i) * len) / per);
+    const m = new THREE.Mesh(p, mat); m.position.set(px, H / 2 + 0.03, pz); m.rotation.y = ry; g.add(m);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(len, H + 0.04, 0.1), back); b.position.copy(m.position); b.rotation.y = ry; b.translateZ(-0.06); g.add(b);
   };
-  add(2 * X, 0, -Z, 0); add(2 * X, 0, Z, Math.PI);
-  for (const s of [-1, 1]) { add(Z - 1.1, s * X, -(Z + 1.1) / 2, s < 0 ? Math.PI / 2 : -Math.PI / 2); add(Z - 1.1, s * X, (Z + 1.1) / 2, s < 0 ? Math.PI / 2 : -Math.PI / 2); }
-  return g;
+  const side = Z - gap, mid = (Z + gap) / 2, R = 2 * X, F = R + 2 * Z, L = F + 2 * X;
+  add(2 * X, 0, -Z, 0, 0); add(side, X, -mid, -Math.PI / 2, R); add(side, X, mid, -Math.PI / 2, R + Z + gap);
+  add(2 * X, 0, Z, Math.PI, F); add(side, -X, mid, Math.PI / 2, L); add(side, -X, -mid, Math.PI / 2, L + Z + gap);
+  g.show = show; return g;
 }
 
 /** 看台與觀眾：一個繪製呼叫畫完所有人；得分時起立舉手 */
