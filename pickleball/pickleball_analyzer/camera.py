@@ -64,6 +64,15 @@ class Camera:
         Xh = np.hstack([X, np.ones((len(X), 1))]) @ self.P.T
         return Xh[:, :2] / Xh[:, 2:3]
 
+    def on_plane(self, uv, z: float = 0.0) -> np.ndarray:
+        """影像座標的視線與高度 z 的水平面的交點 (x, y)。uv 可以是一個點或 (N, 2)。"""
+        uv = np.asarray(uv, float)
+        q = uv.reshape(-1, 2)
+        H = np.column_stack([self.P[:, 0], self.P[:, 1], self.P[:, 2] * z + self.P[:, 3]])
+        h = np.linalg.solve(H, np.column_stack([q, np.ones(len(q))]).T).T
+        xy = h[:, :2] / h[:, 2:3]
+        return xy[0] if uv.ndim == 1 else xy
+
     def pixels_per_foot(self, x: float, y: float, z: float = 0.0) -> float:
         a, b = self.project([[x, y, z], [x, y, z + 1.0]])
         return float(np.linalg.norm(a - b))

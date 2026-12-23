@@ -3,9 +3,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from .decoder import net_height
-
-FTPS_TO_MPH = 3600 / 5280
 # 合成器的球種 → 可以接受的分類
 SAME_TYPE = {"serve": {"serve"}, "return": {"return"}, "drop": {"drop", "reset"}, "drive": {"drive", "counter"},
              "dink": {"dink", "reset", "drop"}, "speedup": {"speed-up", "counter", "drive", "smash"}, "lob": {"lob"}, "smash": {"smash"}}
@@ -44,27 +41,6 @@ def map_players(result: dict, gt: dict) -> dict:
                 best, bd = int(gp), float(np.mean(ds))
         mapping[int(pid)] = best
     return mapping
-
-
-def gt_shots(tl) -> list[dict]:
-    """模擬器時間軸 → 每一拍的標準答案（球速、過網高度）。"""
-    fl = {f.t0: f for f in tl.flights if hasattr(f, "lift")}
-    out = []
-    for h in tl.hits:
-        f, d = fl.get(h["t"]), {"t": h["t"], "pid": h["pid"], "contact": h["contact"], "kind": h.get("kind"),
-                                "volley": h["volley"], "speed_mph": None, "clearance_in": None}
-        if f is not None:
-            d["speed_mph"] = float(np.linalg.norm(f.v0) * FTPS_TO_MPH)
-            ts = np.linspace(f.t0, min(f.t1, f.t0 + 4), 400)
-            X = f.pos(ts)
-            k = np.where(np.diff(np.sign(X[:, 1] - 22.0)) != 0)[0]
-            if len(k):
-                k = k[0]
-                w = (22.0 - X[k, 1]) / (X[k + 1, 1] - X[k, 1])
-                p = X[k] + w * (X[k + 1] - X[k])
-                d["clearance_in"] = float(p[2] - net_height(p[0])) * 12
-        out.append(d)
-    return out
 
 
 def evaluate(result: dict, gt: dict, tol_s: float = 0.1) -> dict:

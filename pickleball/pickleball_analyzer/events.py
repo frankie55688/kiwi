@@ -105,7 +105,7 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
         try:
             with ProcessPoolExecutor(workers) as pool:
                 collect(pool.map(_decode_span, [jobs[k] for k in order]))
-        except (OSError, RuntimeError, ImportError):  # 不允許開子行程的環境（例如瀏覽器）
+        except (OSError, RuntimeError, ImportError, AssertionError):  # 不允許開子行程的環境（例如瀏覽器）
             decoded.clear()
             collect(map(_decode_span, jobs))
     else:

@@ -17,15 +17,15 @@ import numpy as np
 def _print_summary(res: dict):
     s = res["summary"]
     names = {p["id"]: p["name"] for p in res["players"]}
+    dash = lambda v, fmt="{:.1f}": "—" if v is None else fmt.format(v)
     print(f"\n回合 {s['rallies']}，總拍數 {s['shots']}，平均每回合 {s['avg_shots_per_rally']} 拍，"
           f"平均球速 {s['avg_speed_mph']} mph，平均過網高度 {s['avg_net_clearance_in']} in")
     for i, r in enumerate(res["rallies"], 1):
         print(f"  回合 {i}: {len(r['shots'])} 拍，勝方 {r['winner']}（{r['reason']}），比分 "
               f"{r['score_after']['near']}-{r['score_after']['far']}")
         for sh in r["shots"]:
-            nc = "" if sh["net_clearance_in"] is None else f"  過網 +{sh['net_clearance_in']:.1f}in"
-            print(f"     [{sh['t']:6.2f}] {names.get(sh['player'], sh['player'])}.{sh['type']}  "
-                  f"{sh['speed_mph']:.1f} mph{nc}")
+            nc = "" if sh["net_clearance_in"] is None else f"  過網 {sh['net_clearance_in']:+.1f}in"
+            print(f"     [{sh['t']:6.2f}] {names.get(sh['player'], '?')}.{sh['type']}  {dash(sh['speed_mph'])} mph{nc}")
 
 
 def cmd_analyze(a):
@@ -34,9 +34,9 @@ def cmd_analyze(a):
 
     court = Court.from_string(a.corners) if a.corners else None
     names = a.names.split(",") if a.names else None
-    res = analyze(a.video, court=court, out_dir=a.out, player_detector=a.detector, names=names,
-                  title=a.title, annotate=a.annotate, focal=a.focal, drag=a.drag, fps_override=a.fps,
-                  track_cache=a.track_cache)
+    res = analyze(a.video, court=court, out_dir=a.out, detector=a.detector, names=names,
+                  title=a.title, annotate=a.annotate, focal=a.focal, fps=a.fps,
+                  track_cache=a.track_cache, rally_scoring=a.rally_scoring)
     _print_summary(res)
 
 
@@ -67,7 +67,7 @@ def cmd_evaluate(a):
     rng = (14, 27) if a.long else (5, 9)
     gt = generate(video, gtp, n_rallies=a.rallies, seed=a.seed, shots_range=rng)
     res = analyze(video, court=Court(np.array(gt["corners"])), out_dir=a.out, title=a.title,
-                  annotate=a.annotate, names=a.names.split(",") if a.names else None)
+                  detector="motion", annotate=a.annotate, names=a.names.split(",") if a.names else None)
     _print_summary(res)
     rep = evaluate(res, gt)
     with open(os.path.join(a.out, "evaluation.json"), "w") as f:
@@ -84,12 +84,13 @@ def main(argv=None):
     s.add_argument("video")
     s.add_argument("--corners", help="球場四角影像座標：遠左;遠右;近右;近左，例如 \"493,265;787,265;1018,681;262,681\"")
     s.add_argument("-o", "--out", default="out")
-    s.add_argument("--detector", default="motion", choices=["motion", "yolo", "auto"])
+    s.add_argument("--detector", default="auto", choices=["auto", "yolo", "mediapipe", "motion"],
+                   help="球員偵測器：auto 依序嘗試 yolo、mediapipe，都沒安裝時用 motion（不需模型）")
     s.add_argument("--names", help="球員名字（近左,近右,遠左,遠右），以逗號分隔")
     s.add_argument("--title", default="Pickleball replay")
     s.add_argument("--annotate", action="store_true", help="輸出標註影片 annotated.mp4")
     s.add_argument("--focal", type=float, help="焦距（像素）；預設由球場自動推算")
-    s.add_argument("--drag", type=float, default=0.3, help="空氣阻力係數 (1/s)")
+    s.add_argument("--rally-scoring", action="store_true", help="每球得分制（預設為發球方得分制）")
     s.add_argument("--fps", type=float, help="強制指定幀率（預設由時間戳推算）")
     s.add_argument("--track-cache", help="偵測/追蹤結果快取檔（.pkl）：存在就直接讀取，方便調整後續參數")
     s.set_defaults(fn=cmd_analyze)

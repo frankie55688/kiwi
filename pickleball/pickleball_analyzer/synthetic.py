@@ -24,9 +24,9 @@ from .court import (
     NVZ_DEPTH,
     court_lines,
 )
+from .decoder import DRAG_K, net_height
 from .physics import G_FTPS2
 
-DRAG_K = 0.0125  # ½ρCdA/m（1/ft）：直徑 74 mm、26 g、Cd≈0.42
 TEAM_OF = {1: NEAR, 2: NEAR, 3: FAR, 4: FAR}
 TEAM_COLORS = {NEAR: (40, 40, 200), FAR: (140, 40, 120)}  # BGR：紅、紫
 SKIN = (150, 175, 215)
@@ -571,6 +571,25 @@ def _draw_player(img, cam, pid, xy):
     cv2.circle(img, (int(foot[0]), int(head[1] + 0.08 * h)), max(2, int(0.08 * h)), SKIN, -1)
 
 
+def gt_shots(tl: Timeline) -> list[dict]:
+    """每一拍的標準答案（球速、過網高度、球種）。"""
+    fl = {f.t0: f for f in tl.flights if hasattr(f, "lift")}
+    out = []
+    for h in tl.hits:
+        f, d = fl.get(h["t"]), {"t": h["t"], "pid": h["pid"], "contact": h["contact"], "kind": h.get("kind"),
+                                "volley": h["volley"], "speed_mph": None, "clearance_in": None}
+        if f is not None:
+            d["speed_mph"] = float(np.linalg.norm(f.v0) * 3600 / 5280)
+            X = f.pos(np.linspace(f.t0, min(f.t1, f.t0 + 4), 400))
+            k = np.where(np.diff(np.sign(X[:, 1] - NET_Y)) != 0)[0]
+            if len(k):
+                w = (NET_Y - X[k[0], 1]) / (X[k[0] + 1, 1] - X[k[0], 1])
+                p = X[k[0]] + w * (X[k[0] + 1] - X[k[0]])
+                d["clearance_in"] = float(p[2] - net_height(p[0])) * 12
+        out.append(d)
+    return out
+
+
 def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: float = 30.0,
                  noise: float = 2.0, seed: int = 0) -> dict:
     cam = cam or SynthCamera()
@@ -625,6 +644,7 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
         "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
         "nets": [{**b, "frame": fr(b["t"])} for b in tl.nets],
         "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
+        "shots": gt_shots(tl),
         "ball": ball_gt,
         "players": players_gt,
     }

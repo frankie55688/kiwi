@@ -85,6 +85,20 @@ def _r(v, nd=2):
     return None if v is None else [round(float(x), nd) for x in v] if np.ndim(v) else round(float(v), nd)
 
 
+def is_rally(rt: RallyTrack) -> bool:
+    """排除撿球、拋球給隊友之類的假回合：只有一拍時，必須像一個真的發球。"""
+    hits = [i for i, e in enumerate(rt.events) if e.kind == "hit"]
+    if not hits:
+        return False
+    if len(hits) > 1:
+        return True
+    i = hits[0]
+    if i >= len(rt.flights) or rt.events[i].role != "serve":
+        return False
+    fl = rt.flights[i]
+    return bool(np.linalg.norm(rt.events[i].v_out) * FTPS_TO_MPH > 14 and abs(fl.pos(fl.t1)[1] - fl.p0[1]) > 12)
+
+
 def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict:
     """把一個回合的事件轉成擊球清單，並判定勝負。"""
     ev, fl = rt.events, rt.flights
