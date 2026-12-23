@@ -8,8 +8,9 @@
      落地：z = 0，彈起速度由反彈係數決定
      擊球：球在某位球員伸手可及的範圍內，之後飛向對面
      觸網：球在網子平面上失去速度
-   規則：同一側不能連續擊球；落地後只能由那一側的人回擊；連續落地兩次就是死球；球必須從網子上方通過。
-   回合開始前與死球之後，球可能被拿在手上或在地上滾，不符合拋物線 → 用「閒置」狀態略過。
+   規則：同一側不能連續擊球；落地後只能由那一側的人回擊；連續落地兩次就是死球；球必須從網子上方通過；
+         發球與接發球都必須先落地才能打（雙彈跳規則）。
+   回合開始前與死球之後，球可能被拿在手上、拍球或在地上滾，不符合拋物線 → 用「閒置」狀態略過。
 
 2. 連續精修（Levenberg–Marquardt）
    同時調整所有事件點的 3D 位置與「幀與幀之間」的真實事件時刻。
@@ -44,7 +45,10 @@ class DecoderConfig:
     cost_unknown_hitter: float = 7.0
     cost_unknown_start: float = 3.0
     cost_odd_server: float = 4.0  # 回合由不在底線附近的人開始
+    cost_early_volley: float = 10.0  # 違反雙彈跳規則的截擊
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
+    skip_held: float = 1.5  # 閒置而且球就在某位球員身邊（持球、拍球）
+    held_ft: float = 3.0
     robust_c: float = 3.0  # 離群值：殘差超過幾個 σ 之後影響力遞減
     model_err_ft: float = 0.04  # 物理模型本身的誤差（側旋、風、球晃動），離鏡頭越近對應越多像素
     reach_xy: tuple = (2.2, 1.8)  # 擊球點相對腳的標準差 (ft)
@@ -62,6 +66,7 @@ class Event:
     player: int | None = None
     side: str | None = None
     dead: bool = False  # 死球後的落地（回合已經結束）
+    role: str | None = None  # "serve" | "return"
     pos_sd: np.ndarray | None = None
     speed_sd: float | None = None  # 擊出球速的標準差 (ft/s)
     net_z: float | None = None  # 過網瞬間的球高 (ft)
@@ -299,13 +304,16 @@ class RallyDecoder:
         self.sigma = max(0.5, float(sigma))
         self.cfg = cfg or DecoderConfig()
         self.pids = list(players)
-        n = len(self.pids)
-        # 標籤：0..n-1 = 球員擊球；其後依序為未知擊球者（近/遠）、落地（近/遠）、死球落地、觸網、未知起點
-        self.UN, self.UF, self.BN, self.BF, self.DEAD, self.NET, self.START = range(n, n + 7)
-        self.lab_side = np.array([0 if self.players[p]["side"] == NEAR else 1 for p in self.pids] + [0, 1, 0, 1, 2, 2, 2])
-        self.lab_hit = np.arange(n + 7) < n + 2
-        self.end_cost = np.where(self.lab_hit, 6.0, 0.0)  # 在這個事件之後就看不到球的代價
-        self.end_cost[[self.BN, self.BF]] = 3.0
+        H = self.H = len(self.pids) + 2  # 可能的擊球者：每位球員，以及近／遠端的未知球員
+        hit_side = [0 if self.players[p]["side"] == NEAR else 1 for p in self.pids] + [0, 1]
+        # 標籤：擊球 = 種類(0 發球, 1 接發, 2 一般) × 擊球者；落地 = 種類(在哪種擊球之後) × 側；其餘為死球落地、觸網、未知起點
+        self.DEAD, self.NET, self.START = 3 * H + 6, 3 * H + 7, 3 * H + 8
+        n = 3 * H + 9
+        self.lab_hit = np.arange(n) < 3 * H
+        self.lab_bounce = (np.arange(n) >= 3 * H) & (np.arange(n) < 3 * H + 6)
+        self.lab_side = np.array(hit_side * 3 + [0, 1] * 3 + [2, 2, 2])
+        self.lab_type = np.array([t for t in range(3) for _ in range(H)] + [0, 0, 1, 1, 2, 2] + [2, 2, 2])
+        self.end_cost = np.where(self.lab_hit, 6.0, np.where(self.lab_bounce, 3.0, 0.0))  # 在這個事件之後就看不到球的代價
         self.end_cost[self.START] = 6.0
         self._prior_cache = {}
         self._rays()
@@ -330,6 +338,23 @@ class RallyDecoder:
         self.ref = C + mid[:, None] * d
         focal = np.sqrt(abs(np.linalg.det(M[:2, :] @ M[:2, :].T - np.outer(M[:2] @ M[2], M[:2] @ M[2]))) ** 0.5)
         self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
+
+    def _skip_costs(self):
+        """每一幀「不解釋這個觀測」的代價。視線離某位球員的身體很近 → 多半是持球或拍球。"""
+        d = self.ref - self.C
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        out = np.full(len(d), self.cfg.skip_obs)
+        for f in self._vis:
+            for p in self.pids:
+                xy = self.players[p]["pos"](int(f))
+                if xy is None or not np.all(np.isfinite(xy)):
+                    continue
+                body = np.column_stack([np.repeat([xy], 5, 0), [0.5, 1.7, 3.0, 4.2, 5.4]]) - self.C
+                off = body - (body @ d[f])[:, None] * d[f]
+                if np.min((off**2).sum(1)) < self.cfg.held_ft**2:
+                    out[f] = self.cfg.skip_held
+                    break
+        return out
 
     def _set_span(self, s, e):
         self._vis = np.arange(s, e + 1)[~np.isnan(self.traj[s:e + 1, 0])]
@@ -390,15 +415,15 @@ class RallyDecoder:
                 x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
         return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right
 
-    def _hit_prior(self, lab, f):
-        """擊球先驗：狀態 (K, v_out) 的平均值與資訊矩陣對角線。"""
-        key = (int(lab), int(f))
+    def _hit_prior(self, h, f):
+        """擊球先驗：擊球者 h 的狀態 (K, v_out) 的平均值與資訊矩陣對角線。"""
+        key = (int(h), int(f))
         if key in self._prior_cache:
             return self._prior_cache[key]
         cfg, out = self.cfg, None
-        fwd = -1.0 if self.lab_side[lab] == 0 else 1.0
-        if lab < len(self.pids):
-            xy = self.players[self.pids[lab]]["pos"](int(f))
+        fwd = -1.0 if self.lab_side[h] == 0 else 1.0
+        if h < len(self.pids):
+            xy = self.players[self.pids[h]]["pos"](int(f))
             mu = None if xy is None or not np.all(np.isfinite(xy)) else [xy[0], xy[1] + 0.9 * fwd, cfg.contact_z[0]]
             sd = [*cfg.reach_xy, cfg.contact_z[1]]
         else:
@@ -408,11 +433,11 @@ class RallyDecoder:
         self._prior_cache[key] = out
         return out
 
-    def _hit_cost(self, lab, first_frame=None):
-        c = self.cfg.cost_hit + (self.cfg.cost_unknown_hitter if lab in (self.UN, self.UF) else 0.0)
-        if first_frame is not None and lab < len(self.pids):
-            y = self.players[self.pids[lab]]["pos"](int(first_frame))[1]
-            if (y < COURT_LENGTH - 2.0) if self.lab_side[lab] == 0 else (y > 2.0):
+    def _hit_cost(self, h, first_frame=None):
+        c = self.cfg.cost_hit + (self.cfg.cost_unknown_hitter if h >= len(self.pids) else 0.0)
+        if first_frame is not None and h < len(self.pids):
+            y = self.players[self.pids[h]]["pos"](int(first_frame))[1]
+            if (y < COURT_LENGTH - 2.0) if self.lab_side[h] == 0 else (y > 2.0):
                 c += self.cfg.cost_odd_server
         return c
 
@@ -428,8 +453,8 @@ class RallyDecoder:
     def _search(self, s, e):
         cfg, fps = self.cfg, self.fps
         knots = np.concatenate([[s], knot_candidates(self.traj, s, e, fps, self.sigma), [e]]).astype(int)
-        nk, nh = len(knots), len(self.pids) + 2
-        nvis = np.searchsorted(self._vis, knots)
+        nk, nh = len(knots), self.H
+        skip = np.concatenate([[0.0], np.cumsum(self._skip_costs()[self._vis])])[np.searchsorted(self._vis, knots)]
         # 每個候選時刻、每位球員的擊球先驗
         mu, wt, ok = np.zeros((nh, nk, 6)), np.ones((nh, nk, 6)), np.zeros((nh, nk), bool)
         for L in range(nh):
@@ -447,7 +472,7 @@ class RallyDecoder:
         start_C = np.diag(np.array([8.0, 16.0, 3.5, 16.0, 45.0, 16.0]) ** 2)[None]
         for i in range(nk):
             if i:
-                idle_c += cfg.skip_obs * (nvis[i] - nvis[i - 1])
+                idle_c += skip[i] - skip[i - 1]
             if i == nk - 1:
                 break
             # ---- 新回合從這裡開始
@@ -487,7 +512,7 @@ class RallyDecoder:
                 continue
             x, S, g, sc, kap, T, right = self._segments(i, ks, knots, ks == nk - 1, m[int(np.argmin(c)), :3])
             # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併
-            bound = np.minimum(best_pre[ks], idle_c + cfg.skip_obs * (nvis[ks] - nvis[i]) + 20.0) + cfg.prune
+            bound = np.minimum(best_pre[ks], idle_c + skip[ks] - skip[i] + 20.0) + cfg.prune
             q = np.where((c.min() + sc < bound) | (ks == nk - 1))[0]
             if len(q) == 0:
                 continue
@@ -542,7 +567,7 @@ class RallyDecoder:
         z = x[..., 2] + b * x[..., 5] - G_FTPS2 * h * (1 - x[..., 6])
         lack = net_height(x[..., 0] + b * x[..., 3]) + 0.1 - z
         crossing = np.where(cross & (lack > 0), np.minimum(12.0, 0.5 * (lack / 0.3) ** 2), 0.0)
-        crossing = crossing + np.where(cross & ((lab == self.BN) | (lab == self.BF))[:, None], 10.0, 0.0)  # 彈起後不會自己過網
+        crossing = crossing + np.where(cross & self.lab_bounce[lab][:, None], 10.0, 0.0)  # 彈起後不會自己過網
         return common, crossing
 
     def _advance(self, xm, Jt, cost, crossing, kap, T, right, ks, lab, ids, best_pre, inbox, priors):
@@ -558,7 +583,7 @@ class RallyDecoder:
         n_i, k_i, m, C = n_i[good], k_i[good], m[good], C[good]
         c0, cx, kk, par = cost[n_i, k_i], cost[n_i, k_i] + crossing[n_i, k_i], ks[k_i], ids[n_i]
         src, side = lab[n_i], self.lab_side[lab[n_i]]
-        after_hit, after_bounce = self.lab_hit[src], (src == self.BN) | (src == self.BF)
+        after_hit, after_bounce, kind = self.lab_hit[src], self.lab_bounce[src], self.lab_type[src]
         # 真實事件時刻落在兩幀之間：時刻誤差 δ 會讓「來球」與「去球」在整數幀上差 δ·(v_in − v_out)
         st = 0.29 / self.fps
         vin = np.clip(m[:, 3:], -120, 120)
@@ -574,19 +599,21 @@ class RallyDecoder:
         landed = np.where(mb[:, 1] > NET_Y, 0, 1)
         own = after_hit & (landed == side)
         dead = own | after_bounce | (src == self.DEAD) | (src == self.NET)
-        new = np.where(dead, self.DEAD, np.where(landed == 0, self.BN, self.BF))
+        new = np.where(dead, self.DEAD, 3 * self.H + 2 * kind + landed)
         self._push(inbox, kk, mb, Cb, cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0), new, par)
         # ---- 擊球
         fwd = np.where(vin[:, 1] > 0, -1.0, 1.0)
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
         Ch = loosen(every, d, (16.0, 26.0, 13.0))
         mu, var, ok = priors
-        for L in range(len(self.pids) + 2):
-            sc = self.lab_side[L]
-            q = np.where(((after_hit & (side != sc)) | (after_bounce & (side == sc)) | (src == self.START)) & ok[L, kk])[0]
+        early = np.where(after_hit & (kind < 2), cfg.cost_early_volley, 0.0)
+        shot = np.where(src == self.START, 2, np.minimum(kind + 1, 2)) * self.H
+        for h in range(self.H):
+            sc = self.lab_side[h]
+            q = np.where(((after_hit & (side != sc)) | (after_bounce & (side == sc)) | (src == self.START)) & ok[h, kk])[0]
             if len(q):
-                mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[L, kk[q]], var[L, kk[q]])
-                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(L), np.full(len(q), L), par[q])
+                mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
+                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q], shot[q] + h, par[q])
         # ---- 觸網
         q = np.where((after_hit | (src == self.START)) & (np.abs(m[:, 1] - NET_Y) < 4) & (m[:, 2] < 6))[0]
         if len(q):
@@ -637,7 +664,7 @@ class _Refiner:
             elif kind == "net":
                 K = self._on_plane(nv, 1, NET_Y, K)
             elif kind == "hit":
-                mu = dec._hit_prior(lab, f)[0][:3]
+                mu = dec._hit_prior(lab % dec.H, f)[0][:3]
                 K = np.array([*(0.5 * mu[:2] + 0.5 * np.clip(K[:2], mu[:2] - 3, mu[:2] + 3)), 3.0])
             self.X[i, :4] = [*K, self.t0[i]]
         self.kap = np.full(self.n - 1, 0.35)
@@ -698,7 +725,7 @@ class _Refiner:
             if A is not None and C is not None:
                 r += list((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) / np.sqrt(_BQ))
         elif kind == "hit":
-            mu, w = self.d._hit_prior(lab, self.ev[i][0])
+            mu, w = self.d._hit_prior(lab % self.d.H, self.ev[i][0])
             w = np.sqrt(w)
             r += list((B[:3] - mu[:3]) * w[:3])
             if C is not None:
@@ -815,10 +842,12 @@ class _Refiner:
         # 觀測與模型不符時（未建模的誤差）等比例放大不確定度
         cov = cov * max(1.0, float(np.minimum(ra**2, 9.0).sum()) / max(1, 2 * len(ra) - _NV * self.n))
         for i, (_, kind, lab) in enumerate(self.ev):
-            known = kind == "hit" and lab < len(dec.pids)
-            ev = Event(kind, float(X[i, 3]), X[i, :3].copy(), player=dec.pids[lab] if known else None)
+            ev = Event(kind, float(X[i, 3]), X[i, :3].copy())
             if kind == "hit":
+                h = lab % dec.H
+                ev.player = dec.pids[h] if h < len(dec.pids) else None
                 ev.side = NEAR if dec.lab_side[lab] == 0 else FAR
+                ev.role = ("serve", "return", None)[dec.lab_type[lab]]
             ev.pos_sd = np.sqrt(np.maximum(np.diag(cov)[_NV * i:_NV * i + 3], 0))
             if i > 0:
                 ev.v_in = self.v_in(X[i - 1], X[i], i - 1)
