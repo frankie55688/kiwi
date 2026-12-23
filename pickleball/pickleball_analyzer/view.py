@@ -17,6 +17,7 @@ import numpy as np
 from .calibrate import Calibration, detect, line_image, refine
 from .camera import Camera
 from .court import COURT_CORNERS, NET_Y, Court
+from .video import thumb
 
 _WORK = 960  # 對齊時使用的影像寬度
 
@@ -44,7 +45,7 @@ class View:
     def __post_init__(self):
         self.scale = min(1.0, _WORK / self.clean.shape[1])
         self._ref = self._small(self.clean)
-        self._tiny = _tiny(self.clean)
+        self._tiny = _tiny(thumb(self.clean))
         if self.pts is None:
             p = cv2.goodFeaturesToTrack(self._ref, 260, 0.01, 14, blockSize=5)
             self.pts = np.zeros((0, 1, 2), np.float32) if p is None else p
@@ -82,7 +83,7 @@ class View:
 
     def align(self, frame: np.ndarray, guess: np.ndarray | None = None, sim: float | None = None) -> np.ndarray | None:
         if self.static or len(self.pts) < 12:
-            sim = self.similar(_tiny(frame)) if sim is None else sim
+            sim = self.similar(_tiny(thumb(frame))) if sim is None else sim
             return np.eye(3) if sim > 0.6 else None
         cur = self._small(frame)
         S = np.diag([self.scale, self.scale, 1.0])
@@ -204,11 +205,12 @@ class Scene:
     others: np.ndarray = field(repr=False, default=None)  # (M, 54, 96)：特寫、片頭等其他畫面
     badge: Badge | None = None
 
-    def locate(self, frame: np.ndarray, last: tuple[int, np.ndarray] | None = None) -> tuple[int, np.ndarray | None]:
-        """這一幀屬於第幾個機位，以及對齊到參考畫面的變換；(-1, None) = 不是現場的球場畫面。last：上一幀的結果。"""
-        if self.badge is not None and not self.badge.shown(_gfx(frame)):
+    def locate(self, frame: np.ndarray, last: tuple[int, np.ndarray] | None = None, small: np.ndarray | None = None) -> tuple[int, np.ndarray | None]:
+        """這一幀屬於第幾個機位，以及對齊到參考畫面的變換；(-1, None) = 不是現場的球場畫面。last：上一幀的結果；small：這一幀的縮圖。"""
+        small = thumb(frame) if small is None else small
+        if self.badge is not None and not self.badge.shown(_gfx(small)):
             return -1, None
-        t = _tiny(frame)
+        t = _tiny(small)
         sim = np.array([v.similar(t) for v in self.views])
         if self.others is not None and len(self.others) and float((self.others * t).sum((1, 2)).max()) > max(0.6, sim.max()):
             return -1, None
@@ -240,9 +242,10 @@ def _build(group: list[np.ndarray], share: float, court, focal) -> View:
 def find_views(samples: list[np.ndarray], court: Court | None = None, focal: float | None = None) -> Scene:
     """samples：平均取樣自整支影片的畫面。court：手動指定的角點（會再用球場線微調），這時只用最主要的機位。"""
     n = len(samples)
-    tiny = np.stack([_tiny(f) for f in samples])
+    small = [thumb(f) for f in samples]
+    tiny = np.stack([_tiny(f) for f in small])
     groups = _clusters(tiny)
-    small = np.stack([_gfx(f) for f in samples])
+    small = np.stack([_gfx(f) for f in small])
     badge = _find_badge(small, tiny, groups)
     live = np.array([badge is None or badge.shown(f) for f in small])
     views, others, problem = [], [], None

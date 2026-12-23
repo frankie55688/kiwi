@@ -1,0 +1,13 @@
+{
+  "name": "pickle-replay-browser",
+  "private": true,
+  "type": "module",
+  "description": "匹克球分析器的瀏覽器版：影片不上傳，直接在手機或電腦的瀏覽器裡分析",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "@litertjs/core": "2.6.0",
+    "mediabunny": "1.66.8",
+    "pyodide": "314.0.8"
+  },
+  "devDependencies": { "esbuild": "0.24.2" }
+}

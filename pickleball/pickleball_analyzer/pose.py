@@ -147,12 +147,15 @@ class Crops:
         self.keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
         self.out, self.seen = {p: [] for p in trk.boxes}, []
 
+    def needs(self, g: int) -> bool:
+        """要不要看第 g 幀（要由前往後問）。"""
+        ok = g < self.trk.n and self.want[g] and not self.trk.dup[g] and g - self.last >= self.step
+        self.last = g if ok else self.last
+        return bool(ok)
+
     def of(self, g: int, frame: np.ndarray) -> tuple[list, list[np.ndarray]]:
-        """第 g 幀 → (每張裁切圖是誰, 裁切圖)；不必看的時候是空的。"""
-        trk, meta, crops = self.trk, [], []
-        if g >= trk.n or not self.want[g] or trk.dup[g] or g - self.last < self.step:
-            return meta, crops
-        self.last, H = g, trk.moves.get(g)
+        """第 g 幀 → (每張裁切圖是誰, 裁切圖)。"""
+        trk, meta, crops, H = self.trk, [], [], self.trk.moves.get(g)
         for p, boxes in trk.boxes.items():
             if not np.isfinite(boxes[g, 0]):
                 continue
@@ -206,9 +209,11 @@ def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float =
         for g, frame, dup in video.frames(info):
             if g > todo.end:
                 break
-            m, c = todo.of(g, frame)
-            if m and watch:
+            if not todo.needs(g):
+                continue
+            if watch:
                 watch(g, frame)
+            m, c = todo.of(g, frame)
             meta += m
             crops += c
             if len(crops) >= 24:

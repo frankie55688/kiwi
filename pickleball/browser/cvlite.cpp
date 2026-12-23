@@ -4,9 +4,12 @@
 // 回傳輸出矩陣的個數（位址等資訊在 out_desc()，數值結果在 results()）；−1 表示失敗，訊息在 error_text()。
 #include <emscripten/emscripten.h>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/core/hal/intrin.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/video/tracking.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -50,11 +53,299 @@ void differ(const Mat& a, const Mat& b, Mat& out) {
   for (int y = 0; y < a.rows; y++) {
     const uint8_t *p = a.ptr<uint8_t>(y), *q = b.ptr<uint8_t>(y);
     uint8_t* o = out.ptr<uint8_t>(y);
-    for (int x = 0; x < a.cols; x++) {
+    int x = 0;
+    for (; x <= a.cols - 16; x += 16) {
+      v_uint8x16 a0, a1, a2, b0, b1, b2;
+      v_load_deinterleave(p + 3 * x, a0, a1, a2);
+      v_load_deinterleave(q + 3 * x, b0, b1, b2);
+      v_store(o + x, v_max(v_max(v_absdiff(a0, b0), v_absdiff(a1, b1)), v_absdiff(a2, b2)));
+    }
+    for (; x < a.cols; x++) {
       const int u = std::abs(p[3 * x] - q[3 * x]), v = std::abs(p[3 * x + 1] - q[3 * x + 1]), w = std::abs(p[3 * x + 2] - q[3 * x + 2]);
       o[x] = static_cast<uint8_t>(std::max(u, std::max(v, w)));
     }
   }
+}
+
+// ---------------------------------------------------------------- 找球：和 ball.py 的 BallFinder 相同的計算，整張影像只掃一次
+constexpr int FEATS = 13;
+template <class T> inline T& px(const Mat& m, int y, int x) { return reinterpret_cast<T*>(m.data + m.step.p[0] * y)[x]; }  // 不檢查範圍的 Mat::at
+template <class T> inline T& px(const Mat& m, const Point& p) { return px<T>(m, p.y, p.x); }
+
+struct Spot { int x, y, w, h; std::vector<uint8_t> m; };  // 外框與裡面的遮罩
+
+// 遮罩裡 8 連通的區塊。labels 只會動到遮罩內的像素，用完會清乾淨
+struct Regions {
+  Mat labels;
+  std::vector<Rect> box;
+  std::vector<int> area;
+  std::vector<Point> stack, touched;
+
+  void find(const Mat& mask, const std::vector<Point>& seeds) {
+    if (labels.size() != mask.size()) labels = Mat::zeros(mask.size(), CV_32S), touched.clear();
+    for (const Point& p : touched) px<int>(labels, p) = 0;
+    touched.clear(), box.clear(), area.clear();
+    for (const Point& s : seeds) {
+      if (px<int>(labels, s)) continue;
+      const int id = static_cast<int>(box.size()) + 1;
+      int x0 = s.x, x1 = s.x, y0 = s.y, y1 = s.y, n = 0;
+      px<int>(labels, s) = id, stack.assign(1, s);
+      while (!stack.empty()) {
+        const Point p = stack.back();
+        stack.pop_back(), touched.push_back(p), n++;
+        x0 = std::min(x0, p.x), x1 = std::max(x1, p.x), y0 = std::min(y0, p.y), y1 = std::max(y1, p.y);
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++) {
+            const Point q(p.x + dx, p.y + dy);
+            if (q.x < 0 || q.y < 0 || q.x >= mask.cols || q.y >= mask.rows || !px<uint8_t>(mask, q) || px<int>(labels, q)) continue;
+            px<int>(labels, q) = id, stack.push_back(q);
+          }
+      }
+      box.emplace_back(x0, y0, x1 - x0 + 1, y1 - y0 + 1), area.push_back(n);
+    }
+  }
+};
+
+// mask 裡的斑點 → 特徵。weight、lab 只有遮罩內的像素有值；toward：場地色 → 球色的方向（nullptr = 不用）
+void spots(const Mat& mask, const std::vector<Point>& on, const Mat& weight, const Mat& lab, const Mat& fg, int max_side, int limit, double big, const float* toward, Mat& out) {
+  static Regions all, part;
+  all.find(mask, on);
+  const int n = static_cast<int>(all.box.size());
+  std::vector<int> ok;
+  for (int i = 0; i < n; i++)
+    if (all.area[i] >= 2 && std::max(all.box[i].width, all.box[i].height) <= max_side) ok.push_back(i);
+  if (static_cast<int>(ok.size()) > limit) {  // 雜訊太多時只留最明顯的
+    std::vector<std::pair<float, int>> peak;
+    for (int i : ok) { double v; minMaxLoc(weight(all.box[i]), nullptr, &v); peak.emplace_back(static_cast<float>(v), i); }
+    std::stable_sort(peak.begin(), peak.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    ok.clear();
+    for (int k = 0; k < limit; k++) ok.push_back(peak[k].second);
+  }
+  std::vector<Spot> todo;
+  auto take = [&](const Mat& labels, const Rect& r, int id, int dx, int dy) {
+    Spot s{r.x + dx, r.y + dy, r.width, r.height, std::vector<uint8_t>(r.area())};
+    for (int y = 0; y < r.height; y++)
+      for (int x = 0; x < r.width; x++) s.m[y * r.width + x] = px<int>(labels, r.y + y, r.x + x) == id;
+    todo.push_back(std::move(s));
+  };
+  for (int i : ok) take(all.labels, all.box[i], i + 1, 0, 0);
+  int split = 0;
+  for (int i = 0; i < n && split < 12; i++) {  // 比球大的斑點：用更高的門檻再切開
+    const Rect r = all.box[i];
+    const int side = std::max(r.width, r.height), thin = std::min(r.width, r.height);
+    if (!((all.area[i] >= 2 && thin > big && side <= 5 * max_side) || (side > 2 * big && side <= 5 * max_side))) continue;
+    split++;
+    float top = 0;
+    for (int y = r.y; y < r.br().y; y++)
+      for (int x = r.x; x < r.br().x; x++)
+        if (px<int>(all.labels, y, x) == i + 1) top = std::max(top, px<float>(weight, y, x));
+    Mat m2 = Mat::zeros(r.size(), CV_8U);
+    std::vector<Point> on2;
+    for (int y = 0; y < r.height; y++)
+      for (int x = 0; x < r.width; x++)
+        if (px<int>(all.labels, r.y + y, r.x + x) == i + 1 && px<float>(weight, r.y + y, r.x + x) > 0.72f * top) px<uint8_t>(m2, y, x) = 1, on2.emplace_back(x, y);
+    part.find(m2, on2);
+    std::vector<int> order(part.box.size());
+    for (size_t k = 0; k < order.size(); k++) order[k] = static_cast<int>(k);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return part.area[a] > part.area[b]; });
+    for (size_t k = 0; k < std::min<size_t>(4, order.size()); k++) {
+      const int j = order[k];
+      if (part.area[j] >= 3 && std::max(part.box[j].width, part.box[j].height) <= max_side) take(part.labels, part.box[j], j + 1, r.x, r.y);
+    }
+  }
+  out.create(static_cast<int>(todo.size()), FEATS, CV_32F);
+  for (size_t k = 0; k < todo.size(); k++) {
+    const Spot& s = todo[k];
+    double tot = 1e-6, cx = 0, cy = 0;
+    float top = 0;
+    int area = 0;
+    for (int y = 0; y < s.h; y++)
+      for (int x = 0; x < s.w; x++) {
+        if (!s.m[y * s.w + x]) continue;
+        const float w = px<float>(weight, s.y + y, s.x + x);
+        area++, tot += w, cx += w * x, cy += w * y, top = std::max(top, w);
+      }
+    double core[3] = {0, 0, 0}, front = 0;
+    int cores = 0;
+    std::vector<std::pair<float, Vec3b>> vivid;
+    for (int y = 0; y < s.h; y++)
+      for (int x = 0; x < s.w; x++) {
+        const float w = s.m[y * s.w + x] ? px<float>(weight, s.y + y, s.x + x) : 0.f;
+        if (w >= 0.6f * top) {
+          const Vec3b c = px<Vec3b>(lab, s.y + y, s.x + x);
+          for (int q = 0; q < 3; q++) core[q] += c[q];
+          front += px<uint8_t>(fg, s.y + y, s.x + x), cores++;
+        }
+        if (toward && s.m[y * s.w + x]) {
+          const Vec3b c = px<Vec3b>(lab, s.y + y, s.x + x);
+          vivid.emplace_back(c[0] * toward[0] + c[1] * toward[1] + c[2] * toward[2], c);
+        }
+      }
+    float* o = out.ptr<float>(static_cast<int>(k));
+    const int p = std::max(2, static_cast<int>(0.6 * std::max(s.w, s.h)));
+    const int x0 = std::max(0, s.x - p), y0 = std::max(0, s.y - p), x1 = std::min(mask.cols, s.x + s.w + p), y1 = std::min(mask.rows, s.y + s.h + p);
+    int around = 0, inner = 0;
+    for (int y = y0; y < y1; y++)
+      for (int x = x0; x < x1; x++)
+        if (px<uint8_t>(fg, y, x) > 24) around++, inner += x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h;
+    const double f[FEATS] = {s.x + cx / tot, s.y + cy / tot, double(area), double(s.w), double(s.h), core[0] / cores, core[1] / cores, core[2] / cores, front / cores,
+                             double(around - inner) / std::max(1, (x1 - x0) * (y1 - y0) - s.w * s.h), core[0] / cores, core[1] / cores, core[2] / cores};
+    for (int q = 0; q < FEATS; q++) o[q] = static_cast<float>(f[q]);
+    if (toward) {
+      std::stable_sort(vivid.begin(), vivid.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+      const size_t from = vivid.size() > 4 ? vivid.size() - 4 : 0;
+      for (int q = 0; q < 3; q++) {
+        double v = 0;
+        for (size_t j = from; j < vivid.size(); j++) v += vivid[j].second[q];
+        o[10 + q] = static_cast<float>(v / (vivid.size() - from));
+      }
+    }
+  }
+}
+
+// 只轉換用得到的像素：BGR → Lab
+void lab_of(const Mat& frame, const std::vector<Point>& at, Mat& lab) {
+  lab.create(1, static_cast<int>(at.size()), CV_8UC3);
+  if (at.empty()) return;
+  static Mat list;
+  list.create(1, static_cast<int>(at.size()), CV_8UC3);
+  Vec3b* p = list.ptr<Vec3b>();
+  for (const Point& q : at) *p++ = px<Vec3b>(frame, q);
+  cvtColor(list, lab, COLOR_BGR2Lab);
+}
+
+// 需要的欄位重複使用同一塊記憶體；用完把寫過的像素歸零
+struct Sheet {
+  Mat mask, weight, lab;
+  std::vector<Point> on;
+  void begin(Size size) {
+    if (mask.size() != size) mask = Mat::zeros(size, CV_8U), weight = Mat::zeros(size, CV_32F), lab = Mat::zeros(size, CV_8UC3), on.clear(), drawn.clear();
+    for (const Point& p : on) px<uint8_t>(mask, p) = 0;
+    for (const Point& p : drawn) px<float>(weight, p) = 0;
+    on.clear(), drawn.clear();
+  }
+  std::vector<Point> drawn;
+  void add(const Point& p, float w, const Vec3b& c, bool in) {
+    px<float>(weight, p) = w, drawn.push_back(p);
+    if (in) px<uint8_t>(mask, p) = 1, px<Vec3b>(lab, p) = c, on.push_back(p);
+  }
+};
+
+// 門檻以上的像素
+void above(const Mat& m, int level, std::vector<Point>& out) {
+  out.clear();
+  const v_uint8x16 t = v_setall_u8(static_cast<uint8_t>(level));
+  for (int y = 0; y < m.rows; y++) {
+    const uint8_t* p = m.ptr<uint8_t>(y);
+    int x = 0;
+    for (; x <= m.cols - 16; x += 16) {
+      if (!v_check_any(v_gt(v_load(p + x), t))) continue;
+      for (int k = x; k < x + 16; k++) if (p[k] > level) out.emplace_back(k, y);
+    }
+    for (; x < m.cols; x++) if (p[x] > level) out.emplace_back(x, y);
+  }
+}
+
+// 顏色像球、而且和背景不同的小斑點。P：0–2 球色、3–5 標準差、6–8 場地色（P[15] = 0 表示沒有）、9 最鮮豔幾倍、10 最大邊長、11 最多幾個、12 比球大的界線
+void find_ball(const Mat& frame, const Mat& background, Mat& out) {
+  static Mat fg, lab;
+  static Sheet sheet;
+  static std::vector<Point> at;
+  const double *mean = P, *sd = P + 3, *floor = P + 6, far = P[9];
+  const bool has = P[15] != 0;
+  differ(frame, background, fg);
+  above(fg, 9, at);
+  lab_of(frame, at, lab);
+  sheet.begin(frame.size());
+  double lo[3], hi[3], u[3], uu = 0;
+  float toward[3];
+  for (int q = 0; q < 3; q++) {
+    const double end = has ? floor[q] + far * (mean[q] - floor[q]) : mean[q];
+    lo[q] = std::min(255., std::max(0., std::min(mean[q], end) - 3.2 * sd[q])), hi[q] = std::min(255., std::max(0., std::max(mean[q], end) + 3.2 * sd[q]));
+    u[q] = has ? (mean[q] - floor[q]) / sd[q] : 0, uu += u[q] * u[q], toward[q] = static_cast<float>(has ? (mean[q] - floor[q]) / (sd[q] * sd[q]) : 0);
+  }
+  const Vec3b* c = lab.ptr<Vec3b>();
+  // cv::inRange 對 8 位元影像會先把範圍四捨五入
+  int a[3], b[3];
+  for (int q = 0; q < 3; q++) a[q] = cvRound(lo[q]), b[q] = cvRound(hi[q]);
+  for (size_t k = 0; k < at.size(); k++) {
+    const Vec3b v = c[k];
+    if (v[0] < a[0] || v[0] > b[0] || v[1] < a[1] || v[1] > b[1] || v[2] < a[2] || v[2] > b[2]) continue;
+    double q[3], dot = 0, d = 0;
+    for (int j = 0; j < 3; j++) q[j] = (v[j] - mean[j]) / sd[j], dot += q[j] * u[j];
+    const double t = has ? std::min(far - 1.0, std::max(0.0, dot / uu)) : 0;
+    for (int j = 0; j < 3; j++) d += (q[j] - t * u[j]) * (q[j] - t * u[j]);
+    const float w = static_cast<float>(std::exp(-0.5 * d / (1.6 * 1.6)));
+    sheet.add(at[k], w, v, w > 0.18f);
+  }
+  spots(sheet.mask, sheet.on, sheet.weight, sheet.lab, fg, I(10), I(11), P[12], has ? toward : nullptr, out);
+}
+
+// 任何顏色、只在這一刻出現在這裡的獨立小亮點（和背景、前後幀都不同）。P：10 最大邊長、11 最多幾個
+void find_moving(const Mat& frame, const Mat& background, const Mat& before, const Mat& after, const Mat& kernel, Mat& out) {
+  static Mat d0, d1, d2, m, hat, lab;
+  static Sheet sheet;
+  static std::vector<Point> at;
+  differ(frame, background, d0), differ(frame, before, d1), differ(frame, after, d2);
+  min(d0, d1, m), min(m, d2, m);
+  morphologyEx(m, hat, MORPH_TOPHAT, kernel);
+  above(hat, 18, at);
+  lab_of(frame, at, lab);
+  sheet.begin(frame.size());
+  // 挑最明顯的斑點時會看整個外框裡的最大值，那裡也可能有沒過門檻的像素，但它們一定比較小
+  for (size_t k = 0; k < at.size(); k++) sheet.add(at[k], px<uint8_t>(hat, at[k]), lab.ptr<Vec3b>()[k], true);
+  spots(sheet.mask, sheet.on, sheet.weight, sheet.lab, d0, I(10), I(11), 1e9, nullptr, out);
+}
+
+// 每一欄（同一個像素在 N 張畫面裡的值）的中位數；偶數張時取中間兩個的平均（無條件捨去，和 numpy 轉 uint8 相同）
+void median(const Mat& stack, Mat& out) {
+  const int n = stack.rows, w = stack.cols;
+  out.create(1, w, CV_8U);
+  uint8_t* o = out.ptr<uint8_t>();
+  constexpr int B = 64;
+  for (int x = 0; x < w; x += B) {
+    const int m = std::min(B, w - x);
+    uint8_t mid[2][B];
+    for (int side = 0; side < 2; side++) {
+      const int k = side ? n / 2 : (n - 1) / 2;
+      if (side && n % 2) { std::memcpy(mid[1], mid[0], B); break; }
+      uint8_t v[B] = {0}, t[B], below[B];
+      for (int bit = 128; bit; bit >>= 1) {
+        for (int i = 0; i < m; i++) t[i] = v[i] | bit, below[i] = 0;
+        for (int r = 0; r < n; r++) {
+          const uint8_t* p = stack.ptr<uint8_t>(r) + x;
+          for (int i = 0; i < m; i++) below[i] += p[i] < t[i];
+        }
+        for (int i = 0; i < m; i++) v[i] = below[i] <= k ? t[i] : v[i];
+      }
+      std::memcpy(mid[side], v, B);
+    }
+    for (int i = 0; i < m; i++) o[x + i] = static_cast<uint8_t>((mid[0][i] + mid[1][i]) >> 1);
+  }
+}
+
+// 解碼出來的一幀（YUV 或 RGBA）→ 分析用的 BGR：轉色彩、轉正、裁掉黑邊、縮放
+void film(const Mat& raw, Mat& out) {
+  static Mat bgr, turned;  // 每幀重複使用，不用一直配置記憶體
+  cvtColor(raw, bgr, I(0));
+  const int quarter = I(1) / 90;
+  if (quarter) rotate(bgr, turned, quarter == 1 ? ROTATE_90_CLOCKWISE : quarter == 2 ? ROTATE_180 : ROTATE_90_COUNTERCLOCKWISE);
+  const Mat& f = quarter ? turned : bgr;
+  const int x0 = cvRound(P[2] * f.cols), y0 = cvRound(P[3] * f.rows), x1 = cvRound(P[4] * f.cols), y1 = cvRound(P[5] * f.rows);
+  const Mat c = f(Rect(x0, y0, x1 - x0, y1 - y0));
+  const Size size(I(6), I(7));
+  if (c.size() == size) c.copyTo(out);
+  else resize(c, out, size, 0, 0, size.width < c.cols ? INTER_AREA : INTER_LINEAR);
+}
+
+// 縮圖，以及它和上一張差多少（明顯變化的像素數；−1 = 沒有上一張）
+void glance(const Mat& frame, int k, bool fresh, Mat& small) {
+  static Mat last, d;
+  if (k > 1) resize(frame, small, Size(frame.cols / k, frame.rows / k), 0, 0, INTER_AREA);
+  else frame.copyTo(small);
+  R[0] = -1;
+  if (!fresh && last.size() == small.size()) differ(small, last, d), R[0] = countNonZero(d > 20);
+  small.copyTo(last);
 }
 
 void run(int op, int n) {
@@ -113,6 +404,10 @@ void run(int op, int n) {
     case 35: setRNGSeed(I(0)); return;
     case 36: nearest(a, b, o); return put(o);
     case 37: differ(a, b, o); return put(o);
+    case 38: film(a, o); put(o); glance(o, I(8), I(9) != 0, o2); return put(o2);
+    case 39: find_ball(a, b, o); return put(o);
+    case 40: find_moving(a, b, c, d, in(4), o); return put(o);
+    case 41: median(a, o); return put(o);
     default: CV_Error(Error::StsNotImplemented, "unknown function");
   }
 }

@@ -57,10 +57,21 @@ _S: dict = {}  # 工作行程自己的狀態
 def _init(scene, ball_px, detector, samples):
     cv2.setNumThreads(1)
     _S.update(scene=scene, finder=[BallFinder(b) for b in ball_px], det={}, kind=detector, samples=samples, last=None)
+    _S["learner"] = [(k, BallFinder(b), _smaller(v.clean, k)) for (k, b), v in zip(map(_enough, ball_px), scene.views)]
+
+
+def _enough(ball_px) -> tuple[int, tuple[float, float]]:
+    """學顏色不需要看得太清楚：球有 5 px 左右就夠，畫面可以先縮小幾倍。→ (倍數, 縮小後的球直徑範圍)"""
+    k = max(1, round((ball_px[0] * ball_px[1]) ** 0.5 / 5))
+    return k, (ball_px[0] / k, ball_px[1] / k)
+
+
+def _smaller(f, k):
+    return f if k == 1 else cv2.resize(f, (f.shape[1] // k, f.shape[0] // k), interpolation=cv2.INTER_AREA)
 
 
 def _learn(burst, gap):
-    """一小段連續畫面 → (機位, 每幀「任何顏色的小東西」候選)。"""
+    """一小段連續畫面 → (機位, 每幀「任何顏色的小東西」候選)。座標是縮小後的（見 _enough）。"""
     sc, kept, at = _S["scene"], [], None
     for f in burst:
         got = sc.locate(f, at)
@@ -70,12 +81,12 @@ def _learn(burst, gap):
             kept = []
         at = got if got[0] >= 0 else None
         if at:
-            kept.append(sc.views[at[0]].warp(f, at[1]))
             k = at[0]
+            kept.append(_smaller(sc.views[k].warp(f, at[1]), _S["learner"][k][0]))
     n = len(kept)
     if n <= 2 * gap:
         return -1, []
-    fd, clean = _S["finder"][k], sc.views[k].clean
+    _, fd, clean = _S["learner"][k]
     return k, [fd.moving(kept[i], clean, kept[max(i - gap, 0)], kept[min(i + gap, n - 1)]) for i in range(n)]
 
 
@@ -98,10 +109,10 @@ def _people_seen(frames) -> float:
     return float(np.median([len(_detector(0)(f)) for f in frames]))
 
 
-def _aligned(frame) -> tuple[int, np.ndarray | None, np.ndarray | None]:
-    """一幀 → (機位, 對齊到參考畫面的影像, 變換 | None＝不必變換)；機位 −1 = 不是現場的球場畫面。"""
+def _aligned(frame, small=None) -> tuple[int, np.ndarray | None, np.ndarray | None]:
+    """一幀 → (機位, 對齊到參考畫面的影像, 變換 | None＝不必變換)；機位 −1 = 不是現場的球場畫面。small：已經有縮圖的話。"""
     sc = _S["scene"]
-    k, H = _S["last"] = sc.locate(frame, _S["last"])
+    k, H = _S["last"] = sc.locate(frame, _S["last"], small)
     return (-1, None, None) if k < 0 else (k, sc.views[k].warp(frame, H), None if np.array_equal(H, np.eye(3)) else H.astype(np.float32))
 
 
@@ -193,7 +204,7 @@ class Raw:
 def color_models(learned: list, scene: Scene, ball_px: list) -> list[BallColor]:
     """各機位的球色。learned：幾小段畫面的 _learn() 結果。"""
     n = len(scene.views)
-    colors = [learn_color([r for k, r in learned if k == c and r], ball_px[c]) for c in range(n)]
+    colors = [learn_color([r for k, r in learned if k == c and r], _enough(ball_px[c])[1]) for c in range(n)]
     known = [c for c in colors if c is not None]
     return [replace(c or (known[0] if known else DEFAULT_COLOR), floor=_floor(v)) for c, v in zip(colors, scene.views)]
 

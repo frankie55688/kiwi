@@ -1,0 +1,105 @@
+// 打包瀏覽器版 → dist/（一個靜態網站，不需要伺服器程式）。
+//
+//   npm install && ./build_cv.sh && node build.mjs [--models 資料夾] [--numpy numpy.whl] [--cv 資料夾] [--out dist]
+//
+// Python 原始碼（標準函式庫只取用得到的模組）放進 python.json；NumPy 的編譯模組本來就是 WebAssembly；
+// 模型權重放在 .wasm 檔的自訂區段裡，這樣任何靜態網頁空間都能放。
+import { execFileSync } from "child_process";
+import { build } from "esbuild";
+import fs from "fs";
+import { createHash } from "crypto";
+import { createRequire } from "module";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url)), APP = path.join(HERE, "../pickleball_analyzer"), need = createRequire(import.meta.url);
+const arg = (name, or) => { const i = process.argv.indexOf("--" + name); return i > 0 ? process.argv[i + 1] : or; };
+const OUT = path.resolve(arg("out", path.join(HERE, "dist"))), CACHE = path.join(HERE, ".cache"), CV = arg("cv", path.join(HERE, "out"));
+const SRC = {
+  numpy: ["https://files.pythonhosted.org/packages/cp314/n/numpy/numpy-2.6.0rc1-cp314-cp314-pyemscripten_2026_0_wasm32.whl", arg("numpy")],
+  person: ["https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/latest/efficientdet_lite2.tflite", arg("models") && path.join(arg("models"), "effdet_lite2_int8.tflite")],
+  pose: ["https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task", arg("models") && path.join(arg("models"), "pose_landmarks_full.tflite")],
+};
+
+async function source(name) {
+  const [url, local] = SRC[name];
+  if (local) return local;
+  const file = path.join(CACHE, path.basename(url));
+  if (!fs.existsSync(file)) {
+    console.log("下載", url);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url} → ${r.status}`);
+    fs.mkdirSync(CACHE, { recursive: true });
+    fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  }
+  return file;
+}
+
+function unzip(file) { // → { 路徑: Buffer }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pickle-")), out = {};
+  execFileSync("python3", ["-I", "-c", "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])", file, dir]);
+  for (const f of fs.readdirSync(dir, { recursive: true })) if (fs.statSync(path.join(dir, f)).isFile()) out[f] = fs.readFileSync(path.join(dir, f));
+  fs.rmSync(dir, { recursive: true });
+  return out;
+}
+
+// 權重 → 只有一個自訂區段的 WebAssembly 檔
+function wrap(weights) {
+  const leb = (v) => { const o = []; do { o.push((v & 127) | (v > 127 ? 128 : 0)); v >>>= 7; } while (v); return Buffer.from(o); };
+  const name = Buffer.concat([leb(5), Buffer.from("model")]);
+  return Buffer.concat([Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]), Buffer.from([0]), leb(name.length + weights.length), name, weights]);
+}
+
+// tflite 檔尾可能附著一份標籤（zip）；模型本身用不到
+function bare(buf) { const i = buf.indexOf(Buffer.from([0x50, 0x4b, 3, 4])); return i > 0 && buf.length - i < 20000 ? buf.subarray(0, i) : buf; }
+
+fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive: true });
+const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
+
+// 1. 我們自己的程式
+for (const f of ["film.js", "zip.js", "cvbind.mjs", "engine.js", "index.html", "app.js", "style.css"]) if (fs.existsSync(path.join(HERE, f))) copy(path.join(HERE, f));
+for (const f of ["cvlite.mjs", "cvlite.wasm"]) copy(path.join(CV, f));
+await build({ entryPoints: [path.join(HERE, "net.js")], bundle: true, format: "iife", target: "es2022", outfile: path.join(OUT, "net.js"), logLevel: "warning", minifyWhitespace: true, legalComments: "inline" });
+const pkg = (name) => need.resolve.paths(name).map((p) => path.join(p, name)).find((p) => fs.existsSync(p));
+const pyodide = fs.realpathSync(pkg("pyodide")), litert = path.join(pkg("@litertjs/core"), "wasm"), bunny = pkg("mediabunny");
+for (const f of ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm"]) copy(path.join(pyodide, f));
+for (const f of ["litert_wasm_internal.js", "litert_wasm_internal.wasm"]) copy(path.join(litert, f));
+copy(path.join(bunny, "dist/bundles/mediabunny.min.mjs"), "mediabunny.mjs");
+
+// 2. 模型
+for (const name of ["person", "pose"]) {
+  let file = await source(name);
+  put(`${name}.wasm`, wrap(bare(file.endsWith(".task") ? unzip(file)["pose_landmarks_detector.tflite"] : fs.readFileSync(file))));
+}
+
+// 3. Python：實際跑一次分析，看用到哪些模組
+const wheel = unzip(await source("numpy")), std = unzip(path.join(pyodide, "python_stdlib.zip")), files = { "browser.py": fs.readFileSync(path.join(HERE, "browser.py")), "cv2.py": fs.readFileSync(path.join(HERE, "cv2.py")), "fast.py": fs.readFileSync(path.join(HERE, "fast.py")) };
+for (const f of fs.readdirSync(APP).filter((f) => f.endsWith(".py") && !["__main__.py", "serve.py", "fetch.py", "viewer.py"].includes(f))) files["pickleball_analyzer/" + f] = fs.readFileSync(path.join(APP, f));
+const { loadPyodide } = await import(path.join(pyodide, "pyodide.mjs"));
+const py = await loadPyodide();
+const write = (root, all) => { for (const [f, b] of Object.entries(all)) { py.FS.mkdirTree(path.posix.dirname(root + f)); py.FS.writeFile(root + f, new Uint8Array(b)); } };
+write("/app/", files); write("/app/", wheel);
+py.registerJsModule("_host", {});
+const cvlite = (await import(path.join(CV, "cvlite.mjs"))).default, { bindCv } = await import(path.join(HERE, "cvbind.mjs"));
+bindCv(py, await cvlite({ wasmBinary: fs.readFileSync(path.join(CV, "cvlite.wasm")) }));
+const used = new Set(JSON.parse(py.runPython(`
+import sys; sys.path.insert(0, "/app")
+import browser, traceback, linecache, asyncio, json
+from pickleball_analyzer.evaluate import evaluate_tracks
+evaluate_tracks(3000)
+try: raise ValueError("x")
+except ValueError: traceback.format_exc()
+json.dumps(sorted({m.__file__ for m in list(sys.modules.values()) if getattr(m, "__file__", None)}))
+`)));
+const inZip = [...used].filter((f) => f.includes("python314.zip/")).map((f) => f.split("python314.zip/")[1]), inNumpy = [...used].filter((f) => f.startsWith("/app/numpy/")).map((f) => f.slice(5));
+const extra = Object.keys(std).filter((f) => process.argv.includes("--all") ? f.endsWith(".py") : /^(encodings\/(__init__|aliases|ascii|latin_1|utf_8|utf_8_sig|cp437|idna|raw_unicode_escape|unicode_escape)\.py|_?pyodide|collections\/|importlib\/|asyncio\/)/.test(f) && f.endsWith(".py")); // --all：整個標準函式庫（除錯、量測速度時用）
+const text = (all, names) => Object.fromEntries([...new Set(names)].sort().map((f) => [f, all[f].toString("utf8")]));
+const libs = inNumpy.filter((f) => f.endsWith(".so"));
+put("python.json", JSON.stringify({ stdlib: text(std, [...inZip.filter((f) => std[f]), ...extra]), files: { ...text(files, Object.keys(files)), ...text(wheel, inNumpy.filter((f) => f.endsWith(".py"))) }, lock: { info: JSON.parse(fs.readFileSync(path.join(pyodide, "pyodide-lock.json"))).info, packages: {} } }));
+libs.forEach((f, i) => put(`numpy${i}.wasm`, wheel[f]));
+put("files.json", JSON.stringify({ numpy: libs.map((f, i) => [`numpy${i}.wasm`, f]) }));
+const sizes = fs.readdirSync(OUT).map((f) => [f, fs.statSync(path.join(OUT, f)).size]).sort((a, b) => b[1] - a[1]);
+for (const [f, n] of sizes) console.log(f.padEnd(30), (n / 1e6).toFixed(2), "MB");
+console.log("共", (sizes.reduce((a, [, n]) => a + n, 0) / 1e6).toFixed(1), "MB,", sizes.length, "個檔案");
+process.exit(0);
