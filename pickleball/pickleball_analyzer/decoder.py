@@ -419,7 +419,7 @@ class RallyDecoder:
         lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, *cfg.spin_sd]) ** 2
         x0, C2 = x, cfg.robust_c**2
         A = np.empty((K, W, 2, 8))
-        for it in range(5):
+        for it in range(4):
             acc = G_FTPS2 * (x[:, 7:8] * right + (x[:, 6:7] - 1) * np.array([0, 0, 1.0]))
             X = x[:, None, :3] + b[..., None] * x[:, None, 3:6] + h[..., None] * acc[:, None]
             if it:  # 二次阻力的修正，以及它對初速度的導數（少了導數，長飛行會收斂得很慢）
@@ -441,7 +441,7 @@ class RallyDecoder:
             A2 = A.reshape(K, 2 * W, 8)
             At = np.swapaxes(A2 * np.repeat(w, 2, axis=1)[..., None], 1, 2)
             S, g = At @ A2, (At @ r.reshape(K, 2 * W, 1))[..., 0]
-            if it < 4:
+            if it < 3:
                 x = x - _solve(S + np.diag(lam), g + lam * (x - x0))
                 x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
         return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right

@@ -132,7 +132,8 @@ class SurfaceDetector:
         hull = cv2.convexHull(np.vstack([court.polygon_image(m0), tall]).astype(np.float32) * self.scale)
         cv2.fillPoly(self.roi, [hull.astype(np.int32)], 255)
         med = np.median(np.stack(samples), axis=0).astype(np.uint8)
-        lab = cv2.cvtColor(med, cv2.COLOR_BGR2LAB).astype(np.float32)[self.roi > 0]
+        lines, self.net = self._structure()
+        lab = cv2.cvtColor(med, cv2.COLOR_BGR2LAB).astype(np.float32)[(self.roi > 0) & (lines == 0)]  # 網子的深色不是場地
         lab = lab[np.random.default_rng(0).choice(len(lab), min(len(lab), 20000), replace=False)]
         cv2.setRNGSeed(0)
         _, labels, centers = cv2.kmeans(lab, 5, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5), 3,
@@ -140,8 +141,7 @@ class SurfaceDetector:
         self.centers = centers[np.bincount(labels.ravel(), minlength=5) / len(labels) > 0.06]
         frac = np.mean([self._mask(f) > 0 for f in samples], axis=0)  # 幾乎每一幀都不像場地 → 球場線、網子、商標
         still = cv2.dilate(((frac > 0.85) * 255).astype(np.uint8), np.ones((3, 3), np.uint8))
-        lines, self.net = self._structure()
-        self.static = cv2.bitwise_and(still, lines)
+        self.static = cv2.bitwise_or(cv2.bitwise_and(still, lines), self.net)  # 網子一律不看：不然網前與網後的人會黏成一團
         rest = cv2.bitwise_and(still, cv2.bitwise_not(lines))
         n, lab_, st, _ = cv2.connectedComponentsWithStats(rest)
         for k in range(1, n):  # 其他不會動的東西；但一直站在同一個位置的球員不是背景

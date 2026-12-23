@@ -24,7 +24,7 @@ class VideoInfo:
     count: int  # 容器裡的幀數（估計值）
     file_fps: float  # 容器的幀率
     ratio: float = 1.0  # 片源幀率 / 容器幀率；1 = 沒有塞重複幀
-    change: float = 0.0  # 兩張不同畫面之間通常有多少變化（用來判斷重複幀）
+    change: float = 0.0  # 兩張不同畫面之間通常有多少像素在變（用來判斷重複幀）
     timed: bool = True  # 時間戳可用
 
     @property
@@ -41,14 +41,14 @@ def _open(path: str) -> cv2.VideoCapture:
 
 
 def _thumb(f: np.ndarray) -> np.ndarray:
-    k = max(1, round(f.shape[1] / 270))
+    k = max(1, round(f.shape[1] / 640))
     return cv2.resize(f, (f.shape[1] // k, f.shape[0] // k), interpolation=cv2.INTER_AREA)
 
 
 def _changed(a: np.ndarray, b: np.ndarray) -> float:
-    """縮圖上有變化的像素比例；重複幀只剩壓縮雜訊，幾乎是 0。"""
+    """縮圖上明顯變化的像素數；重複幀只剩壓縮雜訊，幾乎是 0；只有一顆小球在動也有十幾個。"""
     d = cv2.absdiff(a, b)
-    return float((cv2.max(cv2.max(d[..., 0], d[..., 1]), d[..., 2]) > 8).mean())
+    return float(np.count_nonzero(cv2.max(cv2.max(d[..., 0], d[..., 1]), d[..., 2]) > 20))
 
 
 def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: int = 3, seconds: float = 4.0) -> VideoInfo:
@@ -85,7 +85,8 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
     file_fps = 1.0 / float(np.median(good)) if timed else nominal
     real = np.concatenate(series)
     real = real[np.isfinite(real)]
-    change = float(np.median(real[real > max(0.0008, 0.12 * np.median(real))])) if (real > 0.0008).any() else 0.0
+    moved = real[real >= 3]
+    change = float(np.median(moved[moved > 0.1 * np.median(moved)])) if len(moved) else 0.0
     ratio, src = 1.0, fps or file_fps
     if fps is None:
         ratio, src = cadence([c < _dup_level(change) for c in series], file_fps)
@@ -97,7 +98,7 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
 
 
 def _dup_level(change: float) -> float:
-    return max(0.0004, 0.12 * change)
+    return float(np.clip(0.1 * change, 3.0, 40.0))
 
 
 def cadence(dups: list[np.ndarray], fps: float) -> tuple[float, float]:

@@ -51,6 +51,10 @@ def evaluate(result: dict, gt: dict, tol_s: float = 0.1) -> dict:
     G = {h["t"]: h for h in gt["shots"]}
     GB = {b["t"]: b for b in gt["bounces"] if b.get("vis", True)}
     hp, bp = _match(list(shots), list(G), tol_s), _match(list(bounces), list(GB), tol_s)
+    # 死球後的彈跳、球不在畫面裡的落地：偵測到不算錯，也不算漏
+    free = [b["t"] for b in gt.get("dead_bounces", [])] + [b["t"] for b in gt["bounces"] if not b.get("vis", True)]
+    taken = {d for _, d in bp}
+    n_free = len(_match([t for t in bounces if t not in taken], free, tol_s))
     mapping = map_players(result, gt)
     pairs = [(G[g], shots[d]) for g, d in hp]
     n_g = max(1, len(hp))
@@ -65,7 +69,7 @@ def evaluate(result: dict, gt: dict, tol_s: float = 0.1) -> dict:
     kinds = sum(g["kind"] in SAME_TYPE for g, _ in pairs)
     return {
         "hits": {**_prf(len(hp), len(shots), len(G)), "detected": len(shots), "truth": len(G)},
-        "bounces": {**_prf(len(bp), len(bounces), len(GB)), "detected": len(bounces), "truth": len(GB)},
+        "bounces": {**_prf(len(bp), len(bounces) - n_free, len(GB)), "detected": len(bounces) - n_free, "truth": len(GB)},
         "nets": {"detected": len(nets), "truth": len(gt["nets"]), "matched": len(_match(nets, [n["t"] for n in gt["nets"]], tol_s))},
         "rallies": {"detected": len(result["rallies"]), "truth": len(gt["rallies"])},
         "hitter_accuracy": round(sum(mapping.get(s["player"]) == g["pid"] for g, s in pairs) / n_g, 3),

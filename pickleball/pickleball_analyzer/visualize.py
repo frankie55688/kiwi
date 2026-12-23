@@ -42,6 +42,10 @@ def annotate_video(info: VideoInfo, tracks: Tracks, court: Court, result: dict, 
     names = {int(p["id"]): p["name"] for p in result["players"]}
     shots = [(s, r) for r in result["rallies"] for s in r["shots"]]
     for i, frame, _ in frames(info):
+        if i >= tracks.n:
+            break
+        if i in tracks.moves:
+            frame = cv2.warpPerspective(frame, tracks.moves[i].astype(float), (w, h))
         for a, b in court_lines():
             pa, pb = court.to_image([a, b])
             cv2.line(frame, tuple(map(int, pa)), tuple(map(int, pb)), (80, 255, 200), 1, cv2.LINE_AA)

@@ -196,6 +196,7 @@ class Timeline:
     keys: dict = field(default_factory=lambda: {p: [] for p in (1, 2, 3, 4)})
     hits: list = field(default_factory=list)
     bounces: list = field(default_factory=list)
+    dead_bounces: list = field(default_factory=list)  # 死球之後的彈跳：真的有發生，但不影響比賽
     nets: list = field(default_factory=list)
     rallies: list = field(default_factory=list)
 
@@ -430,8 +431,7 @@ class _Rally:
         fl.t1 = tb
         fb = bounce_flight(fl, tb, self.rng)
         self.tl.flights.append(fb)
-        if not dead:
-            self.tl.bounces.append({"t": tb, "xy": fb.p0[:2].tolist()})
+        (self.tl.dead_bounces if dead else self.tl.bounces).append({"t": tb, "xy": fb.p0[:2].tolist()})
         return fb
 
     def _roll_out(self, fb):
@@ -643,6 +643,7 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
         "corners": cam.corners().tolist(),
         "hits": [{**h, "frame": fr(h["t"]), "team": TEAM_OF[h["pid"]]} for h in tl.hits],
         "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
+        "dead_bounces": tl.dead_bounces,
         "nets": [{**b, "frame": fr(b["t"])} for b in tl.nets],
         "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
         "shots": gt_shots(tl),
