@@ -12,13 +12,13 @@ import multiprocessing as mp
 import os
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 
 from . import video
-from .ball import DEFAULT_COLOR, BallColor, BallFinder, learn_color, link, refine_color, scores
+from .ball import DEFAULT_COLOR, N_FEAT, BallFinder, BallSense, find_static, learn_color, link, refine_color
 from .camera import Camera
 from .court import Court
 from .players import associate, fill, make_detector, orient, prepare
@@ -48,7 +48,6 @@ _S: dict = {}  # 工作行程自己的狀態
 
 def _init(scene, ball_px, detector, samples):
     cv2.setNumThreads(1)
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
     _S.update(scene=scene, finder=[BallFinder(b) for b in ball_px], det={}, kind=detector, samples=samples, last=None)
 
 
@@ -118,6 +117,9 @@ class _Serial:
 
 def make_pool(workers: int, init):
     if workers > 1 and not mp.current_process().daemon:
+        # 每個行程只用一個執行緒，等待時要讓出核心；預設的「忙碌等待」會讓幾個行程互搶，慢上十幾倍
+        for k, v in {"OMP_NUM_THREADS": "1", "OMP_WAIT_POLICY": "PASSIVE", "KMP_BLOCKTIME": "0"}.items():
+            os.environ.setdefault(k, v)  # 要在子行程載入數學函式庫之前就設好
         try:
             return ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_init, initargs=init)
         except (OSError, ValueError, ImportError):
@@ -138,19 +140,51 @@ def _ball_px(court: Court, size) -> tuple[tuple[float, float], float]:
     return (BALL_FT * min(ppf), BALL_FT * max(ppf)), max(ppf)
 
 
+def _floor(view) -> np.ndarray:
+    """場地的顏色（Lab 中位數）。"""
+    h, w = view.clean.shape[:2]
+    m = np.zeros((h, w), np.uint8)
+    edge = view.cal.court.to_image([[x, y] for a, b in (((0, 0), (20, 0)), ((20, 0), (20, 44)), ((20, 44), (0, 44)), ((0, 44), (0, 0)))
+                                    for x, y in np.linspace(a, b, 12, endpoint=False)])
+    cv2.fillPoly(m, [np.round(np.clip(edge, -2 * w, 3 * w)).astype(np.int32)], 1)
+    px = cv2.cvtColor(view.clean, cv2.COLOR_BGR2LAB)[m > 0]
+    return np.median(px, axis=0).astype(float)
+
+
 def _runs(cam: np.ndarray) -> list[tuple[int, int, int]]:
     """連續屬於同一個機位的區段 (起, 迄（不含）, 機位)。"""
     cut = np.where(np.diff(cam))[0] + 1
     return [(int(a), int(b), int(cam[a])) for a, b in zip(np.r_[0, cut], np.r_[cut, len(cam)]) if cam[a] >= 0]
 
 
+@dataclass
+class Raw:
+    """逐幀偵測的原始結果（還沒決定哪個是球、誰是誰）。"""
+
+    fps: float
+    n: int
+    size: tuple[int, int]
+    balls: dict  # 幀 → 球的候選
+    people: dict  # 幀 → 球員偵測
+    seen: dict  # 幀 → 機位
+    repeats: list  # 沒有新畫面的時間格
+    moves: dict
+    colors: list
+    detector: str
+
+
 def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: int | None = None, progress=None,
           people_hz: float = 10.0) -> Tracks:
     """scene：來自 view.find_views()，座標是縮放到 info.size 的參考畫面。"""
+    return assemble(detect(info, scene, detector, workers, progress, people_hz), scene)
+
+
+def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: int | None = None, progress=None,
+           people_hz: float = 10.0) -> Raw:
     workers = workers or min(8, os.cpu_count() or 1)
     detector = prepare(detector)
     courts = [v.cal.court for v in scene.views]
-    ball_px, near = zip(*[_ball_px(c, info.size) for c in courts])
+    ball_px = [_ball_px(c, info.size)[0] for c in courts]
     pool = make_pool(workers, (scene, ball_px, detector, [v.samples for v in scene.views] if detector == "motion" else None))
     tell = progress or (lambda f: None)
     try:
@@ -159,7 +193,7 @@ def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: 
         learned = [j.result() for j in learned]
         colors = [learn_color([r for k, r in learned if k == c and r], ball_px[c]) for c in range(len(courts))]
         known = [c for c in colors if c is not None]
-        colors = [c or (known[0] if known else DEFAULT_COLOR) for c in colors]
+        colors = [replace(c or (known[0] if known else DEFAULT_COLOR), floor=_floor(v)) for c, v in zip(colors, scene.views)]
         tell(0.05)
         every = max(1, int(round(info.fps / people_hz)))
         balls, people, repeats, moves, seen = {}, {}, [], {}, {}
@@ -194,34 +228,52 @@ def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: 
         collect(0)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    n, none = last + 1, np.zeros((0, 10), np.float32)
-    cam = np.array([seen.get(g, -2) for g in range(n)])
+    tell(1.0)
+    return Raw(info.fps, last + 1, info.size, balls, people, seen, repeats, moves, colors, detector)
+
+
+def assemble(raw: Raw, scene: Scene, debug: dict | None = None) -> Tracks:
+    """看過整段影片之後，一次決定球的軌跡和每位球員的 ID。debug：給一個 dict 就會存進中間結果。"""
+    fps, n, none = raw.fps, raw.n, np.zeros((0, N_FEAT), np.float32)
+    courts = [v.cal.court for v in scene.views]
+    ball_px, near = zip(*[_ball_px(c, raw.size) for c in courts])
+    cam = np.array([raw.seen.get(g, -2) for g in range(n)])
     for g in np.where(cam == -2)[0]:  # 沒解到的格子：前後是同一個機位就算進去
         a = cam[g - 1] if g else -1
         b = next((cam[q] for q in range(g + 1, min(g + 12, n)) if cam[q] != -2), -1)
         cam[g] = a if a == b else -1
-    missing = np.array([g not in balls for g in range(n)])
-    for run in np.split(repeats, np.where(np.diff(repeats) > 1)[0] + 1) if repeats else []:
+    missing = np.array([g not in raw.balls for g in range(n)])
+    for run in np.split(raw.repeats, np.where(np.diff(raw.repeats) > 1)[0] + 1) if raw.repeats else []:
         if len(run) <= 2:  # 前後都在動，中間卻沒變 → 重複幀，球的位置是舊的；一直沒變則是場上真的沒有東西在動
             missing[run] = True
-    balls = [balls[g] if not missing[g] else none for g in range(n)]
+    balls = [raw.balls[g] if not missing[g] else none for g in range(n)]
     runs = _runs(cam)
+    still = [np.zeros(0, bool)] * n
+    for a, b, k in runs:
+        still[a:b] = find_static(balls[a:b], fps, 1.2 + 0.0012 * raw.size[0])
 
-    def follow():
+    def follow(sense):
         pick = np.full(n, -1)
         for a, b, k in runs:  # 近端約 105 mph，以 30 fps 計的每幀位移
-            pick[a:b] = link(balls[a:b], [scores(c, colors[k], ball_px[k]) for c in balls[a:b]], info.fps, 5.2 * near[k], skip=missing[a:b])
+            score = [sense[k].score(balls[g], ball_px[k]) for g in range(a, b)]
+            score = [np.where(m, np.minimum(s, -0.5), s) for s, m in zip(score, still[a:b])]  # 不動的東西：路過可以，不能停在上面
+            pick[a:b] = link(balls[a:b], score, fps, 5.2 * near[k], skip=missing[a:b])
         return pick
 
-    pick = follow()
-    colors = [refine_color(balls, np.where(cam == k, pick, -1), colors[k]) for k in range(len(courts))]
-    pick = follow()
+    sense = [BallSense(c) for c in raw.colors]
+    for _ in range(2):  # 第一輪用保守的顏色模型，之後從追到的球學它在這支影片裡的樣子
+        pick = follow(sense)
+        own = [np.where(cam == k, pick, -1) for k in range(len(courts))]
+        colors = [refine_color(balls, p, s.color) for p, s in zip(own, sense)]
+        sense = [BallSense(c).fit(balls, p) for p, c in zip(own, colors)]
+    pick = follow(sense)
+    if debug is not None:
+        debug.update(balls=balls, still=still, sense=sense, ball_px=ball_px, pick=pick)
     ball = np.full((n, 2), np.nan)
     ok = pick >= 0
     ball[ok] = [balls[g][pick[g], :2] for g in np.where(ok)[0]]
-    courts = orient(people, cam, courts, info.fps)
-    found = associate(people, {g: courts[cam[g]] for g in people}, info.fps)
-    filled = {p: fill(t, n, info.fps, cam) for p, t in found.items()}
-    tell(1.0)
-    return Tracks(info.fps, n, info.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
-                  missing, cam, courts, moves, colors, detector)
+    courts = orient(raw.people, cam, courts, fps)
+    found = associate(raw.people, {g: courts[cam[g]] for g in raw.people}, fps)
+    filled = {p: fill(t, n, fps, cam) for p, t in found.items()}
+    return Tracks(fps, n, raw.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
+                  missing, cam, courts, raw.moves, colors, raw.detector)

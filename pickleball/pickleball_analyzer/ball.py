@@ -7,54 +7,88 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
 
-# 每個候選的特徵欄位
-X, Y, AREA, W, H, L_, A_, B_, FG, RING = range(10)
-N_FEAT = 10
+# 每個候選的特徵欄位：位置、大小、核心顏色、和背景的差異、外圍前景比例、最鮮豔處的顏色
+X, Y, AREA, W, H, L_, A_, B_, FG, RING, PL, PA, PB = range(13)
+N_FEAT = 13
 
 
-def _blobs(mask: np.ndarray, weight: np.ndarray, lab: np.ndarray, fg: np.ndarray, max_side: int, limit: int) -> np.ndarray:
+def _blobs(mask: np.ndarray, weight: np.ndarray, lab: np.ndarray, fg: np.ndarray, max_side: int, limit: int,
+           big: float = 1e9, toward: np.ndarray | None = None) -> np.ndarray:
+    """遮罩 → 獨立的小斑點。big：比球大的斑點（球剛好貼在鞋子、球拍旁邊）會用更高的門檻再切開。
+    toward：從場地色指向球色的方向，用來找斑點裡最鮮豔的地方。"""
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     if n <= 1:
         return np.zeros((0, N_FEAT), np.float32)
     s = stats[1:]
-    ok = np.where((s[:, 4] >= 2) & (np.maximum(s[:, 2], s[:, 3]) <= max_side))[0]
+    side = np.maximum(s[:, 2], s[:, 3])
+    ok = np.where((s[:, 4] >= 2) & (side <= max_side))[0]
     if len(ok) > limit:  # 雜訊太多時只留最明顯的
         peak = [weight[y:y + h, x:x + w].max() for x, y, w, h, _ in s[ok]]
         ok = ok[np.argsort(peak)[::-1][:limit]]
-    out = np.zeros((len(ok), N_FEAT), np.float32)
+    todo = [(*s[i, :4], labels[s[i, 1]:s[i, 1] + s[i, 3], s[i, 0]:s[i, 0] + s[i, 2]] == i + 1) for i in ok]
+    for i in np.where((s[:, 4] >= 2) & (np.minimum(s[:, 2], s[:, 3]) > big) & (side <= 5 * max_side) | (side > 2 * big) & (side <= 5 * max_side))[0][:12]:
+        x, y, w, h = s[i, :4]
+        inner = np.where(labels[y:y + h, x:x + w] == i + 1, weight[y:y + h, x:x + w], 0.0)
+        m2, l2, s2, _ = cv2.connectedComponentsWithStats((inner > 0.72 * inner.max()).astype(np.uint8), connectivity=8)
+        for j in np.argsort(-s2[1:, 4])[:4] + 1:
+            a, b, c, d, area = s2[j]
+            if area >= 3 and max(c, d) <= max_side:
+                todo.append((x + a, y + b, c, d, l2[b:b + d, a:a + c] == j))
+    out = np.zeros((len(todo), N_FEAT), np.float32)
     HH, WW = mask.shape
-    for k, i in enumerate(ok):
-        x, y, w, h, area = s[i]
-        m = labels[y:y + h, x:x + w] == i + 1
+    for k, (x, y, w, h, m) in enumerate(todo):
+        area = int(m.sum())
         wt = weight[y:y + h, x:x + w] * m
         tot = float(wt.sum()) + 1e-6
         cx, cy = float((wt.sum(0) * np.arange(w)).sum() / tot), float((wt.sum(1) * np.arange(h)).sum() / tot)
         core = wt >= 0.6 * wt.max()
+        px = lab[y:y + h, x:x + w][m].astype(np.float32)
         c = lab[y:y + h, x:x + w][core].mean(0)
+        top = px[np.argsort(px @ toward)[-4:]].mean(0) if toward is not None else c
         # 外圍一圈的前景比例：獨立的小斑點 ≈ 0，黏在球員身上的 ≈ 1
         p = max(2, int(0.6 * max(w, h)))
         x0, y0, x1, y1 = max(0, x - p), max(0, y - p), min(WW, x + w + p), min(HH, y + h + p)
         around = fg[y0:y1, x0:x1] > 24
         inner = int((fg[y:y + h, x:x + w] > 24).sum())
         ring = (int(around.sum()) - inner) / max(1, around.size - w * h)
-        out[k] = (x + cx, y + cy, area, w, h, *c, fg[y:y + h, x:x + w][core].mean(), ring)
+        out[k] = (x + cx, y + cy, area, w, h, *c, fg[y:y + h, x:x + w][core].mean(), ring, *top)
     return out
 
 
 @dataclass
 class BallColor:
-    """球色模型（OpenCV 的 8-bit Lab）。"""
+    """球色模型（OpenCV 的 8-bit Lab）。
 
-    mean: np.ndarray
+    球很小又會糊掉，通常看到的是「真正的球色」和「場地顏色」的混合；飛過白鞋、皮膚前面時混得少，
+    看起來更鮮豔。所以除了通常的顏色，也接受從場地色往球色方向更鮮豔的樣子（最多 far 倍）。
+    """
+
+    mean: np.ndarray  # 通常看到的顏色
     sd: np.ndarray
+    floor: np.ndarray | None = None  # 場地的顏色
+    far: float = 1.7
 
     def distance(self, lab: np.ndarray) -> np.ndarray:
-        return np.sqrt((((lab - self.mean) / self.sd) ** 2).sum(-1))
+        q = (lab - self.mean) / self.sd
+        if self.floor is not None:
+            u = (self.mean - self.floor) / self.sd
+            a = np.clip((q @ u) / (u @ u), 0.0, self.far - 1.0)
+            q = q - a[..., None] * u
+        return np.sqrt((q**2).sum(-1))
+
+    @property
+    def toward(self) -> np.ndarray | None:
+        return None if self.floor is None else ((self.mean - self.floor) / self.sd**2).astype(np.float32)
+
+    def box(self, k: float) -> tuple[np.ndarray, np.ndarray]:
+        """離模型 k 個標準差以內的顏色範圍（用來快速篩選像素）。"""
+        ends = [self.mean] if self.floor is None else [self.mean, self.floor + self.far * (self.mean - self.floor)]
+        return np.clip(np.min(ends, 0) - k * self.sd, 0, 255), np.clip(np.max(ends, 0) + k * self.sd, 0, 255)
 
 
 # 還不知道球色時的初始假設：螢光黃到萊姆綠
@@ -86,13 +120,13 @@ class BallFinder:
         fg = cv2.max(cv2.max(diff[..., 0], diff[..., 1]), diff[..., 2])
         lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
         like = np.zeros(fg.shape, np.float32)
-        lo, hi = np.clip(color.mean - 3.2 * color.sd, 0, 255), np.clip(color.mean + 3.2 * color.sd, 0, 255)
+        lo, hi = color.box(3.2)
         near = cv2.bitwise_and(cv2.inRange(lab, lo, hi), cv2.compare(fg, 9, cv2.CMP_GT))
         ys, xs = np.nonzero(near)  # 只算可能的像素，省下九成以上的時間
         if len(ys):
             d = color.distance(lab[ys, xs].astype(np.float32))
             like[ys, xs] = np.exp(-0.5 * (d / 1.6) ** 2)
-        return _blobs((like > 0.18).astype(np.uint8), like, lab, fg, self.max_side, self.limit)
+        return _blobs((like > 0.18).astype(np.uint8), like, lab, fg, self.max_side, self.limit, 1.5 * self.hi, color.toward)
 
 
 def _runs(cands: list[np.ndarray], max_px: float, min_len: int = 6):
@@ -154,21 +188,70 @@ def learn_color(bursts: list[list[np.ndarray]], ball_px: tuple[float, float], de
     return BallColor(m, np.maximum(1.5 * sd, [26.0, 8.0, 13.0]))
 
 
-def refine_color(cands: list[np.ndarray], picked: np.ndarray, color: BallColor) -> BallColor:
-    """用第一輪追到的球重新估計顏色（以運動最平滑的那些幀為準）。"""
+def _steady(cands: list[np.ndarray], picked: np.ndarray) -> np.ndarray:
+    """追得最可靠的幀：前後都有、而且移動平滑。"""
     f = np.where(picked >= 0)[0]
     f = f[(np.isin(f - 1, f)) & (np.isin(f + 1, f))]
-    if len(f) < 20:
+    if len(f) == 0:
+        return f
+    prev, row, nxt = (np.array([cands[i + d][picked[i + d], :2] for i in f]) for d in (-1, 0, 1))
+    acc, step = np.hypot(*(prev + nxt - 2 * row).T), np.hypot(*(nxt - prev).T) / 2
+    return f[(acc < max(2.0, np.median(acc))) & (step > 0.8)]
+
+
+def refine_color(cands: list[np.ndarray], picked: np.ndarray, color: BallColor) -> BallColor:
+    """用第一輪追到的球重新估計顏色（以運動最平滑的那些幀為準）。"""
+    row = np.array([cands[i][picked[i]] for i in _steady(cands, picked)]).reshape(-1, N_FEAT)
+    row = row[row[:, RING] < 0.2]
+    if len(row) < 15:
         return color
-    row = np.array([cands[i][picked[i]] for i in f])
-    prev, nxt = (np.array([cands[i + d][picked[i + d], :2] for i in f]) for d in (-1, 1))
-    acc = np.hypot(*(prev + nxt - 2 * row[:, :2]).T)
-    ok = (acc < max(2.0, np.median(acc))) & (row[:, RING] < 0.2)
-    if ok.sum() < 15:
-        return color
-    lab = row[ok, L_:B_ + 1]
+    lab = row[:, L_:B_ + 1]
     m = np.median(lab, axis=0)
-    return BallColor(m, np.maximum(1.4826 * np.median(np.abs(lab - m), axis=0) * 1.3, [24.0, 7.0, 12.0]))
+    return replace(color, mean=m, sd=np.maximum(1.4826 * np.median(np.abs(lab - m), axis=0) * 1.3, [24.0, 7.0, 12.0]))
+
+
+class BallSense:
+    """從這支影片自己學「什麼樣的斑點是球」：第一輪追得可靠的球 vs. 同一時間的其他斑點。
+
+    特徵是核心色、最鮮豔處的顏色、大小、外圍；球用厚尾分布（容忍偶爾長得不一樣），雜物用寬的常態分布。
+    """
+
+    def __init__(self, color: BallColor):
+        self.color, self.pos, self.neg = color, None, None
+
+    def _x(self, c: np.ndarray) -> np.ndarray:
+        base = self.color.mean if self.color.floor is None else self.color.floor
+        lab = np.hstack([(c[:, L_:B_ + 1] - base) / self.color.sd, (c[:, PL:PB + 1] - base) / self.color.sd])
+        return np.column_stack([lab, 2.0 * np.log(np.maximum(c[:, AREA], 1)), 2.0 * c[:, RING]])
+
+    def fit(self, cands: list[np.ndarray], picked: np.ndarray) -> "BallSense":
+        f = _steady(cands, picked)
+        if len(f) < 60:
+            return self
+        good = np.array([cands[i][picked[i]] for i in f])
+        other = [np.delete(cands[i], picked[i], axis=0) for i in f]
+        other = np.concatenate([o[np.hypot(*(o[:, :2] - g[:2]).T) > 12] for o, g in zip(other, good)])
+        if len(other) < 60:
+            return self
+        out = []
+        for x, reg in ((self._x(good), 0.35), (self._x(other), 0.8)):
+            m = np.median(x, axis=0)
+            q = np.clip(x - m, -4 * np.maximum(x.std(0), 0.3), 4 * np.maximum(x.std(0), 0.3))
+            C = q.T @ q / len(q) + reg**2 * np.eye(x.shape[1])
+            out.append((m, np.linalg.inv(C), np.linalg.slogdet(C)[1]))
+        self.pos, self.neg = out
+        return self
+
+    def score(self, c: np.ndarray, ball_px: tuple[float, float]) -> np.ndarray:
+        """像球的分數：約 +4 = 很確定，負的 = 不像。"""
+        base = scores(c, self.color, ball_px)
+        if self.pos is None or len(c) == 0:
+            return base
+        x, (mp, Ip, dp), (mn, In, dn) = self._x(c), self.pos, self.neg
+        d = x.shape[1]
+        qp, qn = np.einsum("ni,ij,nj->n", x - mp, Ip, x - mp), np.einsum("ni,ij,nj->n", x - mn, In, x - mn)
+        llr = -0.5 * (6 + d) * np.log1p(qp / 6) - 0.5 * dp + 0.5 * np.minimum(qn, 40.0) + 0.5 * dn
+        return np.clip(0.5 * base + 0.5 * np.clip(0.7 * llr, -5.0, 4.0), -5.0, 4.0)
 
 
 # ---------------------------------------------------------------- 全域最佳軌跡
@@ -191,6 +274,30 @@ def scores(c: np.ndarray, color: BallColor, ball_px: tuple[float, float]) -> np.
     lo, hi = 0.45 * ball_px[0], 1.7 * ball_px[1]
     size = np.where(small < lo, (lo - small) / lo, np.where(small > hi, (small - hi) / hi, 0.0))
     return 4.0 - 0.9 * np.minimum(d, 5) ** 1.5 - 3.0 * size - 1.2 * c[:, RING] - 0.5 * np.maximum(0, big / np.maximum(small, 1) - 3)
+
+
+def find_static(cands: list[np.ndarray], fps: float, tol: float) -> list[np.ndarray]:
+    """哪些候選是停在原地不動的東西（場邊的毛巾、撿球籃、地上的備用球）。比賽中的球不會懸著不動。
+
+    在前後 2.5 秒內取 20 個時刻，看同一個位置還有沒有東西：連續半秒都在，或斷斷續續出現很多次
+    （被走動的人擋住又露出來）→ 靜止。
+    """
+    n, most = len(cands), max([len(c) for c in cands] or [0])
+    if most == 0:
+        return [np.zeros(0, bool) for _ in cands]
+    xy = np.full((n, most, 2), np.nan)
+    for f, c in enumerate(cands):
+        xy[f, :len(c)] = c[:, :2]
+    steps = np.unique(np.maximum(1, np.round(np.array([0.12, 0.24, 0.36, 0.48, 0.7, 0.95, 1.25, 1.6, 2.0, 2.5]) * fps).astype(int)))
+    seen = np.zeros((2, len(steps), n, most), bool)
+    with np.errstate(invalid="ignore"):
+        for q, k in enumerate(steps):
+            if k >= n:
+                break
+            near = (((xy[k:, :, None] - xy[:-k, None]) ** 2).sum(-1) < tol**2)
+            seen[0, q, k:], seen[1, q, :-k] = near.any(2), near.any(1)
+    still = (seen[:, :4].sum(1) >= 3).any(0) | (seen.sum((0, 1)) >= 6)
+    return [still[f, :len(c)] for f, c in enumerate(cands)]
 
 
 def link(cands: list[np.ndarray], score: list[np.ndarray], fps: float, max_speed_px: float, cfg: LinkConfig | None = None,

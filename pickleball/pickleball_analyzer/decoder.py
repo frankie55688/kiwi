@@ -181,19 +181,10 @@ def net_height(x):
 
 
 # ---------------------------------------------------------------- 候選事件時刻
-def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma, cam: np.ndarray | None = None) -> np.ndarray:
-    """可能發生事件的幀：折點檢定。
-
-    在前後各 w 幀的視窗內比較兩個模型：平滑曲線（三次式，足以吸收重力與透視）
-    與「在這一幀有折點」的曲線。折點模型明顯較好的地方就是候選。
-    看不到球的空檔裡任何一幀都可能藏著事件，全部列為候選（高幀率時隔幀取樣）。
-    cam：每幀的機位；切換鏡頭時影像座標會跳，所以只和同一個機位的鄰居比，切換點附近另外全部列為候選。
-    """
+def kink_score(traj: np.ndarray, s: int, e: int, fps: float, sigma, cam: np.ndarray) -> np.ndarray:
+    """每一幀「在這裡有折點」比「平滑曲線」好多少（卡方差）。只和同一個機位的鄰居比。"""
     w = max(5, int(round(0.17 * fps)))
-    vis = ~np.isnan(traj[:, 0])
-    cam = np.zeros(len(traj), int) if cam is None else cam
-    sigma = np.broadcast_to(sigma, len(traj))
-    score = np.zeros(e + 3)
+    vis, sigma, score = ~np.isnan(traj[:, 0]), np.broadcast_to(sigma, len(traj)), np.zeros(e + 3)
     for f in range(s + 2, e - 1):
         lo, hi = max(s, f - w), min(e, f + w)
         idx = np.arange(lo, hi + 1)[vis[lo:hi + 1] & (cam[lo:hi + 1] == cam[f])]
@@ -210,6 +201,20 @@ def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma, cam: np
             coef, *_ = np.linalg.lstsq(A, traj[idx], rcond=None)
             chi.append(float(((A @ coef - traj[idx]) ** 2).sum()) / sigma[f] ** 2)
         score[f] = chi[0] - chi[1]
+    return score
+
+
+def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma, cam: np.ndarray | None = None) -> np.ndarray:
+    """可能發生事件的幀：折點檢定。
+
+    在前後各 w 幀的視窗內比較兩個模型：平滑曲線（三次式，足以吸收重力與透視）
+    與「在這一幀有折點」的曲線。折點模型明顯較好的地方就是候選。
+    看不到球的空檔裡任何一幀都可能藏著事件，全部列為候選（高幀率時隔幀取樣）。
+    cam：每幀的機位；切換鏡頭時影像座標會跳，所以只和同一個機位的鄰居比，切換點附近另外全部列為候選。
+    """
+    vis = ~np.isnan(traj[:, 0])
+    cam = np.zeros(len(traj), int) if cam is None else cam
+    score = kink_score(traj, s, e, fps, sigma, cam)
     cand = set()
     for f in range(s + 2, e - 1):
         if score[f] > 5 and score[f] >= 0.7 * score[max(s, f - 2):f + 3].max():
@@ -312,14 +317,17 @@ class RallyDecoder:
 
     P：(3, 4)，或多機位時 (C, 3, 4)；cam：每一幀屬於哪個機位。球的 3D 軌跡和攝影機無關，
     所以切換鏡頭只是換一個投影矩陣，同一段飛行可以前半在這台、後半在另一台。sigma：各機位的量測誤差（像素）。
+    late：每一幀實際拍攝的時刻比時間格早多少幀（小數；攝影機的傳輸延遲不同）。
     """
 
-    def __init__(self, P, traj, fps, players: dict, sigma, cfg: DecoderConfig | None = None, cam: np.ndarray | None = None):
+    def __init__(self, P, traj, fps, players: dict, sigma, cfg: DecoderConfig | None = None, cam: np.ndarray | None = None,
+                 late: np.ndarray | None = None):
         P = np.asarray(P, float).reshape(-1, 3, 4)
         self.cams = P / np.linalg.norm(P[:, 2, :3], axis=1)[:, None, None]  # 讓 P[2]·X = 深度 (ft)
         self.cam = np.zeros(len(traj), int) if cam is None else np.maximum(np.asarray(cam, int), 0)
         self.Pf = self.cams[self.cam]
         self.traj, self.fps, self.players = traj, float(fps), players
+        self.when = np.arange(len(traj)) - (0.0 if late is None else np.asarray(late, float))  # 每個觀測真正的時刻（以幀為單位）
         self.sigma = np.maximum(0.5, np.broadcast_to(np.asarray(sigma, float), len(P)))[self.cam]  # 每一幀
         self.cfg = cfg or DecoderConfig()
         self.pids = list(players)
@@ -427,8 +435,9 @@ class RallyDecoder:
         right = side_dir(x[:, 3:6])
         if W == 0:
             return x, np.zeros((K, 8, 8)), np.zeros((K, 8)), np.zeros(K), kap, T, right
-        b, h, _ = drag_basis((fr - fi)[None] / fps, kap[:, None])
-        uv, ub, sig = self.traj[fr], (fr - fi)[None] / (fk - fi)[:, None], self.sig[fr][None, :, None]
+        tf = np.maximum(self.when[fr] - fi, 0.02)
+        b, h, _ = drag_basis(tf[None] / fps, kap[:, None])
+        uv, ub, sig = self.traj[fr], tf[None] / (fk - fi)[:, None], self.sig[fr][None, :, None]
         mask = (fr[None] < (fk + last)[:, None]).astype(float)
         lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, *cfg.spin_sd]) ** 2
         x0, C2 = x, cfg.robust_c**2
@@ -733,7 +742,7 @@ class _Refiner:
         self.n = len(self.ev)
         fr = np.array([a[0] for a in self.ev])
         self.obs = dec._vis[(dec._vis >= fr[0]) & (dec._vis <= fr[-1])]
-        self.uv, self.tobs, self.sig, self.P = dec.traj[self.obs], self.obs / self.fps, dec.sig[self.obs], dec.Pf[self.obs]
+        self.uv, self.tobs, self.sig, self.P = dec.traj[self.obs], dec.when[self.obs] / self.fps, dec.sig[self.obs], dec.Pf[self.obs]
         self.t0 = fr / self.fps
         self.X = np.zeros((self.n, _NV))
         for i, (f, kind, lab) in enumerate(self.ev):
