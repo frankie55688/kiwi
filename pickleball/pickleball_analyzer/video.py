@@ -83,41 +83,38 @@ def _borders(looks: list[tuple[np.ndarray, np.ndarray]]) -> tuple[int, int, int,
     return None if x1 - x0 >= W - 2 and y1 - y0 >= H - 2 else (x0, y0, x1, y1)
 
 
-def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: int = 3, seconds: float = 4.0,
-          start: float = 0.0, end: float | None = None) -> VideoInfo:
-    """讀幾個小片段，判斷幀率、大小與重複幀的節奏。fps：強制指定片源幀率。start、end：只看這一段（秒）。"""
-    cap = _open(path)
-    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    nominal = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    first = min(int(max(0.0, start) * nominal), max(0, count - 2))
-    count = max(2, min(count, int(np.ceil(end * nominal)) if end else count) - first)
+class Look:
+    """一小段連續畫面的觀察：每張和上一張差多少、時間戳、四周是不是黑的。"""
+
+    def __init__(self):
+        self.ts, self.change, self.dark, self._prev = [], [], [], None
+
+    def add(self, f: np.ndarray, seconds: float):
+        t = _thumb(f)
+        if len(self.ts) % 48 == 0:
+            g = f.max(2)
+            self.dark.append((np.percentile(g[::4], 97, axis=0) < 26, np.percentile(g[:, ::4], 97, axis=1) < 26))
+        self.ts.append(seconds)
+        self.change.append(np.nan if self._prev is None else _changed(t, self._prev))
+        self._prev = t
+
+
+def spread(count: int, nominal: float, windows: int = 3, seconds: float = 4.0) -> tuple[list[int], int]:
+    """要看哪幾段才能判斷節奏：(各段從第幾幀開始, 每段幾幀)。"""
     length = max(48, int(seconds * nominal))
-    starts = [0] if count <= windows * length else [int(k * (count - length) / (windows - 1)) for k in range(windows)]
-    if starts == [0]:
-        length = max(length * windows, count)
-    ts, series, looks = [], [], []
-    for s in starts:
-        if s + first:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, s + first)
-        prev, c = None, []
-        for _ in range(length):
-            ok, f = cap.read()
-            if not ok:
-                break
-            t = _thumb(f)
-            if len(c) % 48 == 0:
-                g = f.max(2)
-                looks.append((np.percentile(g[::4], 97, axis=0) < 26, np.percentile(g[:, ::4], 97, axis=1) < 26))
-            ts.append(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
-            c.append(np.nan if prev is None else _changed(t, prev))
-            prev = t
-        if len(c) > 2:
-            series.append(np.array(c))
-    cap.release()
-    if not series:
+    if count <= windows * length:
+        return [0], max(length * windows, count)
+    return [int(k * (count - length) / (windows - 1)) for k in range(windows)], length
+
+
+def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, nominal: float, first: int = 0, cut: bool = False,
+             fps: float | None = None, max_width: int = 1920) -> VideoInfo:
+    """由幾小段畫面判斷幀率、重複幀的節奏、黑邊。count：要分析幾幀；cut：是不是只看其中一段。"""
+    looks = [q for q in looks if len(q.ts) > 2]
+    if not looks:
         raise RuntimeError("影片太短或無法讀取")
-    crop = _borders(looks)
+    crop = _borders([d for q in looks for d in q.dark])
+    ts = np.concatenate([q.ts for q in looks])
     d = np.diff(ts)
     good = d[(d > 1e-4) & (d < 0.5)]
     timed = len(good) > 0.5 * len(d)
@@ -125,6 +122,7 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
     if timed:  # 有些格式的時間戳只精確到毫秒（17、17、16…），所以取「正常間隔」的平均，不能只看中位數
         mid = float(np.median(good))
         file_fps = 1.0 / float(np.mean(good[np.abs(good - mid) < 0.2 * mid + 0.0012]))
+    series = [np.array(q.change) for q in looks]
     real = np.concatenate(series)
     real = real[np.isfinite(real)]
     moved = real[real >= 3]
@@ -134,12 +132,35 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
         ratio, src = cadence([c < _dup_level(change) for c in series], file_fps)
     elif abs(fps / file_fps - 1) > 0.03 and fps < file_fps:
         ratio = fps / file_fps
-    source = (W, H)
-    if crop:
-        W, H = crop[2] - crop[0], crop[3] - crop[1]
+    W, H = (crop[2] - crop[0], crop[3] - crop[1]) if crop else source
     scale = min(1.0, max_width / max(W, H))
-    return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, count if end else max(count, len(real)), float(file_fps),
-                     float(ratio), change, timed, first, crop, source, float(ts[0]) if timed else first / nominal)
+    return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, count if cut else max(count, len(real)), float(file_fps),
+                     float(ratio), change, timed, first, crop, tuple(source), float(ts[0]) if timed else first / nominal)
+
+
+def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: int = 3, seconds: float = 4.0,
+          start: float = 0.0, end: float | None = None) -> VideoInfo:
+    """讀幾個小片段，判斷幀率、大小與重複幀的節奏。fps：強制指定片源幀率。start、end：只看這一段（秒）。"""
+    cap = _open(path)
+    size = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    nominal = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    first = min(int(max(0.0, start) * nominal), max(0, count - 2))
+    count = max(2, min(count, int(np.ceil(end * nominal)) if end else count) - first)
+    starts, length = spread(count, nominal, windows, seconds)
+    looks = []
+    for s in starts:
+        if s + first:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, s + first)
+        q = Look()
+        for _ in range(length):
+            ok, f = cap.read()
+            if not ok:
+                break
+            q.add(f, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+        looks.append(q)
+    cap.release()
+    return conclude(looks, path, size, count, nominal, first, end is not None, fps, max_width)
 
 
 def _dup_level(change: float) -> float:
@@ -168,41 +189,51 @@ def cadence(dups: list[np.ndarray], fps: float) -> tuple[float, float]:
     return (best[1], best[2]) if best[0] < 0.3 * (1 - best[1]) else (1.0, fps)
 
 
+class Timeline:
+    """把依序讀到的每一幀放進時間格。"""
+
+    def __init__(self, info: VideoInfo):
+        self.info, self.level = info, _dup_level(info.change)
+        self.prev, self.i, self.k, self.last, self.t0, self.offset = None, -1, -1, -1, None, 0.0
+
+    def place(self, f: np.ndarray, seconds: float) -> tuple[int, bool] | None:
+        """→ (時間格編號, 是否為重複幀)；None = 內容和上一張相同，不用分析。seconds：這一幀的時間戳。"""
+        info = self.info
+        self.i += 1
+        t = _thumb(f)
+        dup = self.prev is not None and info.change > 0 and _changed(t, self.prev) < self.level
+        self.prev = t
+        self.t0 = seconds if self.t0 is None else self.t0
+        if info.ratio < 1:  # 片源節奏：第 k 張不重複的畫面。用平均進度鎖住相位，漏判或多判都會自動修正
+            want = ((seconds - self.t0) * info.fps if info.timed else self.i * info.ratio) + self.offset
+            if not dup:
+                if self.k >= 0 and self.k + 1 - want > 0.95:
+                    dup = True  # 關鍵幀重新編碼造成的假變化
+                else:
+                    self.k = self.k + 1 if self.k < 0 or want - self.k < 1.9 else int(round(want))
+                    self.offset += 0.08 * (self.k - want) if self.k > 5 else (self.k - want) / (self.k + 1)
+            if dup:
+                return None
+            g = self.k
+        elif info.timed:
+            g = max(int(round((seconds - self.t0) * info.fps)), self.last + 1)
+        else:
+            g = self.i
+        self.last = g
+        return g, dup
+
+
 def frames(info: VideoInfo):
     """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.fps。"""
-    cap = _open(info.path, info.first)
-    prev, level, i, k, last = None, _dup_level(info.change), -1, -1, -1
-    t0, offset = None, 0.0
-    while i + 1 < info.count or info.first + info.count >= int(cap.get(cv2.CAP_PROP_FRAME_COUNT)):
+    cap, line = _open(info.path, info.first), Timeline(info)
+    whole = info.first + info.count >= int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    while whole or line.i + 1 < info.count:
         ok, f = cap.read()
         if not ok:
             break
-        i += 1
-        t = _thumb(f)
-        dup = prev is not None and info.change > 0 and _changed(t, prev) < level
-        prev = t
-        if info.timed:
-            ms = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            t0 = ms if t0 is None else t0
-        if info.ratio < 1:  # 片源節奏：第 k 張不重複的畫面。用平均進度鎖住相位，漏判或多判都會自動修正
-            want = ((ms - t0) * info.fps if info.timed else i * info.ratio) + offset
-            if not dup:
-                if k >= 0 and k + 1 - want > 0.95:
-                    dup = True  # 關鍵幀重新編碼造成的假變化
-                else:
-                    k = k + 1 if k < 0 or want - k < 1.9 else int(round(want))
-                    offset += 0.08 * (k - want) if k > 5 else (k - want) / (k + 1)
-            g = k
-            if dup:
-                continue  # 內容與上一張完全相同
-        else:
-            if info.timed:
-                g = int(round((ms - t0) * info.fps))
-                g = g if g > last else last + 1
-            else:
-                g = i
-        last = g
-        yield g, info.prepare(f), dup
+        at = line.place(f, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+        if at:
+            yield at[0], info.prepare(f), at[1]
     cap.release()
 
 
@@ -222,10 +253,15 @@ def _read_at(info: VideoInfo, cap, start: int, length: int, pos: int) -> tuple[l
     return out, pos
 
 
-def sample(info: VideoInfo, count: int = 48, start: float = 0.0, stop: float = 1.0) -> list[np.ndarray]:
+def sample_at(info: VideoInfo, count: int = 48) -> np.ndarray:
+    """平均取樣時要讀第幾幀。"""
+    return np.unique(np.linspace(0, info.count - 1, count).astype(int))
+
+
+def sample(info: VideoInfo, count: int = 48) -> list[np.ndarray]:
     """平均取樣幾幀，用來建立背景。"""
     cap, out, pos = _open(info.path), [], 0
-    for i in np.unique(np.linspace(start * (info.count - 1), stop * (info.count - 1), count).astype(int)):
+    for i in sample_at(info, count):
         got, pos = _read_at(info, cap, int(i), 1, pos)
         out += got
     cap.release()
@@ -234,18 +270,30 @@ def sample(info: VideoInfo, count: int = 48, start: float = 0.0, stop: float = 1
     return out
 
 
+def bursts_at(info: VideoInfo, count: int = 6, length: int = 40) -> tuple[list[int], int]:
+    """學球的顏色時要看哪幾小段：(各段從第幾幀開始, 每段幾幀)。"""
+    length = min(int(length / info.ratio), info.count)
+    return [int(s) for s in np.unique(np.linspace(0.03 * info.count, max(0.03 * info.count, 0.97 * info.count - length), count).astype(int))], length
+
+
+def distinct(info: VideoInfo, got: list[np.ndarray]) -> list[np.ndarray]:
+    """去掉重複幀。"""
+    keep, prev = [], None
+    for f in got:
+        t = _thumb(f)
+        if prev is None or info.change == 0 or _changed(t, prev) >= _dup_level(info.change):
+            keep.append(f)
+        prev = t
+    return keep
+
+
 def bursts(info: VideoInfo, count: int = 6, length: int = 40) -> list[list[np.ndarray]]:
     """幾小段連續、不重複的幀（用來學球的顏色）。"""
-    length = min(int(length / info.ratio), info.count)
     cap, out, pos = _open(info.path), [], 0
-    for s in np.unique(np.linspace(0.03 * info.count, max(0.03 * info.count, 0.97 * info.count - length), count).astype(int)):
-        got, pos = _read_at(info, cap, int(s), length, pos)
-        keep, prev = [], None
-        for f in got:
-            t = _thumb(f)
-            if prev is None or info.change == 0 or _changed(t, prev) >= _dup_level(info.change):
-                keep.append(f)
-            prev = t
+    starts, length = bursts_at(info, count, length)
+    for s in starts:
+        got, pos = _read_at(info, cap, s, length, pos)
+        keep = distinct(info, got)
         if len(keep) > 8:
             out.append(keep)
     cap.release()

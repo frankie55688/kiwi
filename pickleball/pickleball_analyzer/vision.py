@@ -98,19 +98,23 @@ def _people_seen(frames) -> float:
     return float(np.median([len(_detector(0)(f)) for f in frames]))
 
 
+def _aligned(frame) -> tuple[int, np.ndarray | None, np.ndarray | None]:
+    """一幀 → (機位, 對齊到參考畫面的影像, 變換 | None＝不必變換)；機位 −1 = 不是現場的球場畫面。"""
+    sc = _S["scene"]
+    k, H = _S["last"] = sc.locate(frame, _S["last"])
+    return (-1, None, None) if k < 0 else (k, sc.views[k].warp(frame, H), None if np.array_equal(H, np.eye(3)) else H.astype(np.float32))
+
+
+def _balls(k, frame, colors) -> np.ndarray:
+    return _S["finder"][k](frame, _S["scene"].views[k].clean, colors[k])
+
+
 def _detect(batch, colors):
     """每幀 → (編號, 機位, 球的候選, 球員偵測 | None, 對齊變換 | None)。"""
-    out, sc = [], _S["scene"]
+    out = []
     for g, frame, people in batch:
-        k, H = sc.locate(frame, _S["last"])
-        _S["last"] = (k, H)
-        if k < 0:
-            out.append((g, -1, None, None, None))
-            continue
-        v = sc.views[k]
-        frame = v.warp(frame, H)
-        dets = _detector(k)(frame) if people else None
-        out.append((g, k, _S["finder"][k](frame, v.clean, colors[k]), dets, None if np.array_equal(H, np.eye(3)) else H.astype(np.float32)))
+        k, frame, H = _aligned(frame)
+        out.append((g, k, None, None, None) if k < 0 else (g, k, _balls(k, frame, colors), _detector(k)(frame) if people else None, H))
     return out
 
 
@@ -186,6 +190,19 @@ class Raw:
     detector: str
 
 
+def color_models(learned: list, scene: Scene, ball_px: list) -> list[BallColor]:
+    """各機位的球色。learned：幾小段畫面的 _learn() 結果。"""
+    n = len(scene.views)
+    colors = [learn_color([r for k, r in learned if k == c and r], ball_px[c]) for c in range(n)]
+    known = [c for c in colors if c is not None]
+    return [replace(c or (known[0] if known else DEFAULT_COLOR), floor=_floor(v)) for c, v in zip(colors, scene.views)]
+
+
+def learn_gap(fps: float) -> int:
+    """學球的顏色時，和前後第幾幀比較。"""
+    return max(2, int(round(fps / 15)))
+
+
 def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: int | None = None, progress=None,
           people_hz: float = 10.0) -> Tracks:
     """scene：來自 view.find_views()，座標是縮放到 info.size 的參考畫面。"""
@@ -206,12 +223,8 @@ def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers:
         pool = start(detector)
     tell = progress or (lambda f: None)
     try:
-        gap = max(2, int(round(info.fps / 15)))
-        learned = [pool.submit(_learn, b, gap) for b in video.bursts(info, count=6 if len(courts) == 1 else 12)]
-        learned = [j.result() for j in learned]
-        colors = [learn_color([r for k, r in learned if k == c and r], ball_px[c]) for c in range(len(courts))]
-        known = [c for c in colors if c is not None]
-        colors = [replace(c or (known[0] if known else DEFAULT_COLOR), floor=_floor(v)) for c, v in zip(colors, scene.views)]
+        learned = [pool.submit(_learn, b, learn_gap(info.fps)) for b in video.bursts(info, count=6 if len(courts) == 1 else 12)]
+        colors = color_models([j.result() for j in learned], scene, ball_px)
         tell(0.05)
         every = max(1, int(round(info.fps / people_hz)))
         balls, people, repeats, moves, seen = {}, {}, [], {}, {}

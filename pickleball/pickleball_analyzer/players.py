@@ -21,7 +21,7 @@ from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, NET_Y, Court
 CACHE = os.environ.get("PICKLEBALL_MODELS", os.path.join(os.path.expanduser("~"), ".cache", "pickleball_analyzer"))
 MODEL_URLS = {
     "yolo26n-pose.pt": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n-pose.pt",
-    "person.tflite": "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite",
+    "person_lite2.tflite": "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/latest/efficientdet_lite2.tflite",
     "pose_lite.task": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
     "pose_full.task": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
     "pose_heavy.task": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task",
@@ -93,34 +93,48 @@ class YoloDetector:
         return _nms(out)
 
 
+def tiles(court: Court, size: tuple[int, int]) -> list[np.ndarray]:
+    """給小模型看的兩塊畫面 (x0, y0, x1, y1)：球場連同球員的高度，分成左右兩半、重疊兩成多。
+
+    不分遠近切，是因為那樣一定會切到網前的人；左右切的話，切到的人在重疊的地方還有一次完整的機會。
+    """
+    w, h = size
+    cam = Camera(court, size)
+    q = np.array([[x, y, z] for x in (-5.0, 25.0) for y in (-9.0, 53.0) for z in (0.0, 6.6)])
+    depth = np.sign(cam.P[2] @ [10.0, NET_Y, 0.0, 1.0]) * (q @ cam.P[2, :3] + cam.P[2, 3])
+    p = cam.project(q[depth > 6.0])  # 鏡頭後面的點不能投影
+    x0, y0, x1, y1 = np.clip([*p.min(0), *p.max(0)], 0, [w, h, w, h])
+    part = 0.62 * (x1 - x0)
+    return [np.array([x0, y0, x0 + part, y1]), np.array([x1 - part, y0, x1, y1])]
+
+
+def person_boxes(court: Court, boxes) -> list[Detection]:
+    """模型在各塊畫面找到的人 (x0, y0, x1, y1, 信心)，換成整張影像的座標 → 場上的球員（不重複）。"""
+    d = [Detection(*map(float, b)) for b in boxes]
+    return _nms([q for q in d if q.y2 - q.y1 > 0.9 * (q.x2 - q.x1) and on_court(court, q)])
+
+
 class MediaPipeDetector:
-    """MediaPipe 人物偵測：把遠端與近端半場分開放大，小的球員也看得到。"""
+    """EfficientDet-Lite2（Apache-2.0）人物偵測。"""
 
     def __init__(self, court: Court):
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
-        self.mp, self.court = mp, court
+        self.mp, self.court, self.tiles = mp, court, None
         self.net = vision.ObjectDetector.create_from_options(vision.ObjectDetectorOptions(
-            base_options=BaseOptions(model_asset_path=model_file("person.tflite")), score_threshold=0.22,
-            category_allowlist=["person"], max_results=12))
-        self.regions = [half_region(court, FAR), half_region(court, NEAR)]
+            base_options=BaseOptions(model_asset_path=model_file("person_lite2.tflite")), score_threshold=0.2,
+            category_allowlist=["person"], max_results=16))
 
     def __call__(self, frame: np.ndarray) -> list[Detection]:
-        h, w = frame.shape[:2]
+        self.tiles = self.tiles or tiles(self.court, frame.shape[1::-1])
         out = []
-        for r in self.regions:
-            x0, y0, x1, y1 = np.clip(r, 0, [w, h, w, h]).astype(int)
-            if x1 - x0 < 40 or y1 - y0 < 40:
-                continue
+        for x0, y0, x1, y1 in np.round(self.tiles).astype(int):
             crop = np.ascontiguousarray(cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2RGB))
             for q in self.net.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=crop)).detections:
                 b = q.bounding_box
-                d = Detection(b.origin_x + x0, b.origin_y + y0, b.origin_x + b.width + x0, b.origin_y + b.height + y0,
-                              float(q.categories[0].score))
-                if d.y2 - d.y1 > 0.9 * (d.x2 - d.x1) and on_court(self.court, d):
-                    out.append(d)
-        return _nms(out)
+                out.append((b.origin_x + x0, b.origin_y + y0, b.origin_x + b.width + x0, b.origin_y + b.height + y0, q.categories[0].score))
+        return person_boxes(self.court, out)
 
 
 class SurfaceDetector:
@@ -210,14 +224,6 @@ class SurfaceDetector:
         return [d for b in _merge_stacked(st, n) if (d := self._person(*b)) is not None]
 
 
-def half_region(court: Court, side: str) -> np.ndarray:
-    """某半場（含周圍與球員身高）的影像方框。"""
-    y0, y1 = (-14, 21) if side == FAR else (21, 56)
-    p = court.to_image([[-7, y0], [27, y0], [27, min(y1, 52)], [-7, min(y1, 52)]])
-    tall = np.linalg.norm(np.diff(court.to_image([[7, max(y0, 0)], [13, max(y0, 0)]]), axis=0))
-    return np.array([p[:, 0].min(), p[:, 1].min() - 1.15 * tall, p[:, 0].max(), p[:, 1].max()])
-
-
 def _nms(d: list[Detection], thr: float = 0.55) -> list[Detection]:
     out: list[Detection] = []
     for q in sorted(d, key=lambda q: -q.score * (q.y2 - q.y1) ** 0.5):
@@ -272,7 +278,7 @@ def prepare(kind: str) -> str:
         kind = available_detector()
     if kind != "motion":
         try:
-            model_file({"yolo": "yolo26n-pose.pt", "mediapipe": "person.tflite"}[kind])
+            model_file({"yolo": "yolo26n-pose.pt", "mediapipe": "person_lite2.tflite"}[kind])
         except OSError as e:
             raise RuntimeError(f"無法下載 {kind} 模型：{e}") from e
     return kind

@@ -24,6 +24,7 @@ SIZE = 256
 NOSE, L_EAR, R_EAR, L_SHO, R_SHO, L_ELB, R_ELB, L_WRI, R_WRI = 0, 7, 8, 11, 12, 13, 14, 15, 16
 L_PINKY, R_PINKY, L_INDEX, R_INDEX, L_HIP, R_HIP, L_KNE, R_KNE, L_ANK, R_ANK = 17, 18, 19, 20, 23, 24, 25, 26, 27, 28
 L_HEEL, R_HEEL, L_TOE, R_TOE = 29, 30, 31, 32
+PREVIEW = [NOSE, L_SHO, R_SHO, L_ELB, R_ELB, L_WRI, R_WRI, L_HIP, R_HIP, L_KNE, R_KNE, L_ANK, R_ANK]  # 即時預覽畫的關節
 
 
 def landmark_model(kind: str = "full") -> str:
@@ -48,10 +49,14 @@ class PoseNet:
         """crop：256×256 BGR → (33×4 [裁切圖座標 x, y, 可見度, 在畫面內], 33×3 骨架 [公尺，右、下、遠離鏡頭], 信心)。"""
         self.net.setInput(cv2.dnn.blobFromImage(crop, 1 / 255.0, swapRB=True))
         out = {a.size: a.ravel() for a in self.net.forward(self.names)}
-        lm = out[195].reshape(39, 5)[:33]
-        p = out[1][0]
-        sig = 1 / (1 + np.exp(-np.clip(lm[:, 3:], -30, 30)))
-        return np.column_stack([lm[:, :2], sig]), out[117].reshape(39, 3)[:33].copy(), float(p if 0 <= p <= 1 else 1 / (1 + np.exp(-p)))
+        return read_pose(out[195], out[117], float(out[1][0]))
+
+
+def read_pose(lm: np.ndarray, world: np.ndarray, p: float) -> tuple[np.ndarray, np.ndarray, float]:
+    """模型的三個輸出（39×5 影像座標、39×3 公尺、信心）→ PoseNet 的回傳值。"""
+    lm = lm.reshape(39, 5)[:33]
+    sig = 1 / (1 + np.exp(-np.clip(lm[:, 3:], -30, 30)))
+    return np.column_stack([lm[:, :2], sig]), world.reshape(39, 3)[:33].copy(), float(p if 0 <= p <= 1 else 1 / (1 + np.exp(-p)))
 
 
 def crop_box(box: np.ndarray, kp: np.ndarray | None = None) -> tuple[float, float, float, float]:
@@ -128,71 +133,96 @@ def _keypoints(kps: dict, keys: np.ndarray, g: int, cam: np.ndarray, reach: int)
     return out
 
 
+class Crops:
+    """決定要看哪些瞬間、裁切出每位球員，再把模型的輸出換回影像座標。"""
+
+    def __init__(self, trk, spans: list[tuple[int, int]], hz: float):
+        """spans：幀的範圍；hz：每秒看幾次。"""
+        self.trk, self.step, self.last = trk, max(1, int(round(trk.fps / hz))), -10**9
+        self.want = np.zeros(trk.n, bool)
+        for a, b in spans:
+            self.want[max(0, a):b + 1] = True
+        self.want &= trk.cam >= 0
+        self.end = int(np.where(self.want)[0][-1]) if self.want.any() else -1
+        self.keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
+        self.out, self.seen = {p: [] for p in trk.boxes}, []
+
+    def of(self, g: int, frame: np.ndarray) -> tuple[list, list[np.ndarray]]:
+        """第 g 幀 → (每張裁切圖是誰, 裁切圖)；不必看的時候是空的。"""
+        trk, meta, crops = self.trk, [], []
+        if g >= trk.n or not self.want[g] or trk.dup[g] or g - self.last < self.step:
+            return meta, crops
+        self.last, H = g, trk.moves.get(g)
+        for p, boxes in trk.boxes.items():
+            if not np.isfinite(boxes[g, 0]):
+                continue
+            kp = _keypoints(trk.kps[p], self.keys[p], g, trk.cam, int(0.25 * trk.fps)) if p in trk.kps and len(self.keys[p]) else None
+            cx, cy, side, ang = crop_box(boxes[g], kp)
+            M = crop_matrix(cx, cy, side, ang)
+            meta.append((g, p, M, ang))
+            crops.append(cut(frame, M) if H is None else
+                         cv2.warpPerspective(frame, np.vstack([M, [0, 0, 1]]) @ H, (SIZE, SIZE), borderMode=cv2.BORDER_REPLICATE))
+        return meta, crops
+
+    def add(self, meta, results):
+        for (g, p, M, ang), (lm, w, s) in zip(meta, results):
+            ca, sa = np.cos(ang), np.sin(ang)  # 裁切時轉正的角度轉回來
+            w = np.column_stack([ca * w[:, 0] - sa * w[:, 1], sa * w[:, 0] + ca * w[:, 1], w[:, 2]])
+            self.out[p].append((g, np.column_stack([to_image(lm, M), lm[:, 2:]]), w, s))
+            self.seen.append(s)
+
+    @property
+    def hopeless(self) -> bool:
+        """太小、太糊、或根本不是真人：骨架不可信。"""
+        return len(self.seen) >= 200 and np.median(self.seen) < MIN_SCORE
+
+    def result(self) -> dict[int, RawPose]:
+        rows = {p: sorted(v, key=lambda r: r[0]) for p, v in self.out.items() if len(v) >= 5}
+        return {p: RawPose(np.array([r[0] for r in v]), np.array([r[1] for r in v], np.float32), np.array([r[2] for r in v], np.float32),
+                           np.array([r[3] for r in v], np.float32)) for p, v in rows.items()}
+
+
 def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float = 25.0, kind: str = "full", workers: int | None = None,
            progress=None, watch=None) -> dict[int, RawPose]:
     """在 spans（幀的範圍）裡，每秒 hz 次估計每位球員的骨架。watch(幀編號, 影像)：每處理一幀呼叫一次（給預覽用）。"""
     from .vision import make_pool
 
     landmark_model(kind)  # 先下載好，避免每個工作行程各下載一次
-    step = max(1, int(round(trk.fps / hz)))
-    want = np.zeros(trk.n, bool)
-    for a, b in spans:
-        want[max(0, a):b + 1] = True
-    want &= trk.cam >= 0
-    due = np.where(want)[0]
-    out = {p: [] for p in trk.boxes}
-    if len(due) == 0:
+    todo = Crops(trk, spans, hz)
+    if todo.end < 0:
         return {}
-    keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
     workers = workers or min(8, os.cpu_count() or 1)
-    pool, jobs, last = make_pool(workers, (kind,), _init_net), deque(), -10**9
-    tell = progress or (lambda f: None)
+    pool, jobs = make_pool(workers, (kind,), _init_net), deque()
     meta, crops = [], []
 
     def collect(k):
         while len(jobs) > k:
             who, res = jobs.popleft()
-            for (g, p, M, ang), (lm, w, s) in zip(who, res.result()):
-                ca, sa = np.cos(ang), np.sin(ang)  # 裁切時轉正的角度轉回來
-                w = np.column_stack([ca * w[:, 0] - sa * w[:, 1], sa * w[:, 0] + ca * w[:, 1], w[:, 2]])
-                out[p].append((g, np.column_stack([to_image(lm, M), lm[:, 2:]]), w, s))
-            tell(min(1.0, who[-1][0] / max(due[-1], 1)))
+            todo.add(who, res.result())
+            if progress:
+                progress(min(1.0, who[-1][0] / max(todo.end, 1)))
 
     try:
         for g, frame, dup in video.frames(info):
-            if g > due[-1]:
+            if g > todo.end:
                 break
-            if g >= trk.n or not want[g] or trk.dup[g] or g - last < step:
-                continue
-            last = g
-            if watch:
+            m, c = todo.of(g, frame)
+            if m and watch:
                 watch(g, frame)
-            H = trk.moves.get(g)
-            for p, boxes in trk.boxes.items():
-                if not np.isfinite(boxes[g, 0]):
-                    continue
-                kp = _keypoints(trk.kps[p], keys[p], g, trk.cam, int(0.25 * trk.fps)) if p in trk.kps and len(keys[p]) else None
-                cx, cy, side, ang = crop_box(boxes[g], kp)
-                M = crop_matrix(cx, cy, side, ang)
-                if H is None:
-                    crop = cut(frame, M)
-                else:
-                    crop = cv2.warpPerspective(frame, np.vstack([M, [0, 0, 1]]) @ H, (SIZE, SIZE), borderMode=cv2.BORDER_REPLICATE)
-                meta.append((g, p, M, ang)), crops.append(crop)
+            meta += m
+            crops += c
             if len(crops) >= 24:
                 jobs.append((meta, pool.submit(_run, np.stack(crops))))
                 meta, crops = [], []
                 collect(3 * workers)
-                seen = [r[3] for v in out.values() for r in v]
-                if len(seen) >= 200 and np.median(seen) < MIN_SCORE:  # 太小、太糊、或根本不是真人：骨架不可信
+                if todo.hopeless:
                     return {}
         if crops:
             jobs.append((meta, pool.submit(_run, np.stack(crops))))
         collect(0)
     finally:
         pool.shutdown(cancel_futures=True)
-    return {p: RawPose(np.array([r[0] for r in v]), np.array([r[1] for r in v], np.float32), np.array([r[2] for r in v], np.float32),
-                       np.array([r[3] for r in v], np.float32)) for p, v in out.items() if len(v) >= 5}
+    return todo.result()
 
 
 # ---------------------------------------------------------------- 換算到球場座標

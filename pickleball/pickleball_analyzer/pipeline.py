@@ -90,34 +90,8 @@ def analyze(
     if track_cache and fresh:
         with open(track_cache, "wb") as fh:
             pickle.dump(trk, fh)
-    seen = np.isfinite(trk.ball[~trk.dup, 0]).mean() if (~trk.dup).any() else 0.0
-    say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
-        f"球員 {len(trk.feet)} 位，重複幀 {int(trk.dup.sum())}")
-    cams = [Camera(c, info.size, focal=v.cal.camera.focal) for c, v in zip(trk.courts, scene.views)]
-    flat = np.full_like(trk.ball, np.nan)  # 去除各機位的鏡頭變形
-    for k, c in enumerate(trk.courts):
-        flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
-    result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
-                            progress=lambda f: report("decode", f), cam=trk.cam, skeletons=trk.skeletons if skeletons else None,
-                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35)
-    delays, view = result.pop("sync")
-    cuts = np.r_[0, np.where(np.diff(view))[0] + 1]
-    for k in np.where(np.abs(delays) >= 0.5)[0]:
-        say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
-    result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": trk.n,
-                      "image_size": list(info.size), "source": {"size": list(info.source), "crop": list(info.crop) if info.crop else None, "start_s": round(info.start_s, 3)},
-                      "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
-                      "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
-                                   "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
-                                   "delay_s": round(float(delays[k] / trk.fps), 4),  # 影片時間 = 回放時間 + delay_s
-                                   "share": round(float((trk.cam == k).mean()), 3), "lines_matched": round(v.cal.support, 3)}
-                                  for k, (c, v) in enumerate(zip(cams, scene.views))],
-                      "cuts": [[round(float(g / trk.fps), 3), int(view[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
-                      "detector": trk.detector, "ball_visible": round(float(seen), 3),
-                      "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
-                      "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves),
-                      "processing_s": round(time.time() - t_start, 1)}
-    say(f"[3/4] 3D 重建：{len(result['rallies'])} 回合，{sum(len(r['shots']) for r in result['rallies'])} 拍")
+    result = finish(info, scene, trk, names, title, rally_scoring, workers, lambda f: report("decode", f), say, skeletons)
+    result["meta"]["processing_s"] = round(time.time() - t_start, 1)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, "replay.json"), "w", encoding="utf-8") as f:
@@ -130,6 +104,40 @@ def analyze(
             annotate_video(info, trk, result, os.path.join(out_dir, "annotated.mp4"))
     report("done", 1.0)
     say(f"[4/4] 完成（{time.time() - t_start:.1f}s）" + (f" → {out_dir}" if out_dir else ""))
+    return result
+
+
+def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "", rally_scoring: bool = False, workers: int | None = None,
+           progress=None, say=lambda *_: None, skeletons: bool = True) -> dict:
+    """追蹤結果 → 分析結果（3D 解碼、規則、統計，加上影片與相機的資訊）。"""
+    cal = scene.views[0].cal
+    seen = np.isfinite(trk.ball[~trk.dup, 0]).mean() if (~trk.dup).any() else 0.0
+    say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
+        f"球員 {len(trk.feet)} 位，重複幀 {int(trk.dup.sum())}")
+    cams = [Camera(c, info.size, focal=v.cal.camera.focal) for c, v in zip(trk.courts, scene.views)]
+    flat = np.full_like(trk.ball, np.nan)  # 去除各機位的鏡頭變形
+    for k, c in enumerate(trk.courts):
+        flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
+    result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
+                            progress=progress, cam=trk.cam, skeletons=trk.skeletons if skeletons else None,
+                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35)
+    delays, view = result.pop("sync")
+    cuts = np.r_[0, np.where(np.diff(view))[0] + 1]
+    for k in np.where(np.abs(delays) >= 0.5)[0]:
+        say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
+    result["meta"] = {"title": title, "video": os.path.basename(info.path), "fps": round(info.fps, 3), "frames": trk.n,
+                      "image_size": list(info.size), "source": {"size": list(info.source), "crop": list(info.crop) if info.crop else None, "start_s": round(info.start_s, 3)},
+                      "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
+                      "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
+                                   "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
+                                   "delay_s": round(float(delays[k] / trk.fps), 4),  # 影片時間 = 回放時間 + delay_s
+                                   "share": round(float((trk.cam == k).mean()), 3), "lines_matched": round(v.cal.support, 3)}
+                                  for k, (c, v) in enumerate(zip(cams, scene.views))],
+                      "cuts": [[round(float(g / trk.fps), 3), int(view[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
+                      "detector": trk.detector, "ball_visible": round(float(seen), 3),
+                      "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
+                      "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves)}
+    say(f"[3/4] 3D 重建：{len(result['rallies'])} 回合，{sum(len(r['shots']) for r in result['rallies'])} 拍")
     return result
 
 

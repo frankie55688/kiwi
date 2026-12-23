@@ -126,7 +126,7 @@ viewer/                                       3D 檢視器的原始碼（three.j
 | [three.js](https://threejs.org) | MIT | 3D 檢視器（已打包在 `web/viewer.html`） |
 | [Barlow Condensed](https://github.com/jpt/barlow) | OFL 1.1 | 字型（已打包） |
 | [BlazePose](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker) | Apache-2.0 | 骨架模型，第一次使用時下載 |
-| [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) | **AGPL-3.0** | 選用，球員偵測。要用在閉源或商業服務，請先看它的授權條款；也可以改用 `--detector mediapipe`（Apache-2.0，稍微不準）或 `--detector motion`（不需模型） |
+| [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) | **AGPL-3.0** | 選用，球員偵測。要用在閉源或商業服務，請先看它的授權條款；也可以改用 `--detector mediapipe`（EfficientDet-Lite2，Apache-2.0；在兩段真實轉播上，拍數、時間、勝負都和 YOLO 相同，但隊友偶爾會互換）或 `--detector motion`（不需模型） |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | 選用，從連結下載 |
 
 點子來自網路上「把職業賽一分重建成 3D」的影片；程式、模型、視覺設計都是重新做的，沒有使用任何職業賽事或球員的名稱、標誌與影像。
