@@ -335,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self._file(os.path.join(WEB, "app.html"))
         if m := re.fullmatch(r"/static/([\w.-]+)", path):
-            return self._file(os.path.join(WEB, m[1]), cache=True) if m[1] in ("icon.png", "bc-Medium.woff2", "bc-SemiBold.woff2", "bc-Bold.woff2") else self._error(404, "找不到")
+            return self._file(os.path.join(WEB, m[1]), cache=True) if m[1] in ("icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2") else self._error(404, "找不到")
         if path == "/api/jobs":
             return self._json({"jobs": self.jobs.listing()})
         if m := re.fullmatch(r"/api/jobs/([\w-]+)", path):
