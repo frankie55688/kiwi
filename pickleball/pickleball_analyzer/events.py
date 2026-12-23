@@ -35,7 +35,7 @@ class RallyTrack:
         return None
 
 
-def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0) -> list[tuple[int, int]]:
+def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0, cam: np.ndarray | None = None) -> list[tuple[int, int]]:
     """連續看得到球的區段；中間消失不超過 max_gap 幀的視為同一段。
 
     sky_gap：高吊球從畫面上緣飛出去再掉回來時，允許消失更久。
@@ -45,6 +45,9 @@ def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int 
         return []
     gap = np.diff(vis) - 1
     cut = gap > max_gap
+    if cam is not None:  # 中間插播特寫或重播：不是同一段
+        off = np.r_[0, np.cumsum(cam < 0)]
+        cut |= off[vis[1:]] - off[vis[:-1]] > 0.6 * max_gap
     if sky_gap > max_gap and len(vis) > 3:
         y, dy = traj[vis, 1], np.r_[0.0, np.diff(traj[vis, 1]) / np.maximum(np.diff(vis), 1)]
         up, down = y[:-1] + 3 * dy[:-1] < 0, y[1:] - 3 * np.r_[dy[2:], 0.0] < 0
@@ -85,20 +88,30 @@ class _At:
 
 
 def _decode_span(args):
-    P, traj, fps, feet, sides, sigma, cfg, s, e = args
+    P, traj, fps, feet, sides, sigma, cfg, cam, s, e = args
     players = {p: {"pos": _At(feet[p]), "side": sides[p]} for p in sides}
-    return RallyDecoder(P, traj, fps, players, sigma, cfg).decode(s, e)
+    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam).decode(s, e)
+
+
+def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray:
+    """各機位的量測誤差（像素）。"""
+    return np.array([max(0.7, 1.2 * estimate_noise_px(np.where((cam == c)[:, None], traj, np.nan))) for c in range(count)])
 
 
 def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cfg: DecoderConfig | None = None,
-                sigma: float | None = None, workers: int | None = None, progress=None) -> list[RallyTrack]:
-    """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。"""
-    sigma = sigma or max(0.7, 1.2 * estimate_noise_px(traj))
-    traj = drop_outliers(traj, sigma)
+                sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None) -> list[RallyTrack]:
+    """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。
+
+    P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面）。"""
+    P = np.asarray(P, float).reshape(-1, 3, 4)
+    own = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
+    traj = np.where((own >= 0)[:, None], traj, np.nan)
+    sigma = noise_by_camera(traj, own, len(P)) if sigma is None else np.broadcast_to(np.asarray(sigma, float), len(P))
+    traj = drop_outliers(traj, sigma[np.maximum(own, 0)], own)
     feet = {p: np.asarray(xy, float) for p, xy in feet.items()}
     sides = player_sides(feet)
-    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps))
-    jobs = [(P, traj, fps, feet, sides, sigma, cfg, s, e) for s, e in spans]
+    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own)
+    jobs = [(P, traj, fps, feet, sides, sigma, cfg, own, s, e) for s, e in spans]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []
 

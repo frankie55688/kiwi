@@ -14,7 +14,7 @@ from .camera import Camera
 from .court import FAR, NEAR, Court
 from .events import estimate_noise_px, reconstruct
 from .physics import cubic
-from .view import find_view
+from .view import find_views
 from .vision import Tracks, track
 
 TEAM_COLORS = {NEAR: "#ff3d8b", FAR: "#3ee6c0"}
@@ -35,8 +35,10 @@ def analyze(
     rally_scoring: bool = False,
     workers: int | None = None,
     progress=None,
+    start: float = 0.0,
+    end: float | None = None,
 ) -> dict:
-    """影片 → 分析結果（dict，與 replay.json 內容相同）。
+    """影片 → 分析結果（dict，與 replay.json 內容相同）。start、end：只分析這一段（秒）。
 
     court：影像中的球場四角（原始影片的像素座標）；沒給就自動從球場線找。
     progress(stage, fraction)：stage 為 "track" | "decode" | "done"。
@@ -44,37 +46,49 @@ def analyze(
     t_start = time.time()
     report = progress or (lambda *_: None)
     say = print if verbose else (lambda *_: None)
-    info = video.probe(video_path, fps)
-    view, cal = find_view(video.sample(info, 72), court.scaled(info.scale) if court else None, focal * info.scale if focal else None)
-    court, camera = cal.court, cal.camera
+    info = video.probe(video_path, fps, start=start, end=end)
+    scene = find_views(video.sample(info, int(np.clip(info.n / info.fps, 72, 160))), court and Court(info.to_analysis(court.image_corners)),
+                       focal * info.scale if focal else None)
+    main = scene.views[0]
+    cal, camera = main.cal, main.cal.camera
     report("track", 0.02)
     cadence = f"（檔案 {info.file_fps:.2f} fps，含重複幀）" if info.ratio < 1 else ""
     say(f"[1/4] 約 {info.n} 幀，{info.fps:.2f} fps{cadence}，{info.size[0]}x{info.size[1]}；"
         f"相機 f={camera.focal:.0f}px，位置 {np.round(camera.center, 1)} ft")
     if cal.support:
         say(f"      球場校正：{cal.support * 100:.0f}% 的球場線吻合，誤差 {cal.error_px:.2f}px"
-            + ("" if view.share > 0.97 else f"；主鏡頭佔 {view.share * 100:.0f}%") + ("" if view.static else "；相機會移動，逐幀對齊"))
+            + ("" if main.share > 0.97 else f"；主鏡頭佔 {main.share * 100:.0f}%") + ("" if main.static else "；相機會移動，逐幀對齊"))
+    for v in scene.views[1:]:
+        say(f"      另一個機位：佔 {v.share * 100:.0f}%，位置 {np.round(v.cal.camera.center, 1)} ft，{v.cal.support * 100:.0f}% 的球場線吻合")
     trk = None
     if track_cache and os.path.exists(track_cache):
         with open(track_cache, "rb") as fh:
             trk = pickle.load(fh)
     if not isinstance(trk, Tracks):
-        trk = track(info, court, view, detector, workers, lambda f: report("track", f))
+        trk = track(info, scene, detector, workers, lambda f: report("track", f))
         if track_cache:
             with open(track_cache, "wb") as fh:
                 pickle.dump(trk, fh)
     seen = np.isfinite(trk.ball[~trk.dup, 0]).mean() if (~trk.dup).any() else 0.0
     say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
         f"球員 {len(trk.feet)} 位，重複幀 {int(trk.dup.sum())}")
-    result = analyze_tracks(camera, court.undistort(trk.ball), trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
-                            progress=lambda f: report("decode", f))
+    cams = [Camera(c, info.size, focal=v.cal.camera.focal) for c, v in zip(trk.courts, scene.views)]
+    flat = np.full_like(trk.ball, np.nan)  # 去除各機位的鏡頭變形
+    for k, c in enumerate(trk.courts):
+        flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
+    result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
+                            progress=lambda f: report("decode", f), cam=trk.cam)
+    cuts = np.r_[0, np.where(np.diff(trk.cam))[0] + 1]
     result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": trk.n,
                       "image_size": list(info.size), "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
-                      "camera": {"focal_px": round(camera.focal, 1), "center_ft": np.round(camera.center, 2).tolist(),
-                                 "P": np.round(camera.P / np.linalg.norm(camera.P[2, :3]), 6).tolist()},
+                      "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
+                                   "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
+                                   "share": round(float((trk.cam == k).mean()), 3), "lines_matched": round(v.cal.support, 3)}
+                                  for k, (c, v) in enumerate(zip(cams, scene.views))],
+                      "cuts": [[round(float(g / trk.fps), 3), int(trk.cam[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
                       "detector": trk.detector, "ball_visible": round(float(seen), 3),
                       "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
-                      "main_view": round(float(trk.view.mean()), 3), "camera_moves": bool(trk.moves),
+                      "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves),
                       "processing_s": round(time.time() - t_start, 1)}
     say(f"[3/4] 3D 重建：{len(result['rallies'])} 回合，{sum(len(r['shots']) for r in result['rallies'])} 拍")
     if out_dir:
@@ -88,16 +102,17 @@ def analyze(
         if annotate:
             from .visualize import annotate_video
 
-            annotate_video(info, trk, court, result, os.path.join(out_dir, "annotated.mp4"))
+            annotate_video(info, trk, result, os.path.join(out_dir, "annotated.mp4"))
     report("done", 1.0)
     say(f"[4/4] 完成（{time.time() - t_start:.1f}s）" + (f" → {out_dir}" if out_dir else ""))
     return result
 
 
-def analyze_tracks(camera: Camera, traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,
-                   rally_scoring: bool = False, workers: int | None = None, progress=None) -> dict:
-    """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。"""
-    tracks = [t for t in reconstruct(camera.P, traj, fps, feet, workers=workers, progress=progress) if analytics.is_rally(t)]
+def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,
+                   rally_scoring: bool = False, workers: int | None = None, progress=None, cam: np.ndarray | None = None) -> dict:
+    """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。多機位時 camera 是清單，cam 是每一幀的機位。"""
+    P = np.stack([c.P for c in (camera if isinstance(camera, (list, tuple)) else [camera])])
+    tracks = [t for t in reconstruct(P, traj, fps, feet, workers=workers, progress=progress, cam=cam) if analytics.is_rally(t)]
     rallies = [analytics.build_rally(t, feet, fps) for t in tracks]
     analytics.score_match(rallies, rally_scoring)
     stats = analytics.player_stats(rallies, feet, fps)

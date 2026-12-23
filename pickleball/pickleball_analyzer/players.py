@@ -3,6 +3,7 @@
 偵測（每 0.1 秒一次）：優先用深度學習模型（YOLO 或 MediaPipe），都沒安裝時用「不像場地顏色的大斑點」。
 追蹤：雙打時每側固定兩個人，球員不會在回合中跑到對面，所以兩側分開、每側固定人數來配對，
 ID 從頭到尾不變；裁判、撿球員、觀眾不在場地範圍內，會被排除。
+全程使用球場座標，所以轉播切換機位也不影響；從側面拍的機位分不出哪邊是近端，由切換前後球員的位置決定。
 """
 from __future__ import annotations
 
@@ -61,15 +62,23 @@ def on_court(court: Court, d: Detection, side_ft: float = 9.0, back_ft: float = 
 class YoloDetector:
     """ultralytics YOLO 姿勢模型：腳踝位置比外框底邊準。"""
 
-    def __init__(self, court: Court, weights: str | None = None):
-        from ultralytics import YOLO  # 延遲匯入：沒裝也能使用其他偵測器
+    def __init__(self, court: Court, weights: str | None = None, model=None):
+        if model is None:
+            from ultralytics import YOLO  # 延遲匯入：沒裝也能使用其他偵測器
 
-        self.model = YOLO(weights or os.environ.get("PICKLEBALL_YOLO") or model_file("yolo26n-pose.pt"))
-        self.court = court
+            model = YOLO(weights or os.environ.get("PICKLEBALL_YOLO") or model_file("yolo26n-pose.pt"))
+        self.model, self.court, self.size = model, court, None
+
+    def _input_size(self, w: int, h: int) -> int:
+        """模型的輸入大小：最遠的球員縮小後還有約 66 px 高就夠，太大只是浪費時間。"""
+        cam = Camera(self.court, (w, h))
+        ppf = [cam.pixels_per_foot(x, y) for x in (0.0, 20.0) for y in (0.0, 44.0)
+               if 0 <= cam.project([[x, y, 0.0]])[0][0] <= w] or [cam.pixels_per_foot(10, 22)]
+        return int(np.clip(np.ceil(max(w, h) * 66 / (5.8 * min(ppf)) / 32), 20, 40)) * 32
 
     def __call__(self, frame: np.ndarray) -> list[Detection]:
-        size = 960 if frame.shape[1] <= 1400 else 1280
-        r = self.model.predict(frame, classes=[0], conf=0.2, imgsz=size, verbose=False)[0]
+        self.size = self.size or self._input_size(*frame.shape[1::-1])
+        r = self.model.predict(frame, classes=[0], conf=0.2, imgsz=self.size, verbose=False)[0]
         kp = r.keypoints.data.cpu().numpy() if getattr(r, "keypoints", None) is not None else [None] * len(r.boxes)
         out = []
         for (x1, y1, x2, y2), s, k in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(), kp):
@@ -237,10 +246,12 @@ def _merge_stacked(stats: np.ndarray, n: int) -> list[list[int]]:
     return boxes
 
 
-def make_detector(kind: str, court: Court, samples: list[np.ndarray]):
-    """kind："auto" | "yolo" | "mediapipe" | "motion"。auto 依序嘗試。"""
+def make_detector(kind: str, court: Court, samples: list[np.ndarray], share=None):
+    """kind："auto" | "yolo" | "mediapipe" | "motion"。auto 依序嘗試。share：另一個機位的偵測器，模型可以共用。"""
     if kind == "motion":
         return SurfaceDetector(court, samples)
+    if isinstance(share, YoloDetector):
+        return YoloDetector(court, model=share.model)
     for name, cls in (("yolo", YoloDetector), ("mediapipe", MediaPipeDetector)):
         if kind not in (name, "auto"):
             continue
@@ -293,10 +304,45 @@ def players_per_side(feet: dict[int, np.ndarray]) -> int:
     return 1 if np.mean(np.array(cnt).min(1) >= 2) < 0.12 and np.mean(np.array(cnt).max(1) >= 2) < 0.3 else 2
 
 
-def associate(dets: dict[int, list[Detection]], court: Court, fps: float, per_side: int | None = None) -> dict[int, dict]:
-    """逐幀偵測 → 固定 ID 的球員。回傳 id → {幀: (x, y, [x1, y1, x2, y2])}；近端 1、2，遠端 3、4。"""
+def feet_of(dets: list[Detection], court: Court) -> np.ndarray:
+    return court.to_court([d.foot for d in dets]) if dets else np.zeros((0, 2))
+
+
+def turned(court: Court) -> Court:
+    """把球場座標轉 180°（遠端 ↔ 近端、左 ↔ 右）。"""
+    return Court(court.image_corners[[2, 3, 0, 1]], court.lens)
+
+
+def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court], fps: float) -> list[Court]:
+    """統一各機位的方向：切換鏡頭的瞬間，球員不會瞬間移動。courts[0] 是基準。"""
+    if len(courts) < 2:
+        return courts
+    pairs, last = {}, None
+    for g in sorted(dets):
+        k, xy = int(cam[g]), feet_of(dets[g], courts[cam[g]])
+        xy = xy[(np.abs(xy[:, 0] - 10) < 15) & (np.abs(xy[:, 1] - 22) < 30)]
+        if last is not None and last[1] != k and g - last[0] < 0.7 * fps and len(xy) and len(last[2]):
+            pairs.setdefault((last[1], k), []).append((last[2], xy))
+        last = (g, k, xy)
+
+    def far_apart(a, b):  # 兩組人最近距離的平均（上限 10 ft）
+        d = np.minimum(np.linalg.norm(a[:, None] - b[None], axis=2), 10.0)
+        return d.min(1).mean() + d.min(0).mean()
+
+    def cost(flip):
+        tot = 0.0
+        for (i, j), seen in pairs.items():
+            tot += sum(far_apart([20.0, 44.0] - a if flip[i] else a, [20.0, 44.0] - b if flip[j] else b) for a, b in seen)
+        return tot
+
+    best = min(itertools.product(*[(False,)] + [(False, True)] * (len(courts) - 1)), key=lambda f: (cost(f), sum(f)))
+    return [turned(c) if f else c for c, f in zip(courts, best)]
+
+
+def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: float, per_side: int | None = None) -> dict[int, dict]:
+    """逐幀偵測 → 固定 ID 的球員。courts：每一幀用哪個校正。回傳 id → {幀: (x, y, [x1, y1, x2, y2])}；近端 1、2，遠端 3、4。"""
     frames = sorted(dets)
-    feet = {f: court.to_court([d.foot for d in dets[f]]) if dets[f] else np.zeros((0, 2)) for f in frames}
+    feet = {f: feet_of(dets[f], courts[f]) for f in frames}
     per_side = per_side or players_per_side(feet)
     out, pid = {}, 0
     for side in (NEAR, FAR):
@@ -366,12 +412,14 @@ def _assign(slots, f, cand, fps):
             _take(slots[a], f, *cand[c], fps)
 
 
-def fill(track: dict, n: int, fps: float) -> tuple[np.ndarray, np.ndarray]:
-    """稀疏的偵測 → 每個時間格的 (腳點 (n,2), 外框 (n,4))，已補洞並平滑。"""
+def fill(track: dict, n: int, fps: float, cam: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """稀疏的偵測 → 每個時間格的 (腳點 (n,2), 外框 (n,4))，已補洞並平滑。cam：每幀的機位（外框不能跨機位內插）。"""
     xy, box = np.full((n, 2), np.nan), np.full((n, 4), np.nan)
     for f, (x, y, b) in track.items():
         xy[f], box[f] = (x, y), b
-    return smooth_track(xy, fps), _interp(box, int(1.0 * fps))
+    cut = np.r_[0, np.where(np.diff(cam))[0] + 1, n] if cam is not None else [0, n]
+    box = np.concatenate([_interp(box[a:b], int(1.0 * fps)) for a, b in zip(cut[:-1], cut[1:])])
+    return smooth_track(xy, fps), box
 
 
 def _interp(a: np.ndarray, max_gap: int) -> np.ndarray:

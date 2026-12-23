@@ -24,7 +24,7 @@ class Calibration:
     court: Court
     camera: Camera
     error_px: float  # 球場線的殘差（中位數）
-    support: float  # 看得到的球場線有多少比例對得上（0~1）
+    support: float  # 看得到的球場線有多少比例對得上（0~1）；有整條線都對不上時會大幅扣分
 
     @property
     def reliable(self) -> bool:
@@ -56,6 +56,13 @@ def _model(step: float = 0.5) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     nor.append(np.tile([0, 0, 1.0], (len(x), 1)))
     net.append(np.ones(len(x), bool))
     return np.vstack(pts), np.vstack(nor), np.concatenate(net)
+
+
+def _line_id(X: np.ndarray, N: np.ndarray) -> np.ndarray:
+    """每個取樣點屬於哪一條線（0..7，中線前後兩段分開算）。"""
+    up = N[:, 0] > 0.5
+    key = np.where(up, np.where(np.abs(X[:, 0] - _W / 2) < 1, 1000 + (X[:, 1] > _N), X[:, 0].round(1)), 100 + X[:, 1].round(1))
+    return np.unique(key, return_inverse=True)[1].ravel()
 
 
 # ---------------------------------------------------------------- 相機參數
@@ -131,11 +138,18 @@ def _measure(img, uv, n, width, reach, thr=7.0):
     return off, np.where((best > thr) & inside, best, 0.0), inside
 
 
-def _normals(th, X, N, size):
-    a, b = _project(th, X - N * _H, size), _project(th, X + N * _H, size)
-    d = b - a
-    w = np.linalg.norm(d, axis=1)
-    return d / np.maximum(w, 1e-6)[:, None], np.clip(w, 1.2, 40)
+def _normals(th, X, N, size, net):
+    """每個取樣點在影像中垂直於線的方向，以及線寬（像素）。寬度 0 = 這條線在這個視角量不到。"""
+    T = np.where(N[:, :1] > 0.5, [[0, 1.0, 0]], [[1.0, 0, 0]])  # 線的走向
+    t = _project(th, X + 0.05 * T, size) - _project(th, X - 0.05 * T, size)
+    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)
+    n = np.column_stack([-t[:, 1], t[:, 0]])
+    d = _project(th, X + N * _H, size) - _project(th, X - N * _H, size)
+    w = (d * n).sum(1)
+    n *= np.where(w < 0, -1.0, 1.0)[:, None]
+    w = np.abs(w)
+    flat = net & (w < 0.5 * np.linalg.norm(d, axis=1))  # 從側面看，網頂那條線和「高度」同方向，量不到東西
+    return n, np.where(flat, 0.0, np.clip(w, 1.2, 40))
 
 
 def refine(img: np.ndarray, camera: Camera, reach=(0.02, 0.01, 0.005, 0.004), lens: bool = True) -> Calibration:
@@ -149,9 +163,9 @@ def refine(img: np.ndarray, camera: Camera, reach=(0.02, 0.01, 0.005, 0.004), le
         rc_px = max(3.0, rc * size[0])
         for _ in range(3):
             uv = _project(th, X, size)
-            n, w = _normals(th, X, N, size)
+            n, w = _normals(th, X, N, size, net)
             off, con, inside = _measure(img, uv, n, w, max(rc_px, 3.0), 7.0)
-            ok = con > 0
+            ok = (con > 0) & (w > 0)
             if ok.sum() < 20:
                 break
             m = uv + off[:, None] * n
@@ -171,7 +185,7 @@ def refine(img: np.ndarray, camera: Camera, reach=(0.02, 0.01, 0.005, 0.004), le
                     q = th.copy()
                     q[p] += h
                     J[:, a] = (resid(q) - r) / h
-                c = max(1.0, 1.5 * 1.4826 * np.median(np.abs(r)))
+                c = max(1.0, 1.5 * 1.4826 * np.median(np.abs(r)), 0.25 * rc_px if it < len(reach) - 1 else 0.0)  # 先寬後嚴
                 g = 1 / (1 + (r / c) ** 2) ** 2  # Geman–McClure：完全忽略離群點
                 A = (J * g[:, None]).T @ J
                 b = (J * g[:, None]).T @ r
@@ -187,39 +201,43 @@ def refine(img: np.ndarray, camera: Camera, reach=(0.02, 0.01, 0.005, 0.004), le
                 if np.abs(step).max() < 1e-7:
                     break
     uv = _project(th, X, size)
-    n, w = _normals(th, X, N, size)
+    n, w = _normals(th, X, N, size, net)
     off, con, inside = _measure(img, uv, n, w, max(4.0, 0.006 * size[0]), 7.0)
     vis = inside & ~net
     good = (con > 0) & (np.abs(off) < np.maximum(2.0, 0.5 * w)) & vis
-    sup = float(good.sum() / max(vis.sum(), 1)) if vis.sum() > 25 else 0.0
+    # 把近端半場誤認成整個球場時，大部分的線還是對得上，但一定有幾條線完全落空
+    line = _line_id(X, N)
+    n_vis, n_good = np.bincount(line, vis), np.bincount(line, good)
+    seen = n_vis >= 8
+    sup = float(good.sum() / vis.sum() * np.mean(n_good[seen] > 0.4 * n_vis[seen]) ** 2) if vis.sum() > 25 and seen.sum() > 2 else 0.0
     err = float(np.median(np.abs(off[good]))) if good.any() else 99.0
     court, cam = _to_court(th, size)
     return Calibration(court, cam, err, sup)
 
 
 # ---------------------------------------------------------------- 從零開始找球場
-def _lines(img: np.ndarray, limit: int = 14) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """白色細線 → (橫線, 縱線) 的齊次座標，以及細線遮罩。"""
+def _lines(img: np.ndarray, limit: int = 60) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """白色細線 → 齊次座標 (N,3)（長的在前）、斜率 |dy/dx|、細線遮罩。"""
     h, w = img.shape
     k = max(9, int(w * 0.016) | 1)
     u8 = np.clip(img, 0, 255).astype(np.uint8)
     hat = cv2.morphologyEx(u8, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
     thr = max(14.0, float(np.percentile(hat, 93)) * 0.6)
     mask = ((hat > thr) * 255).astype(np.uint8)
+    b = int(w * 0.034) | 1  # 觀眾席、看板的紋理很密；球場線周圍是乾淨的地面
+    mask[cv2.blur((mask > 0).astype(np.float32), (b, b)) > 0.27] = 0
     seg = cv2.HoughLinesP(mask, 1, np.pi / 720, int(0.05 * w), minLineLength=0.05 * w, maxLineGap=0.015 * w)
     if seg is None:
-        return np.zeros((0, 3)), np.zeros((0, 3)), mask
+        return np.zeros((0, 3)), np.zeros(0), mask
     seg = seg.reshape(-1, 4).astype(float)
     d = seg[:, 2:] - seg[:, :2]
     ln = np.hypot(*d.T)
-    order = np.argsort(-ln)
-    out = [[], []]
-    for i in order:  # 合併共線的線段，累加長度
+    out = []
+    for i in np.argsort(-ln):  # 合併共線的線段，累加長度
         x0, y0, x1, y1 = seg[i]
         L = np.cross([x0, y0, 1.0], [x1, y1, 1.0])
         L /= np.hypot(L[0], L[1])
-        kind = 0 if abs(d[i, 1]) < 0.55 * abs(d[i, 0]) else 1
-        for q in out[kind]:
+        for q in out:
             a, b = seg[q["i"], :2], seg[q["i"], 2:]
             near = max(abs(L @ [*a, 1]), abs(L @ [*b, 1])) < 0.006 * w or \
                 max(abs(q["L"] @ [x0, y0, 1]), abs(q["L"] @ [x1, y1, 1])) < 0.0035 * w
@@ -227,60 +245,105 @@ def _lines(img: np.ndarray, limit: int = 14) -> tuple[np.ndarray, np.ndarray, np
                 q["len"] += ln[i]
                 break
         else:
-            if len(out[kind]) < 60:
-                out[kind].append({"i": i, "L": L, "len": ln[i]})
-    pick = [np.array([q["L"] for q in sorted(o, key=lambda q: -q["len"])[:limit]]).reshape(-1, 3) for o in out]
-    return pick[0], pick[1], mask
+            if len(out) < 2 * limit:
+                out.append({"i": i, "L": L, "len": ln[i]})
+    out = sorted(out, key=lambda q: -q["len"])[:limit]
+    L = np.array([q["L"] for q in out]).reshape(-1, 3)
+    return L, np.abs(L[:, 0]) / np.maximum(np.abs(L[:, 1]), 1e-6), mask
+
+
+@dataclass(frozen=True)
+class _Pose:
+    """球場相對於鏡頭的擺法。列舉時用轉過的球場座標 (u 往右, v 往鏡頭)。"""
+
+    us: tuple  # 縱線（往鏡頭方向延伸的線）的 u
+    vs: tuple  # 橫線的 v
+    size: tuple  # (寬, 長)
+    to_uv: np.ndarray  # (x, y, 1) → (u, v, 1)
+    flat: float  # 斜率小於這個值的線可以當橫線
+    steep: float  # 斜率大於這個值的線可以當縱線
+    shape: tuple  # 遠邊最短占畫面多寬、近邊至少是遠邊的幾倍、近邊最長是畫面的幾倍、上下至少占多高
+
+
+_XS, _YS = (_H, _W / 2, _W - _H), (_H, _N - _K + _H, _N + _K - _H, _L - _H)
+_POSES = {
+    "end": _Pose(_XS, _YS, (_W, _L), np.eye(3), 0.55, 0.55, (0.08, 1.02, 5.0, 0.12)),  # 站在底線後方
+    "side": _Pose(tuple(_L - y for y in reversed(_YS)), _XS, (_L, _W), np.array([[0, -1.0, _L], [1.0, 0, 0], [0, 0, 1]]),
+                  0.3, 0.2, (0.2, 1.1, 14.0, 0.08)),  # 站在右邊線外，對著網子
+}
 
 
 def detect(frame: np.ndarray, top: int = 6) -> Calibration:
-    """從一張（最好沒有人的）畫面自動找出球場。找不到會丟出 RuntimeError。"""
+    """從一張（最好沒有人的）畫面自動找出球場。找不到會丟出 RuntimeError。
+
+    從側面拍時，球場座標有 180° 的不確定（對稱），由 View 之間的比對決定。
+    """
     H, W = frame.shape[:2]
     sc = min(1.0, 960 / W)
     small = cv2.resize(frame, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA) if sc < 1 else frame
     img = line_image(small)
-    hz, vt, mask = _lines(img)
-    if len(hz) < 2 or len(vt) < 2:
-        raise RuntimeError("找不到足夠的球場線")
-    size = (small.shape[1], small.shape[0])
+    lines, slope, mask = _lines(img)
     dist = cv2.distanceTransform(255 - mask, cv2.DIST_L2, 3)
-    ys = [_H, _N - _K + _H, _N + _K - _H, _L - _H]
-    xs = [_H, _W / 2, _W - _H]
+    results = []
+    for pose in _POSES.values():
+        results += _search(img, dist, lines, slope, pose, top)
+        if results and max(c.support for c in results) > 0.8:
+            break
+    if not results:
+        raise RuntimeError("找不到球場，請手動指定四個角點")
+    full, best = line_image(frame), None
+    for cal in sorted(results, key=lambda c: 0.08 * c.error_px - c.support)[:2]:
+        lens = cal.court.lens.scaled(1 / sc) if cal.court.lens else None
+        cam = Camera(Court(cal.court.image_corners / sc, lens), (W, H), focal=cal.camera.focal / sc)
+        out = refine(full, cam, reach=(0.012, 0.008, 0.005, 0.004))
+        if best is None or out.support > best.support:
+            best = out
+        if best.support > 0.8:
+            break
+    if best.support < 0.4:
+        raise RuntimeError("球場線不夠清楚，請手動指定四個角點")
+    return best
+
+
+def _search(img: np.ndarray, dist: np.ndarray, lines: np.ndarray, slope: np.ndarray, pose: _Pose, top: int) -> list[Calibration]:
+    size = (img.shape[1], img.shape[0])
+    hz, vt = lines[slope < pose.flat][:14], lines[slope >= pose.steep][:14]
+    if len(hz) < 2 or len(vt) < 2:
+        return []
     a, b = np.triu_indices(len(hz), 1)
     c, d = np.triu_indices(len(vt), 1)
     hp = np.stack([hz[a], hz[b]], 1)
     # 上下排序：影像中央處較高的是遠端
     yc = -(hp[..., 0] * size[0] / 2 + hp[..., 2]) / np.where(np.abs(hp[..., 1]) < 1e-6, 1e-6, hp[..., 1])
     hp = np.where((yc[:, 0] > yc[:, 1])[:, None, None], hp[:, ::-1], hp)
-    keep = np.abs(yc[:, 0] - yc[:, 1]) > 0.02 * size[1]
-    hp = hp[keep]
+    hp = hp[np.abs(yc[:, 0] - yc[:, 1]) > 0.02 * size[1]]
     vp = np.stack([vt[c], vt[d]], 1)
     xc = -(vp[..., 1] * size[1] * 0.75 + vp[..., 2]) / np.where(np.abs(vp[..., 0]) < 1e-6, 1e-6, vp[..., 0])
     vp = np.where((xc[:, 0] > xc[:, 1])[:, None, None], vp[:, ::-1], vp)
     vp = vp[np.abs(xc[:, 0] - xc[:, 1]) > 0.03 * size[0]]
     if not len(hp) or not len(vp):
-        raise RuntimeError("找不到足夠的球場線")
+        return []
     # 四個交點：遠左、遠右、近右、近左
     P = np.stack([np.cross(hp[:, None, i], vp[None, :, j]) for i, j in ((0, 0), (0, 1), (1, 1), (1, 0))], 2)
     P = P.reshape(-1, 4, 3)
-    ok = np.all(np.abs(P[..., 2]) > 1e-6, axis=1)
-    P = P[ok]
+    P = P[np.all(np.abs(P[..., 2]) > 1e-6, axis=1)]
     q = P[..., :2] / P[..., 2:]
-    ok = np.all((q[..., 0] > -1.5 * size[0]) & (q[..., 0] < 2.5 * size[0]) & (q[..., 1] > -0.5 * size[1]) & (q[..., 1] < 2.5 * size[1]), 1)
-    q = q[ok]
-    X, _, net = _model(1.0)
+    q = q[np.all((q[..., 0] > -1.5 * size[0]) & (q[..., 0] < 2.5 * size[0]) & (q[..., 1] > -0.5 * size[1]) & (q[..., 1] < 2.5 * size[1]), 1)]
+    X, N, net = _model(1.0)
     G = X[~net][:, :2]
-    Gh = np.column_stack([G, np.ones(len(G))])
+    line = np.eye(8)[_line_id(X[~net], N[~net])]
+    Gh = np.column_stack([G, np.ones(len(G))]) @ pose.to_uv.T
+    U, V = pose.size
+    ends = np.array([[0, 0, 1], [U, 0, 1], [U, V, 1], [0, V, 1.0]])
     best: list[tuple[float, np.ndarray]] = []
-    corners = np.column_stack([COURT_CORNERS, np.ones(4)])
-    for i in range(4):
-        for j in range(i + 1, 4):
-            for k in range(3):
-                for m in range(k + 1, 3):
-                    src = np.array([[xs[k], ys[i]], [xs[m], ys[i]], [xs[m], ys[j]], [xs[k], ys[j]]])
+    for i in range(len(pose.vs)):
+        for j in range(i + 1, len(pose.vs)):
+            for k in range(len(pose.us)):
+                for m in range(k + 1, len(pose.us)):
+                    src = np.array([[pose.us[k], pose.vs[i]], [pose.us[m], pose.vs[i]], [pose.us[m], pose.vs[j]], [pose.us[k], pose.vs[j]]])
                     Hs = _homographies(src, q)
                     good = np.isfinite(Hs).all((1, 2))
-                    good &= _plausible(Hs, corners, size)
+                    good &= _plausible(Hs, ends, size, pose.shape)
                     Hs = Hs[good]
                     for z in range(0, len(Hs), 4000):
                         h = Hs[z:z + 4000]
@@ -288,33 +351,33 @@ def detect(frame: np.ndarray, top: int = 6) -> Calibration:
                         u, v = p[..., 0] / p[..., 2], p[..., 1] / p[..., 2]
                         ins = (u >= 0) & (u < size[0] - 1) & (v >= 0) & (v < size[1] - 1) & (p[..., 2] > 0)
                         dd = dist[np.clip(v, 0, size[1] - 1).astype(int), np.clip(u, 0, size[0] - 1).astype(int)]
-                        hit = np.where(ins, np.exp(-0.5 * (dd / 1.8) ** 2), 0).sum(1)
-                        n_in = ins.sum(1)
-                        s = (hit - 0.35 * (n_in - hit)) / len(G) * (n_in > 0.45 * len(G))
+                        near = np.where(ins, np.exp(-0.5 * (dd / 1.8) ** 2), 0)
+                        hit, n_in = near.sum(1), ins.sum(1)
+                        per, vis = near @ line, ins @ line  # 每條線各自的吻合度：整條落空的線要扣分
+                        full = ((per > 0.35 * vis) & (vis > 3)).sum(1) / np.maximum((vis > 3).sum(1), 1)
+                        s = (hit - 0.35 * (n_in - hit)) / len(G) * full * (n_in > 0.45 * len(G))
                         for g in np.argsort(-s)[:4]:
-                            best.append((float(s[g]), h[g]))
+                            best.append((float(s[g]), h[g] @ pose.to_uv))
     best.sort(key=lambda t: -t[0])
-    results = []
-    for s, h in best[:top * 3]:
+    results, tried, corners = [], [], np.column_stack([COURT_CORNERS, np.ones(4)])
+    for s, h in best:
         c4 = corners @ h.T
-        court = Court(c4[:, :2] / c4[:, 2:])
+        c4 = c4[:, :2] / c4[:, 2:]
+        if any(np.abs(c4 - o).max() < 0.02 * size[0] for o in tried):  # 幾乎一樣的假設不用再試
+            continue
+        if len(tried) >= 2 * top:
+            break
+        tried.append(c4)
         try:
-            cal = refine(img, Camera(court, size), reach=(0.015, 0.008, 0.005), lens=False)
+            court = Court(c4)
+            cal = refine(img, Camera(court, size), reach=(0.015, 0.008, 0.005), lens=pose.size[0] > pose.size[1])
         except (np.linalg.LinAlgError, ValueError, FloatingPointError):
             continue
         if np.isfinite(cal.error_px) and cal.camera.center[2] > 2:
             results.append(cal)
         if len(results) >= top:
             break
-    if not results:
-        raise RuntimeError("找不到球場，請手動指定四個角點")
-    best_cal = max(results, key=lambda c: c.support - 0.08 * c.error_px)
-    full = line_image(frame)
-    cam = Camera(Court(best_cal.court.image_corners / sc), (W, H), focal=best_cal.camera.focal / sc)
-    out = refine(full, cam, reach=(0.008, 0.005, 0.004))
-    if out.support < 0.4:
-        raise RuntimeError("球場線不夠清楚，請手動指定四個角點")
-    return out
+    return results
 
 
 def _homographies(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
@@ -338,12 +401,13 @@ def _homographies(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
     return h.reshape(n, 3, 3)
 
 
-def _plausible(Hs: np.ndarray, corners: np.ndarray, size) -> np.ndarray:
+def _plausible(Hs: np.ndarray, ends: np.ndarray, size, shape) -> np.ndarray:
     """遠端要比近端小、左右不能翻面、球場佔畫面的比例合理。"""
     with np.errstate(all="ignore"):
-        p = np.einsum("nij,cj->nci", Hs, corners)
+        p = np.einsum("nij,cj->nci", Hs, ends)
         front = np.all(p[..., 2] > 0, axis=1)
         q = p[..., :2] / p[..., 2:]
         far, near = q[:, 1, 0] - q[:, 0, 0], q[:, 2, 0] - q[:, 3, 0]
-        top, bot = (q[:, 0, 1] + q[:, 1, 1]) / 2, (q[:, 2, 1] + q[:, 3, 1]) / 2
-        return front & (far > 0.08 * size[0]) & (near > 1.02 * far) & (near < 5 * size[0]) & (bot - top > 0.12 * size[1])
+        up, down = (q[:, 0, 1] + q[:, 1, 1]) / 2, (q[:, 2, 1] + q[:, 3, 1]) / 2
+        lo, grow, hi, tall = shape
+        return front & (far > lo * size[0]) & (near > grow * far) & (near < hi * size[0]) & (down - up > tall * size[1])

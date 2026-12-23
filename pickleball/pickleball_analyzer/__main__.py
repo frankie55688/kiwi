@@ -1,5 +1,6 @@
 """命令列：
-  python -m pickleball_analyzer analyze VIDEO --corners "x,y;x,y;x,y;x,y" -o out/
+  python -m pickleball_analyzer analyze VIDEO -o out/                     # 影片檔，球場自動校正
+  python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
   python -m pickleball_analyzer synth out.mp4 --gt out.json
   python -m pickleball_analyzer evaluate            # 合成影片 → 分析 → 與標準答案比對
   python -m pickleball_analyzer viewer replay.json -o viewer.html
@@ -30,12 +31,21 @@ def _print_summary(res: dict):
 
 def cmd_analyze(a):
     from .court import Court
+    from .fetch import FetchError, fetch, is_link, parse_time
     from .pipeline import analyze
 
     court = Court.from_string(a.corners) if a.corners else None
     names = a.names.split(",") if a.names else None
-    res = analyze(a.video, court=court, out_dir=a.out, detector=a.detector, names=names,
-                  title=a.title, annotate=a.annotate, focal=a.focal, fps=a.fps,
+    start, end, video, title = parse_time(a.start), parse_time(a.end), a.video, a.title
+    if is_link(video):
+        print("下載影片中…")
+        try:
+            clip = fetch(video, os.path.join(a.out, "video"), start, end, cookies=a.cookies)
+        except FetchError as e:
+            sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail else str(e))
+        video, title, start, end = clip.path, title or clip.title, clip.start, clip.end
+    res = analyze(video, court=court, out_dir=a.out, detector=a.detector, names=names, start=start or 0.0, end=end,
+                  title=title or "Pickleball replay", annotate=a.annotate, focal=a.focal, fps=a.fps,
                   track_cache=a.track_cache, rally_scoring=a.rally_scoring)
     _print_summary(res)
 
@@ -81,13 +91,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="pickleball_analyzer", description="匹克球比賽分析模型")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("analyze", help="分析比賽影片")
-    s.add_argument("video")
-    s.add_argument("--corners", help="球場四角影像座標：遠左;遠右;近右;近左，例如 \"493,265;787,265;1018,681;262,681\"")
+    s.add_argument("video", help="影片檔或影片連結")
+    s.add_argument("--start", help="只分析一段：起點（例 1:20）")
+    s.add_argument("--end", help="終點（例 1:50）")
+    s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
+    s.add_argument("--corners", help="球場四角影像座標：遠左;遠右;近右;近左，例如 \"493,265;787,265;1018,681;262,681\"；預設自動找")
     s.add_argument("-o", "--out", default="out")
     s.add_argument("--detector", default="auto", choices=["auto", "yolo", "mediapipe", "motion"],
                    help="球員偵測器：auto 依序嘗試 yolo、mediapipe，都沒安裝時用 motion（不需模型）")
     s.add_argument("--names", help="球員名字（近左,近右,遠左,遠右），以逗號分隔")
-    s.add_argument("--title", default="Pickleball replay")
+    s.add_argument("--title")
     s.add_argument("--annotate", action="store_true", help="輸出標註影片 annotated.mp4")
     s.add_argument("--focal", type=float, help="焦距（像素）；預設由球場自動推算")
     s.add_argument("--rally-scoring", action="store_true", help="每球得分制（預設為發球方得分制）")

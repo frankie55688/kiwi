@@ -1,9 +1,10 @@
-"""主鏡頭：從整支影片裡找出「拍球場的那個鏡頭」，並把每一幀對齊到同一個參考畫面。
+"""機位：從整支影片裡找出所有「拍得到整個球場」的鏡頭，並把每一幀對齊到所屬機位的參考畫面。
 
-轉播影片會切到特寫、重播、觀眾席；手機影片會被風吹得晃動，或被人碰到。作法：
-  1. 取樣整支影片，把長得像的畫面分成一群一群，選出看得到球場的那一群。
-  2. 對齊之後取中位數 → 沒有人的乾淨畫面 → 自動校正球場。
-  3. 逐幀追蹤背景上的特徵點，算出這一幀和參考畫面之間的單應變換；對不上的就是別的鏡頭，跳過。
+轉播影片會在好幾台攝影機之間切換，也會切到特寫、重播、觀眾席；手機影片會被風吹得晃動，或被人碰到。作法：
+  1. 取樣整支影片，把長得像的畫面分成一群一群。
+  2. 每一群對齊之後取中位數 → 沒有人的乾淨畫面 → 自動校正球場；校正得出來的就是一個機位。
+  3. 不同機位之間「同一個位置、長得一樣」的東西就是計分板圖層；計分板不見了就是重播或過場，不分析。
+  4. 逐幀判斷屬於哪個機位；相機會動的話，再追蹤背景上的特徵點，算出和參考畫面之間的單應變換。
      （相機只要是原地轉動或變焦，這個變換對空中的球也完全成立。）
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ import numpy as np
 
 from .calibrate import Calibration, detect, line_image, refine
 from .camera import Camera
-from .court import COURT_CORNERS, Court
+from .court import COURT_CORNERS, NET_Y, Court
 
 _WORK = 960  # 對齊時使用的影像寬度
 
@@ -34,6 +35,7 @@ class View:
     clean: np.ndarray  # 沒有人的乾淨畫面
     static: bool = True  # 相機完全不動：不必逐幀對齊
     share: float = 1.0  # 取樣畫面中屬於這個鏡頭的比例
+    cal: Calibration = field(default=None, repr=False)
     samples: list = field(default_factory=list, repr=False)  # 幾張對齊後的畫面（有人）
     pts: np.ndarray = field(default=None, repr=False)
     _ref: np.ndarray = field(default=None, repr=False)
@@ -75,14 +77,12 @@ class View:
         d = np.linalg.norm(q - self.pts, axis=2)[ok[:, 0] > 0]
         return float(np.quantile(d, 0.3)) if len(d) else 99.0
 
-    def similar(self, frame: np.ndarray) -> float:
-        return float((self._tiny * _tiny(frame)).sum())
+    def similar(self, tiny: np.ndarray) -> float:
+        return float((self._tiny * tiny).sum())
 
-    def align(self, frame: np.ndarray, guess: np.ndarray | None = None) -> np.ndarray | None:
-        sim = self.similar(frame)
-        if self.static:
-            return np.eye(3) if sim > 0.6 else None
-        if len(self.pts) < 12:
+    def align(self, frame: np.ndarray, guess: np.ndarray | None = None, sim: float | None = None) -> np.ndarray | None:
+        if self.static or len(self.pts) < 12:
+            sim = self.similar(_tiny(frame)) if sim is None else sim
             return np.eye(3) if sim > 0.6 else None
         cur = self._small(frame)
         S = np.diag([self.scale, self.scale, 1.0])
@@ -148,35 +148,126 @@ def _median(frames: list[np.ndarray]) -> np.ndarray:
     return np.concatenate([np.median(a[:, y:y + 90], axis=0).astype(np.uint8) for y in range(0, h, 90)])
 
 
-def find_view(samples: list[np.ndarray], court: Court | None = None, focal: float | None = None) -> tuple[View, Calibration]:
-    """samples：平均取樣自整支影片的畫面。court：手動指定的角點（會再用球場線微調）。"""
+@dataclass
+class Badge:
+    """一直顯示在畫面上的圖層（計分板）。重播、過場時它會消失。"""
+
+    box: tuple[int, int, int, int]  # (x0, y0, x1, y1)，在 _GFX 寬的縮圖上
+    patch: np.ndarray = field(repr=False)
+
+    def shown(self, small: np.ndarray) -> bool:
+        x0, y0, x1, y1 = self.box
+        a, b = small[y0:y1, x0:x1].astype(np.float32), self.patch.astype(np.float32)
+        a, b = a - a.mean(), b - b.mean()
+        return float((a * b).sum()) > 0.55 * float(np.linalg.norm(a) * np.linalg.norm(b)) + 1e-3
+
+
+_GFX = 480  # 找圖層時使用的影像寬度
+
+
+def _gfx(f: np.ndarray) -> np.ndarray:
+    return cv2.cvtColor(cv2.resize(f, (_GFX, round(_GFX * f.shape[0] / f.shape[1])), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+
+
+def _find_badge(small: np.ndarray, tiny: np.ndarray, groups: list[np.ndarray]) -> Badge | None:
+    """不同鏡頭的中位數畫面裡，位置和樣子都相同的區塊。small：取樣畫面的縮圖 (N, h, w)。"""
+    groups = [g for g in groups if len(g) >= 3]
+    med = [np.median(small[g], axis=0).astype(np.float32) for g in groups]
+    grad = [np.stack([cv2.Sobel(m, cv2.CV_32F, 1, 0), cv2.Sobel(m, cv2.CV_32F, 0, 1)], -1) for m in med]
+    best = None
+    for a in range(len(groups)):
+        for b in range(a + 1, len(groups)):
+            if float((tiny[groups[a][0]] * tiny[groups[b][0]]).sum()) > 0.55:  # 同一個鏡頭，整張都會一樣
+                continue
+            size = np.linalg.norm(grad[a], axis=2)  # 花樣（邊緣）也要相同，才不是碰巧顏色一樣
+            same = (np.abs(med[a] - med[b]) < 9) & (size > 50) & (np.linalg.norm(grad[a] - grad[b], axis=2) < 0.35 * size)
+            m = cv2.morphologyEx(same.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 13), np.uint8))
+            m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+            _, _, st, _ = cv2.connectedComponentsWithStats(m)
+            for x, y, w, h, area in st[1:]:
+                if area < 0.003 * m.size or area < 0.45 * w * h or w * h > 0.25 * m.size:
+                    continue
+                score = float(area) * min(len(groups[a]), len(groups[b]))
+                if best is None or score > best[0]:
+                    best = (score, Badge((int(x), int(y), int(x + w), int(y + h)), med[a][y:y + h, x:x + w].copy()))
+    if best is None:
+        return None
+    on = np.mean([best[1].shown(f) for g in groups[:4] for f in small[g]])
+    return best[1] if on > 0.5 else None  # 偶爾才出現的圖層不能當作「現場」的依據
+
+
+@dataclass
+class Scene:
+    """整支影片裡能用的機位。views[0] 是主鏡頭，由它決定哪一邊是近端。"""
+
+    views: list[View]
+    others: np.ndarray = field(repr=False, default=None)  # (M, 54, 96)：特寫、片頭等其他畫面
+    badge: Badge | None = None
+
+    def locate(self, frame: np.ndarray, last: tuple[int, np.ndarray] | None = None) -> tuple[int, np.ndarray | None]:
+        """這一幀屬於第幾個機位，以及對齊到參考畫面的變換；(-1, None) = 不是現場的球場畫面。last：上一幀的結果。"""
+        if self.badge is not None and not self.badge.shown(_gfx(frame)):
+            return -1, None
+        t = _tiny(frame)
+        sim = np.array([v.similar(t) for v in self.views])
+        if self.others is not None and len(self.others) and float((self.others * t).sum((1, 2)).max()) > max(0.6, sim.max()):
+            return -1, None
+        order = list(np.argsort(-sim))
+        if last is not None and last[0] >= 0 and not self.views[last[0]].static:  # 會動的鏡頭可能離參考畫面很遠，先試上一幀的
+            order.sort(key=lambda k: k != last[0])
+        for k in order:
+            guess = last[1] if last is not None and last[0] == k else None
+            H = self.views[k].align(frame, guess, sim[k])
+            if H is not None:
+                return int(k), H
+        return -1, None
+
+
+def _build(group: list[np.ndarray], share: float, court, focal) -> View:
+    """一群畫面 → 機位（含校正）；看不到球場就丟出 RuntimeError。"""
+    # 先用沒對齊的中位數當參考，看看相機有沒有動
+    v = View(group[0], static=False)
+    Hs = [v.align(f) for f in group]
+    ok = [k for k, H in enumerate(Hs) if H is not None]
+    moving = bool(ok) and np.quantile([v.drift(group[k]) for k in ok], 0.75) > 0.6
+    if moving:
+        size = group[0].shape[1::-1]
+        group = [cv2.warpPerspective(group[k], Hs[k], size, borderMode=cv2.BORDER_REPLICATE) for k in ok]
+    clean = _median(group)
+    return View(clean, static=not moving, share=share, samples=group[:32], cal=calibrate(clean, court, focal))
+
+
+def find_views(samples: list[np.ndarray], court: Court | None = None, focal: float | None = None) -> Scene:
+    """samples：平均取樣自整支影片的畫面。court：手動指定的角點（會再用球場線微調），這時只用最主要的機位。"""
+    n = len(samples)
     tiny = np.stack([_tiny(f) for f in samples])
-    best, problem = None, None
-    for idx in _clusters(tiny)[:5]:
-        if len(idx) < max(2, 0.05 * len(samples)):
+    groups = _clusters(tiny)
+    small = np.stack([_gfx(f) for f in samples])
+    badge = _find_badge(small, tiny, groups)
+    live = np.array([badge is None or badge.shown(f) for f in small])
+    views, others, problem = [], [], None
+    for idx in groups:
+        good = idx[live[idx]]
+        if len(good) < max(2, 0.04 * n) or len(views) >= 4:
+            if len(good) < 0.3 * len(idx) or len(good) < 2:
+                continue  # 重播、過場：和現場同一個機位，不能當成「其他畫面」
+            others.append(tiny[idx[0]])
             continue
-        group = [samples[i] for i in idx[:40]]
-        # 先用沒對齊的中位數當參考，看看相機有沒有動
-        v = View(group[0], static=False)
-        Hs = [v.align(f) for f in group]
-        ok = [k for k, H in enumerate(Hs) if H is not None]
-        moving = bool(ok) and np.quantile([v.drift(group[k]) for k in ok], 0.75) > 0.6
-        if moving:
-            size = group[0].shape[1::-1]
-            group = [cv2.warpPerspective(group[k], Hs[k], size, borderMode=cv2.BORDER_REPLICATE) for k in ok]
-        clean = _median(group)
         try:
-            cal = calibrate(clean, court, focal)
+            v = _build([samples[i] for i in good[:40]], len(good) / n, court, focal)
         except RuntimeError as e:
             problem = e
+            others.append(tiny[idx[0]])
             continue
-        share = len(idx) / len(samples)
-        score = share * (0.3 + cal.support)
-        if best is None or score > best[0]:
-            best = (score, View(clean, static=not moving, share=share, samples=group[:32]), cal)
-    if best is None:
+        if views and not (v.cal.reliable and v.cal.support > 0.65):
+            others.append(tiny[idx[0]])
+            continue
+        views.append(v)
+    if not views:
         raise RuntimeError(str(problem or "找不到拍到整個球場的鏡頭"))
-    return best[1], best[2]
+    # 主鏡頭：優先用底線後方的機位，再看佔的時間
+    views.sort(key=lambda v: -(v.share * (0.3 + v.cal.support) * (2.0 if abs(v.cal.camera.center[1] - NET_Y) > 26 else 1.0)))
+    return Scene(views[:1] if court is not None else views, np.array(others) if others else None, badge)
 
 
 def calibrate(clean: np.ndarray, court: Court | None = None, focal: float | None = None) -> Calibration:

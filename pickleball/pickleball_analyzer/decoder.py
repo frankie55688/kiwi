@@ -181,19 +181,22 @@ def net_height(x):
 
 
 # ---------------------------------------------------------------- 候選事件時刻
-def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma: float) -> np.ndarray:
+def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma, cam: np.ndarray | None = None) -> np.ndarray:
     """可能發生事件的幀：折點檢定。
 
     在前後各 w 幀的視窗內比較兩個模型：平滑曲線（三次式，足以吸收重力與透視）
     與「在這一幀有折點」的曲線。折點模型明顯較好的地方就是候選。
     看不到球的空檔裡任何一幀都可能藏著事件，全部列為候選（高幀率時隔幀取樣）。
+    cam：每幀的機位；切換鏡頭時影像座標會跳，所以只和同一個機位的鄰居比，切換點附近另外全部列為候選。
     """
     w = max(5, int(round(0.17 * fps)))
     vis = ~np.isnan(traj[:, 0])
+    cam = np.zeros(len(traj), int) if cam is None else cam
+    sigma = np.broadcast_to(sigma, len(traj))
     score = np.zeros(e + 3)
     for f in range(s + 2, e - 1):
         lo, hi = max(s, f - w), min(e, f + w)
-        idx = np.arange(lo, hi + 1)[vis[lo:hi + 1]]
+        idx = np.arange(lo, hi + 1)[vis[lo:hi + 1] & (cam[lo:hi + 1] == cam[f])]
         t = (idx - f).astype(float) / w
         L, R = t < 0, t > 0
         if L.sum() < 2 or R.sum() < 2 or len(idx) < 6:
@@ -205,7 +208,7 @@ def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma: float) 
         chi = []
         for A in (smooth, np.column_stack(cols)):
             coef, *_ = np.linalg.lstsq(A, traj[idx], rcond=None)
-            chi.append(float(((A @ coef - traj[idx]) ** 2).sum()) / sigma**2)
+            chi.append(float(((A @ coef - traj[idx]) ** 2).sum()) / sigma[f] ** 2)
         score[f] = chi[0] - chi[1]
     cand = set()
     for f in range(s + 2, e - 1):
@@ -214,6 +217,9 @@ def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma: float) 
     # 有些擊球在影像上幾乎沒有折點（例如遠端球員在球的最高點回擊，前後的影像速度剛好相近），
     # 局部看不出來，只能靠整個回合的一致性判斷 → 另外撒一層均勻的候選
     cand.update(range(s + 2, e - 1, max(2, int(round(0.1 * fps)))))
+    near = max(2, int(round(0.06 * fps)))
+    for c in np.where(np.diff(cam[s:e + 1]))[0] + s:
+        cand.update(range(c - near, c + near + 2))
     step = max(1, int(round(fps / 40)))
     f = s
     while f <= e:  # 看不到球的空檔（含邊緣）
@@ -229,18 +235,18 @@ def knot_candidates(traj: np.ndarray, s: int, e: int, fps: float, sigma: float) 
     return np.array(sorted(c for c in cand if s + 1 <= c <= e - 1), dtype=int)
 
 
-def drop_outliers(traj: np.ndarray, sigma: float) -> np.ndarray:
+def drop_outliers(traj: np.ndarray, sigma, cam: np.ndarray | None = None) -> np.ndarray:
     """剔除孤立的錯誤偵測：和前後鄰居都對不上、但拿掉它之後前後很平滑的點。"""
-    out = traj.copy()
+    out, sigma = traj.copy(), np.broadcast_to(sigma, len(traj))
     vis = np.where(~np.isnan(traj[:, 0]))[0]
     for j in range(2, len(vis) - 2):
         a, b, f, c, d = vis[j - 2:j + 3]
-        if d - a > 8:
+        if d - a > 8 or (cam is not None and np.ptp(cam[a:d + 1])):
             continue
         idx = np.array([a, b, c, d])
         V = np.vander((idx - f).astype(float), 3, increasing=True)
         coef, *_ = np.linalg.lstsq(V, traj[idx], rcond=None)
-        if np.linalg.norm(traj[f] - coef[0]) > 12 * sigma + 6 and np.abs(V @ coef - traj[idx]).max() < 3 * sigma + 1:
+        if np.linalg.norm(traj[f] - coef[0]) > 12 * sigma[f] + 6 and np.abs(V @ coef - traj[idx]).max() < 3 * sigma[f] + 1:
             out[f] = np.nan
     return out
 
@@ -302,12 +308,19 @@ _BOX = np.array([[-45.0, -65.0, -3.0], [65.0, 110.0, 45.0]])  # 球可能出現�
 
 # ---------------------------------------------------------------- 解碼
 class RallyDecoder:
-    """players: id -> {"pos": callable(frame) -> (x, y) | None, "side": near/far}"""
+    """players: id -> {"pos": callable(frame) -> (x, y) | None, "side": near/far}
 
-    def __init__(self, P, traj, fps, players: dict, sigma: float, cfg: DecoderConfig | None = None):
-        self.P = P / np.linalg.norm(P[2, :3])  # 讓 P[2]·X = 深度 (ft)
+    P：(3, 4)，或多機位時 (C, 3, 4)；cam：每一幀屬於哪個機位。球的 3D 軌跡和攝影機無關，
+    所以切換鏡頭只是換一個投影矩陣，同一段飛行可以前半在這台、後半在另一台。sigma：各機位的量測誤差（像素）。
+    """
+
+    def __init__(self, P, traj, fps, players: dict, sigma, cfg: DecoderConfig | None = None, cam: np.ndarray | None = None):
+        P = np.asarray(P, float).reshape(-1, 3, 4)
+        self.cams = P / np.linalg.norm(P[:, 2, :3], axis=1)[:, None, None]  # 讓 P[2]·X = 深度 (ft)
+        self.cam = np.zeros(len(traj), int) if cam is None else np.maximum(np.asarray(cam, int), 0)
+        self.Pf = self.cams[self.cam]
         self.traj, self.fps, self.players = traj, float(fps), players
-        self.sigma = max(0.5, float(sigma))
+        self.sigma = np.maximum(0.5, np.broadcast_to(np.asarray(sigma, float), len(P)))[self.cam]  # 每一幀
         self.cfg = cfg or DecoderConfig()
         self.pids = list(players)
         H = self.H = len(self.pids) + 2  # 可能的擊球者：每位球員，以及近／遠端的未知球員
@@ -330,24 +343,24 @@ class RallyDecoder:
 
     def _rays(self):
         """每幀視線上的參考點：視線與 z = 3.5 ft 平面的交點（看不到地面時取球場上空的中段）。"""
-        P, traj = self.P, self.traj
-        M = P[:, :3]
-        C = self.C = -np.linalg.solve(M, P[:, 3])
-        d = np.linalg.solve(M, np.column_stack([traj, np.ones(len(traj))]).T).T  # 以深度為參數的方向
+        M = self.cams[:, :, :3]
+        C = self.C = -np.linalg.solve(M, self.cams[:, :, 3:])[self.cam, :, 0]  # 每一幀的相機位置
+        uv1 = np.column_stack([self.traj, np.ones(len(self.traj))])
+        d = (np.linalg.inv(M)[self.cam] @ uv1[..., None])[..., 0]  # 以深度為參數的方向
         lo, hi = np.array([-12.0, -14.0, 0.0]), np.array([32.0, 58.0, 24.0])
         with np.errstate(divide="ignore", invalid="ignore"):
             a, b = (lo - C) / d, (hi - C) / d
             t0 = np.maximum(np.max(np.minimum(a, b), axis=1), 1.0)
             t1 = np.min(np.maximum(a, b), axis=1)
-            tz = (3.5 - C[2]) / d[:, 2]
+            tz = (3.5 - C[:, 2]) / d[:, 2]
             inside = (tz > t0) & (tz < t1)
             mid = np.where(inside, tz, np.where(d[:, 2] < 0, np.clip(tz, t0, np.maximum(t0, t1)), 0.5 * (t0 + t1)))
             miss = ~(t1 > t0)  # 視線沒有穿過球場上空
         ctr = np.array([10.0, 22.0, 4.0]) - C
-        mid = np.where(miss, np.maximum(1.0, (d @ ctr) / (d**2).sum(1)), mid)
+        mid = np.where(miss, np.maximum(1.0, (d * ctr).sum(1) / (d**2).sum(1)), mid)
         self.ref = C + mid[:, None] * d
-        focal = np.sqrt(abs(np.linalg.det(M[:2, :] @ M[:2, :].T - np.outer(M[:2] @ M[2], M[:2] @ M[2]))) ** 0.5)
-        self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
+        focal = np.array([np.sqrt(abs(np.linalg.det(m[:2] @ m[:2].T - np.outer(m[:2] @ m[2], m[:2] @ m[2]))) ** 0.5) for m in M])
+        self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal[self.cam] / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
 
     def _skip_costs(self):
         """每一幀「不解釋這個觀測」的代價。
@@ -360,15 +373,16 @@ class RallyDecoder:
         out = np.full(len(d), self.cfg.skip_obs)
         w = max(2, int(round(0.07 * self.fps)))
         for f in self._vis:
-            near = self._vis[(self._vis >= f - w) & (self._vis <= f + w)]
+            same = self._vis[self.cam[self._vis] == self.cam[f]]
+            near = same[(same >= f - w) & (same <= f + w)]
             if len(near) < 3:
-                near = self._vis[np.argsort(np.abs(self._vis - f))[:3]]
+                near = np.sort(same[np.argsort(np.abs(same - f))[:3]])
             a, b = int(near[0]), int(near[-1])
             for p in self.pids:
                 xy = self.players[p]["pos"](int(f))
                 if xy is None or not np.all(np.isfinite(xy)):
                     continue
-                body = np.column_stack([np.repeat([xy], 5, 0), [0.5, 1.7, 3.0, 4.2, 5.4]]) - self.C
+                body = np.column_stack([np.repeat([xy], 5, 0), [0.5, 1.7, 3.0, 4.2, 5.4]]) - self.C[f]
                 off = body - (body @ d[f])[:, None] * d[f]
                 k = int(np.argmin((off**2).sum(1)))
                 if (off[k] ** 2).sum() >= self.cfg.held_ft**2:
@@ -399,7 +413,7 @@ class RallyDecoder:
         （若直接用齊次方程式，「球停在相機中心」會是一個殘差為零的假解。）
         事件所在的那一幀可能屬於任一側，不使用。K0：目前最可能的起點。
         """
-        fps, cfg, P = self.fps, self.cfg, self.P
+        fps, cfg = self.fps, self.cfg
         fi, fk = knots[i], knots[ks]
         T = (fk - fi) / fps
         vh = (self.ref[self._nv[fk]] - K0) / T[:, None]
@@ -419,6 +433,9 @@ class RallyDecoder:
         lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, *cfg.spin_sd]) ** 2
         x0, C2 = x, cfg.robust_c**2
         A = np.empty((K, W, 2, 8))
+        one = np.ptp(self.cam[fr]) == 0  # 片段裡沒有切換鏡頭（絕大多數）
+        P = self.Pf[fr[0]] if one else self.Pf[fr]
+        P2, P3 = (P[None, None, :2, :3], P[2, :3]) if one else (P[None, :, :2, :3], P[None, :, 2:3, :3])
         for it in range(4):
             acc = G_FTPS2 * (x[:, 7:8] * right + (x[:, 6:7] - 1) * np.array([0, 0, 1.0]))
             X = x[:, None, :3] + b[..., None] * x[:, None, 3:6] + h[..., None] * acc[:, None]
@@ -428,10 +445,10 @@ class RallyDecoder:
                 d4 = interp_defect(d4, np.tile(ub, (4, 1))).reshape(4, K, W, 3)
                 X += d4[0]
                 dd = np.moveaxis(d4[1:] - d4[0], 0, -1)  # (K, W, xyz, v)
-            q = X @ P[:, :3].T + P[:, 3]
+            q = X @ P[:, :3].T + P[:, 3] if one else np.einsum("wij,kwj->kwi", P[:, :, :3], X) + P[:, :, 3]
             dep = np.maximum(q[..., 2], 5.0)
             hat = np.clip(q[..., :2] / dep[..., None], -9e3, 9e3)
-            Rq = (P[None, None, :2, :3] - hat[..., None] * P[2, :3]) / (dep[..., None] * sig)[..., None]
+            Rq = (P2 - hat[..., None] * P3) / (dep[..., None] * sig)[..., None]
             A[..., :3], A[..., 3:6] = Rq, Rq * b[..., None, None] + (Rq @ dd if it else 0.0)
             gh = G_FTPS2 * h[..., None]
             A[..., 6], A[..., 7] = Rq[..., 2] * gh, (Rq @ right[:, None, :, None])[..., 0] * gh
@@ -485,7 +502,7 @@ class RallyDecoder:
 
     def _search(self, s, e):
         cfg, fps = self.cfg, self.fps
-        knots = np.concatenate([[s], knot_candidates(self.traj, s, e, fps, self.sigma), [e]]).astype(int)
+        knots = np.concatenate([[s], knot_candidates(self.traj, s, e, fps, self.sigma, self.cam), [e]]).astype(int)
         nk, nh = len(knots), self.H
         skip = np.concatenate([[0.0], np.cumsum(self._skip_costs()[self._vis])])[np.searchsorted(self._vis, knots)]
         # 每個候選時刻、每位球員的擊球先驗
@@ -705,7 +722,7 @@ class _Refiner:
 
     def __init__(self, dec: RallyDecoder, path, end):
         """path: [(frame, label)]；end: 最後一段飛到第幾幀（None = 結束在最後一個事件）。"""
-        self.d, self.fps, self.sigma = dec, dec.fps, dec.sigma
+        self.d, self.fps = dec, dec.fps
         self.ev = []  # (frame, kind, label)
         for f, lab in path:
             kind = "hit" if dec.lab_hit[lab] else "start" if lab == dec.START else "net" if lab == dec.NET else \
@@ -716,7 +733,7 @@ class _Refiner:
         self.n = len(self.ev)
         fr = np.array([a[0] for a in self.ev])
         self.obs = dec._vis[(dec._vis >= fr[0]) & (dec._vis <= fr[-1])]
-        self.uv, self.tobs, self.sig = dec.traj[self.obs], self.obs / self.fps, dec.sig[self.obs]
+        self.uv, self.tobs, self.sig, self.P = dec.traj[self.obs], self.obs / self.fps, dec.sig[self.obs], dec.Pf[self.obs]
         self.t0 = fr / self.fps
         self.X = np.zeros((self.n, _NV))
         for i, (f, kind, lab) in enumerate(self.ev):
@@ -738,7 +755,7 @@ class _Refiner:
         return (lab - self.d.DROP) % self.d.H if lab >= self.d.DROP else lab % self.d.H
 
     def _on_plane(self, f, axis, value, fallback):
-        P, keep = self.d.P, [a for a in range(3) if a != axis]
+        P, keep = self.d.Pf[f], [a for a in range(3) if a != axis]
         q = np.linalg.solve(np.column_stack([P[:, keep], value * P[:, axis] + P[:, 3]]), np.array([*self.d.traj[f], 1.0]))
         out = np.empty(3)
         out[keep], out[axis] = q[:2] / q[2], value
@@ -767,7 +784,8 @@ class _Refiner:
 
     def _reproj(self, A, B, i, idx):
         X = self._pos(A, B, i, self.tobs[idx])
-        h = X @ self.d.P[:, :3].T + self.d.P[:, 3]
+        P = self.P[idx]
+        h = (P[:, :, :3] @ X[:, :, None])[:, :, 0] + P[:, :, 3]
         return ((h[:, :2] / np.maximum(h[:, 2:3], 1.0) - self.uv[idx]) / self.sig[idx, None]).ravel()
 
     def _net(self, A, B, i):

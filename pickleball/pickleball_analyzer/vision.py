@@ -2,6 +2,9 @@
 
 主行程依序解碼影片並分批送出，工作行程各自偵測（每幀找球、每 0.1 秒找人），
 最後在主行程用整段影片的資訊一次決定球的軌跡與球員 ID。
+
+轉播會在好幾個機位之間切換：每一幀都記下自己屬於哪個機位，球的顏色、大小、背景各機位分開學，
+球員則一律換算成球場座標，所以切換鏡頭時 ID 不會變。
 """
 from __future__ import annotations
 
@@ -18,8 +21,8 @@ from . import video
 from .ball import DEFAULT_COLOR, BallColor, BallFinder, learn_color, link, refine_color, scores
 from .camera import Camera
 from .court import Court
-from .players import associate, fill, make_detector, prepare
-from .view import View
+from .players import associate, fill, make_detector, orient, prepare
+from .view import Scene
 
 BALL_FT = 0.243  # 球直徑 74 mm
 
@@ -29,59 +32,73 @@ class Tracks:
     fps: float
     n: int
     size: tuple[int, int]
-    ball: np.ndarray  # (n, 2) 參考畫面的影像座標，NaN = 沒看到
+    ball: np.ndarray  # (n, 2) 該幀所屬機位的參考畫面座標，NaN = 沒看到
     feet: dict[int, np.ndarray]  # 球員 → (n, 2) 球場座標
     boxes: dict[int, np.ndarray]  # 球員 → (n, 4) 影像外框
     dup: np.ndarray = field(repr=False, default=None)  # 沒有新畫面的時間格
-    view: np.ndarray = field(repr=False, default=None)  # 這一幀是不是主鏡頭
+    cam: np.ndarray = field(repr=False, default=None)  # 每一幀屬於哪個機位；-1 = 不是現場的球場畫面
+    courts: list = field(repr=False, default_factory=list)  # 各機位的球場校正（方向已統一）
     moves: dict = field(repr=False, default_factory=dict)  # 相機有移動的幀 → 對齊到參考畫面的 3×3 變換
-    color: BallColor | None = None
+    colors: list = field(repr=False, default_factory=list)
     detector: str = ""
 
 
 _S: dict = {}  # 工作行程自己的狀態
 
 
-def _init(court, view, ball_px, detector, samples):
+def _init(scene, ball_px, detector, samples):
     cv2.setNumThreads(1)
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    _S.update(view=view, finder=BallFinder(ball_px), det=None, spec=(detector, court, samples), last=None)
+    _S.update(scene=scene, finder=[BallFinder(b) for b in ball_px], det={}, kind=detector, samples=samples, last=None)
 
 
 def _learn(burst, gap):
-    v, fd, kept, H = _S["view"], _S["finder"], [], None
+    """一小段連續畫面 → (機位, 每幀「任何顏色的小東西」候選)。"""
+    sc, kept, at = _S["scene"], [], None
     for f in burst:
-        H = v.align(f, H)
-        if H is None and kept:  # 切到別的鏡頭了
-            break
-        if H is not None:
-            kept.append(v.warp(f, H))
+        got = sc.locate(f, at)
+        if at is not None and got[0] != at[0]:  # 切到別的鏡頭了
+            if len(kept) > 6 * gap:
+                break
+            kept = []
+        at = got if got[0] >= 0 else None
+        if at:
+            kept.append(sc.views[at[0]].warp(f, at[1]))
+            k = at[0]
     n = len(kept)
-    return [fd.moving(kept[i], v.clean, kept[max(i - gap, 0)], kept[min(i + gap, n - 1)]) for i in range(n)] if n > 2 * gap else []
+    if n <= 2 * gap:
+        return -1, []
+    fd, clean = _S["finder"][k], sc.views[k].clean
+    return k, [fd.moving(kept[i], clean, kept[max(i - gap, 0)], kept[min(i + gap, n - 1)]) for i in range(n)]
 
 
-def _detect(batch, color):
-    out, v = [], _S["view"]
+def _detector(k):
+    if k not in _S["det"]:
+        if _S["kind"] != "motion":
+            try:
+                import torch
+
+                torch.set_num_threads(1)
+            except ImportError:
+                pass
+        _S["det"][k] = make_detector(_S["kind"], _S["scene"].views[k].cal.court, _S["samples"] and _S["samples"][k],
+                                     share=next(iter(_S["det"].values()), None))
+    return _S["det"][k]
+
+
+def _detect(batch, colors):
+    """每幀 → (編號, 機位, 球的候選, 球員偵測 | None, 對齊變換 | None)。"""
+    out, sc = [], _S["scene"]
     for g, frame, people in batch:
-        dets, H = None, v.align(frame, _S["last"])
-        _S["last"] = H
-        if H is None:
-            out.append((g, None, None, None))
+        k, H = sc.locate(frame, _S["last"])
+        _S["last"] = (k, H)
+        if k < 0:
+            out.append((g, -1, None, None, None))
             continue
+        v = sc.views[k]
         frame = v.warp(frame, H)
-        if people:
-            if _S["det"] is None:
-                kind, court, samples = _S["spec"]
-                if kind != "motion":
-                    try:
-                        import torch
-
-                        torch.set_num_threads(1)
-                    except ImportError:
-                        pass
-                _S["det"] = make_detector(kind, court, samples)
-            dets = _S["det"](frame)
-        out.append((g, _S["finder"](frame, v.clean, color), dets, None if np.array_equal(H, np.eye(3)) else H.astype(np.float32)))
+        dets = _detector(k)(frame) if people else None
+        out.append((g, k, _S["finder"][k](frame, v.clean, colors[k]), dets, None if np.array_equal(H, np.eye(3)) else H.astype(np.float32)))
     return out
 
 
@@ -108,32 +125,53 @@ def make_pool(workers: int, init):
     return _Serial(init)
 
 
-def track(info: video.VideoInfo, court: Court, view: View, detector: str = "auto", workers: int | None = None, progress=None,
+def _ball_px(court: Court, size) -> tuple[tuple[float, float], float]:
+    """這個機位看到的球直徑範圍、近處每英尺幾個像素（只看畫面裡的位置）。"""
+    cam = Camera(court, size)
+    ppf = []
+    for x in (0.0, 10.0, 20.0):
+        for y in (0.0, 11.0, 22.0, 33.0, 44.0):
+            u, v = cam.project([[x, y, 0.0]])[0]
+            if -0.05 * size[0] < u < 1.05 * size[0] and -0.05 * size[1] < v < 1.05 * size[1]:
+                ppf.append(cam.pixels_per_foot(x, y))
+    ppf = ppf or [cam.pixels_per_foot(10, 22)]
+    return (BALL_FT * min(ppf), BALL_FT * max(ppf)), max(ppf)
+
+
+def _runs(cam: np.ndarray) -> list[tuple[int, int, int]]:
+    """連續屬於同一個機位的區段 (起, 迄（不含）, 機位)。"""
+    cut = np.where(np.diff(cam))[0] + 1
+    return [(int(a), int(b), int(cam[a])) for a, b in zip(np.r_[0, cut], np.r_[cut, len(cam)]) if cam[a] >= 0]
+
+
+def track(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers: int | None = None, progress=None,
           people_hz: float = 10.0) -> Tracks:
-    """court、view：來自 view.find_view()，座標是縮放到 info.size 的參考畫面。"""
+    """scene：來自 view.find_views()，座標是縮放到 info.size 的參考畫面。"""
     workers = workers or min(8, os.cpu_count() or 1)
     detector = prepare(detector)
-    cam = Camera(court, info.size)
-    ppf = [cam.pixels_per_foot(10, y) for y in (0.0, 44.0)]
-    ball_px = (BALL_FT * min(ppf), BALL_FT * max(ppf))
-    init = (court, view, ball_px, detector, view.samples if detector == "motion" else None)
-    pool = make_pool(workers, init)
+    courts = [v.cal.court for v in scene.views]
+    ball_px, near = zip(*[_ball_px(c, info.size) for c in courts])
+    pool = make_pool(workers, (scene, ball_px, detector, [v.samples for v in scene.views] if detector == "motion" else None))
     tell = progress or (lambda f: None)
     try:
         gap = max(2, int(round(info.fps / 15)))
-        learned = [pool.submit(_learn, b, gap) for b in video.bursts(info)]
-        color = learn_color([r for j in learned if (r := j.result())], ball_px) or DEFAULT_COLOR
+        learned = [pool.submit(_learn, b, gap) for b in video.bursts(info, count=6 if len(courts) == 1 else 12)]
+        learned = [j.result() for j in learned]
+        colors = [learn_color([r for k, r in learned if k == c and r], ball_px[c]) for c in range(len(courts))]
+        known = [c for c in colors if c is not None]
+        colors = [c or (known[0] if known else DEFAULT_COLOR) for c in colors]
         tell(0.05)
         every = max(1, int(round(info.fps / people_hz)))
-        balls, people, repeats, moves = {}, {}, [], {}
+        balls, people, repeats, moves, seen = {}, {}, [], {}, {}
         jobs, batch, last_people = deque(), [], -10**9
 
         def collect(k):
             while len(jobs) > k:
-                for g, c, d, H in jobs.popleft().result():
-                    if c is None:
+                for g, c, cand, d, H in jobs.popleft().result():
+                    seen[g] = c
+                    if c < 0:
                         continue
-                    balls[g] = c
+                    balls[g] = cand
                     if H is not None:
                         moves[g] = H
                     if d is not None:
@@ -148,33 +186,42 @@ def track(info: video.VideoInfo, court: Court, view: View, detector: str = "auto
             last_people = g if who else last_people
             batch.append((g, frame, who))
             if len(batch) == 6:
-                jobs.append(pool.submit(_detect, batch, color))
+                jobs.append(pool.submit(_detect, batch, colors))
                 batch = []
                 collect(3 * workers)
         if batch:
-            jobs.append(pool.submit(_detect, batch, color))
+            jobs.append(pool.submit(_detect, batch, colors))
         collect(0)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     n, none = last + 1, np.zeros((0, 10), np.float32)
-    ours = np.array([g in balls for g in range(n)])
-    missing = ~ours
+    cam = np.array([seen.get(g, -2) for g in range(n)])
+    for g in np.where(cam == -2)[0]:  # 沒解到的格子：前後是同一個機位就算進去
+        a = cam[g - 1] if g else -1
+        b = next((cam[q] for q in range(g + 1, min(g + 12, n)) if cam[q] != -2), -1)
+        cam[g] = a if a == b else -1
+    missing = np.array([g not in balls for g in range(n)])
     for run in np.split(repeats, np.where(np.diff(repeats) > 1)[0] + 1) if repeats else []:
         if len(run) <= 2:  # 前後都在動，中間卻沒變 → 重複幀，球的位置是舊的；一直沒變則是場上真的沒有東西在動
             missing[run] = True
-    if n > 1:  # 重複幀、沒解到的格子：看前後的畫面是不是主鏡頭
-        idx = np.where(ours)[0]
-        ours |= np.isin(np.arange(n) - 1, idx) & np.isin(np.arange(n) + 1, idx)
     balls = [balls[g] if not missing[g] else none for g in range(n)]
-    vmax = 5.2 * max(ppf)  # 近端約 105 mph，以 30 fps 計的每幀位移
-    pick = link(balls, [scores(c, color, ball_px) for c in balls], info.fps, vmax, skip=missing)
-    color = refine_color(balls, pick, color)
-    pick = link(balls, [scores(c, color, ball_px) for c in balls], info.fps, vmax, skip=missing)
+    runs = _runs(cam)
+
+    def follow():
+        pick = np.full(n, -1)
+        for a, b, k in runs:  # 近端約 105 mph，以 30 fps 計的每幀位移
+            pick[a:b] = link(balls[a:b], [scores(c, colors[k], ball_px[k]) for c in balls[a:b]], info.fps, 5.2 * near[k], skip=missing[a:b])
+        return pick
+
+    pick = follow()
+    colors = [refine_color(balls, np.where(cam == k, pick, -1), colors[k]) for k in range(len(courts))]
+    pick = follow()
     ball = np.full((n, 2), np.nan)
     ok = pick >= 0
     ball[ok] = [balls[g][pick[g], :2] for g in np.where(ok)[0]]
-    found = associate(people, court, info.fps)
-    filled = {p: fill(t, n, info.fps) for p, t in found.items()}
+    courts = orient(people, cam, courts, info.fps)
+    found = associate(people, {g: courts[cam[g]] for g in people}, info.fps)
+    filled = {p: fill(t, n, info.fps, cam) for p, t in found.items()}
     tell(1.0)
     return Tracks(info.fps, n, info.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
-                  missing, ours, moves, color, detector)
+                  missing, cam, courts, moves, colors, detector)
