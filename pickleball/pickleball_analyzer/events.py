@@ -88,9 +88,9 @@ class _At:
 
 
 def _decode_span(args):
-    P, traj, fps, feet, sides, sigma, cfg, cam, s, e = args
-    players = {p: {"pos": _At(feet[p]), "side": sides[p]} for p in sides}
-    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam).decode(s, e)
+    P, traj, fps, feet, sides, sigma, cfg, cam, late, swings, s, e = args
+    players = {p: {"pos": _At(feet[p]), "side": sides[p], "swing": swings.get(p)} for p in sides}
+    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam, late).decode(s, e)
 
 
 def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray:
@@ -99,10 +99,12 @@ def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray
 
 
 def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cfg: DecoderConfig | None = None,
-                sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None) -> list[RallyTrack]:
+                sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
+                late: np.ndarray | None = None, swings: dict | None = None) -> list[RallyTrack]:
     """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。
 
-    P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面）。"""
+    P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面），
+    late 是每一幀比它的時間格晚多少（不到一幀的部分；見 sync.py）；swings 是各球員的球拍位置（見 pose.swing）。"""
     P = np.asarray(P, float).reshape(-1, 3, 4)
     own = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
     traj = np.where((own >= 0)[:, None], traj, np.nan)
@@ -111,7 +113,7 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
     feet = {p: np.asarray(xy, float) for p, xy in feet.items()}
     sides = player_sides(feet)
     spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own)
-    jobs = [(P, traj, fps, feet, sides, sigma, cfg, own, s, e) for s, e in spans]
+    jobs = [(P, traj, fps, feet, sides, sigma, cfg, own, late, swings or {}, s, e) for s, e in spans]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []
 

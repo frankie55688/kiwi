@@ -41,6 +41,7 @@ class Tracks:
     moves: dict = field(repr=False, default_factory=dict)  # 相機有移動的幀 → 對齊到參考畫面的 3×3 變換
     colors: list = field(repr=False, default_factory=list)
     detector: str = ""
+    kps: dict = field(repr=False, default_factory=dict)  # 球員 → {幀: COCO 17 個關鍵點}
 
 
 _S: dict = {}  # 工作行程自己的狀態
@@ -104,8 +105,8 @@ def _detect(batch, colors):
 class _Serial:
     """不能開子行程時（瀏覽器、受限環境）的替代品。"""
 
-    def __init__(self, init):
-        _init(*init)
+    def __init__(self, init, args):
+        init(*args)
 
     def submit(self, fn, *a):
         r = fn(*a)
@@ -115,16 +116,16 @@ class _Serial:
         pass
 
 
-def make_pool(workers: int, init):
+def make_pool(workers: int, args: tuple, init=_init):
     if workers > 1 and not mp.current_process().daemon:
         # 每個行程只用一個執行緒，等待時要讓出核心；預設的「忙碌等待」會讓幾個行程互搶，慢上十幾倍
         for k, v in {"OMP_NUM_THREADS": "1", "OMP_WAIT_POLICY": "PASSIVE", "KMP_BLOCKTIME": "0"}.items():
             os.environ.setdefault(k, v)  # 要在子行程載入數學函式庫之前就設好
         try:
-            return ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_init, initargs=init)
+            return ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=init, initargs=args)
         except (OSError, ValueError, ImportError):
             pass
-    return _Serial(init)
+    return _Serial(init, args)
 
 
 def _ball_px(court: Court, size) -> tuple[tuple[float, float], float]:
@@ -276,4 +277,5 @@ def assemble(raw: Raw, scene: Scene, debug: dict | None = None) -> Tracks:
     found = associate(raw.people, {g: courts[cam[g]] for g in raw.people}, fps)
     filled = {p: fill(t, n, fps, cam) for p, t in found.items()}
     return Tracks(fps, n, raw.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
-                  missing, cam, courts, raw.moves, colors, raw.detector)
+                  missing, cam, courts, raw.moves, colors, raw.detector,
+                  {p: {f: o[3] for f, o in t.items() if o[3] is not None} for p, t in found.items()})

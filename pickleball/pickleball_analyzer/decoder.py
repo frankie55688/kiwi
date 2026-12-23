@@ -313,7 +313,9 @@ _BOX = np.array([[-45.0, -65.0, -3.0], [65.0, 110.0, 45.0]])  # 球可能出現�
 
 # ---------------------------------------------------------------- 解碼
 class RallyDecoder:
-    """players: id -> {"pos": callable(frame) -> (x, y) | None, "side": near/far}
+    """players: id -> {"pos": callable(frame) -> (x, y) | None, "side": near/far, "swing": {pos, sd, cost} | None}
+
+    swing：由骨架得到的球拍位置與「正在揮拍嗎」的代價（見 pose.py），有的話比只看腳的位置準得多。
 
     P：(3, 4)，或多機位時 (C, 3, 4)；cam：每一幀屬於哪個機位。球的 3D 軌跡和攝影機無關，
     所以切換鏡頭只是換一個投影矩陣，同一段飛行可以前半在這台、後半在另一台。sigma：各機位的量測誤差（像素）。
@@ -324,6 +326,7 @@ class RallyDecoder:
                  late: np.ndarray | None = None):
         P = np.asarray(P, float).reshape(-1, 3, 4)
         self.cams = P / np.linalg.norm(P[:, 2, :3], axis=1)[:, None, None]  # 讓 P[2]·X = 深度 (ft)
+        self._live = None if cam is None else np.asarray(cam, int) >= 0
         self.cam = np.zeros(len(traj), int) if cam is None else np.maximum(np.asarray(cam, int), 0)
         self.Pf = self.cams[self.cam]
         self.traj, self.fps, self.players = traj, float(fps), players
@@ -472,23 +475,36 @@ class RallyDecoder:
                 x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
         return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right
 
-    def _hit_prior(self, h, f):
-        """擊球先驗：擊球者 h 的狀態 (K, v_out) 的平均值與資訊矩陣對角線。"""
-        key = (int(h), int(f))
+    def _hit_prior(self, h, f, serve=False):
+        """擊球先驗：擊球者 h 的狀態 (K, v_out) 的平均值與資訊矩陣對角線。serve：回合的第一拍。"""
+        serve = bool(serve and h >= len(self.pids))  # 看不到發球者時，只知道他一定在底線附近
+        key = (int(h), int(f), serve)
         if key in self._prior_cache:
             return self._prior_cache[key]
         cfg, out = self.cfg, None
         fwd = -1.0 if self.lab_side[h] == 0 else 1.0
-        if h < len(self.pids):
+        swing = self.players[self.pids[h]].get("swing") if h < len(self.pids) else None
+        q = None if swing is None else swing["pos"][min(int(f), len(swing["pos"]) - 1)]
+        if q is not None and np.isfinite(q[0]):
+            mu, sd = q, swing["sd"][min(int(f), len(swing["sd"]) - 1)]
+        elif h < len(self.pids):
             xy = self.players[self.pids[h]]["pos"](int(f))
             mu = None if xy is None or not np.all(np.isfinite(xy)) else [xy[0], xy[1] + 0.9 * fwd, cfg.contact_z[0]]
             sd = [*cfg.reach_xy, cfg.contact_z[1]]
         else:
             mu, sd = [10.0, 33.0 if fwd < 0 else 11.0, 3.0], [7.0, 9.0, 2.0]
+            if serve:
+                mu, sd = [10.0, COURT_LENGTH + 1.0 if fwd < 0 else -1.0, 2.8], [6.0, 2.0, 1.0]
         if mu is not None:
             out = np.array([*mu, 0.0, 32.0 * fwd, 8.0]), 1.0 / np.array([*sd, 16.0, 26.0, 13.0]) ** 2
         self._prior_cache[key] = out
         return out
+
+    def _idle_hand(self, h, f):
+        """手沒在動的人不太可能是擊球者。"""
+        swing = self.players[self.pids[h]].get("swing") if h < len(self.pids) else None
+        c = 0.0 if swing is None else swing["cost"][min(int(f), len(swing["cost"]) - 1)]
+        return float(c) if np.isfinite(c) else 0.0
 
     def _hit_cost(self, h, first_frame=None):
         c = self.cfg.cost_hit + (self.cfg.cost_unknown_hitter if h >= len(self.pids) else 0.0)
@@ -509,6 +525,12 @@ class RallyDecoder:
         out = [_Refiner(self, path, end).run() for path, end in rallies if len(path) + (end is not None) >= 2]
         return [r for r in out if r.flights and any(ev.kind == "hit" for ev in r.events)]
 
+    def _begins(self, knots):
+        """這個時刻是不是現場畫面剛開始（影片開頭、重播結束切回來）：這時候球很可能已經在飛了。"""
+        live = np.ones(len(self.traj), bool) if self._live is None else self._live
+        w = max(3, int(round(0.12 * self.fps)))
+        return np.array([f <= w or not live[max(0, f - w):f + 1].all() for f in knots])
+
     def _search(self, s, e):
         cfg, fps = self.cfg, self.fps
         knots = np.concatenate([[s], knot_candidates(self.traj, s, e, fps, self.sigma, self.cam), [e]]).astype(int)
@@ -522,7 +544,13 @@ class RallyDecoder:
                 if pr is not None:
                     mu[L, i], wt[L, i], ok[L, i] = pr[0], pr[1], True
         var = 1.0 / wt
-        priors = (mu, var, ok)
+        idle = np.array([[self._idle_hand(L, f) for f in knots] for L in range(nh)])
+        priors = (mu, var, ok, idle)
+        mu0, var0 = mu.copy(), var.copy()  # 回合的第一拍
+        for L in range(len(self.pids), nh):
+            pr = self._hit_prior(L, knots[0], True)
+            mu0[L], var0[L] = pr[0], 1.0 / pr[1]
+        begins = self._begins(knots)
         inbox: list[list] = [[] for _ in range(nk)]
         store = {k: [] for k in ("cost", "lab", "par", "knot", "new")}
         n_store, best_pre = 0, np.full(nk, np.inf)
@@ -541,8 +569,8 @@ class RallyDecoder:
             # ---- 新回合從這裡開始
             if idle_c + cfg.cost_hit < best_pre[i] + cfg.prune:
                 for lab in np.where(ok[:, i])[0]:
-                    inbox[i].append((mu[lab, i][None], np.diag(var[lab, i])[None],
-                                     np.array([idle_c + self._hit_cost(lab, knots[i])]),
+                    inbox[i].append((mu0[lab, i][None], np.diag(var0[lab, i])[None],
+                                     np.array([idle_c + self._hit_cost(lab, knots[i]) + idle[lab, i]]),
                                      np.array([lab]), np.array([idle_n]), np.array([True])))
                 for h in range(len(self.pids)):
                     if ok[h, i] and self._at_baseline(h, knots[i]):
@@ -550,7 +578,7 @@ class RallyDecoder:
                                          np.array([idle_c + cfg.cost_release]), np.array([self.DROP + h]),
                                          np.array([idle_n]), np.array([True])))
                 inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_C,
-                                 np.array([idle_c + cfg.cost_hit + cfg.cost_unknown_start + (0.0 if knots[i] <= 3 else 6.0)]),
+                                 np.array([idle_c + cfg.cost_hit + (0.0 if begins[i] else cfg.cost_unknown_start + 6.0)]),
                                  np.array([self.START]), np.array([idle_n]), np.array([True])))
             if not inbox[i]:
                 continue
@@ -587,9 +615,21 @@ class RallyDecoder:
             ks = np.where(sel)[0]
             if len(ks) == 0:
                 continue
-            x, S, g, sc, kap, T, right = self._segments(i, ks, knots, ks == nk - 1, m[int(np.argmin(c)), :3])
-            # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併
+            # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併。觀測越多只會越難擬合，
+            # 所以從短的開始分批算，整批都不行就不用再往後看
             bound = np.minimum(best_pre[ks], min(base_c, ends_c[:i + 1].min()) + skip[ks] + 20.0) + cfg.prune
+            parts, lo, K0 = [], 0, m[int(np.argmin(c)), :3]
+            for limit_s in (0.5, 1.0, 1.7, np.inf):
+                hi = int(np.searchsorted(Tall[ks], limit_s, side="right"))
+                if hi == lo:
+                    continue
+                parts.append(self._segments(i, ks[lo:hi], knots, ks[lo:hi] == nk - 1, K0))
+                tail = slice(max(lo, hi - 4), hi)
+                lo = hi
+                if (c.min() + parts[-1][3][-4:] > bound[tail]).all():
+                    break
+            x, S, g, sc, kap, T, right = (np.concatenate(a) for a in zip(*parts))
+            ks, bound = ks[:lo], bound[:lo]
             q = np.where((c.min() + sc < bound) | (ks == nk - 1))[0]
             if len(q) == 0:
                 continue
@@ -687,7 +727,7 @@ class RallyDecoder:
         fwd = np.where(vin[:, 1] > 0, -1.0, 1.0)
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
         Ch = loosen(every, d, (16.0, 26.0, 13.0))
-        mu, var, ok = priors
+        mu, var, ok, idle = priors
         early = np.where(after_hit & (kind < 2), cfg.cost_early_volley, 0.0)
         shot = np.where(src == self.START, 2, np.minimum(kind + 1, 2)) * self.H
         for h in range(self.H):
@@ -696,7 +736,7 @@ class RallyDecoder:
                           | np.where(src >= self.DROP, src == self.DROP + h, pre & (side == sc) & (h < len(self.pids)))) & ok[h, kk])[0]
             if len(q):
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
-                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q], shot[q] + h, par[q])
+                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]], shot[q] + h, par[q])
             q = np.where((src == self.PRE + sc) & (h < len(self.pids)) & ok[h, kk])[0]
             if len(q):  # 拍球後接住
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
@@ -753,7 +793,7 @@ class _Refiner:
             elif kind == "net":
                 K = self._on_plane(nv, 1, NET_Y, K)
             elif kind in ("hit", "release", "catch"):
-                mu = dec._hit_prior(self._who(lab), f)[0][:3]
+                mu = dec._hit_prior(self._who(lab), f, i == 0)[0][:3]
                 K = np.array([*(0.5 * mu[:2] + 0.5 * np.clip(K[:2], mu[:2] - 3, mu[:2] + 3)), 3.0])
             self.X[i, :4] = [*K, self.t0[i]]
         self.kap = np.full(self.n - 1, 0.35)
@@ -770,81 +810,99 @@ class _Refiner:
         out[keep], out[axis] = q[:2] / q[2], value
         return out if np.all(np.abs(out - [10, 22, 3]) < [30, 45, 20]) else np.where(np.arange(3) == axis, value, fallback)
 
+    # 以下的 A、B、C 都是 (..., 6) 的事件點，可以一次算很多組（數值微分用）
     def _acc(self, A, B):
-        return flight_acc(A[4], A[5], B[:3] - A[:3])
+        return flight_acc(A[..., 4], A[..., 5], B[..., :3] - A[..., :3])
 
     def _v0(self, A, B, i):
         """線性阻力模型下、通過兩端點的初速度。"""
-        b, h, _ = drag_basis(max(B[3] - A[3], 1e-3), self.kap[i])
-        return (B[:3] - A[:3] - h * self._acc(A, B)) / b
+        b, h, _ = drag_basis(np.maximum(B[..., 3] - A[..., 3], 1e-3), self.kap[i])
+        return (B[..., :3] - A[..., :3] - h[..., None] * self._acc(A, B)) / b[..., None]
 
     def v_out(self, A, B, i):
         return self._v0(A, B, i) + self.dv[i, 0]
 
     def v_in(self, A, B, i):
-        b, _, ex = drag_basis(max(B[3] - A[3], 1e-3), self.kap[i])
-        return self._v0(A, B, i) * ex + b * self._acc(A, B) + self.dv[i, -1]
+        b, _, ex = drag_basis(np.maximum(B[..., 3] - A[..., 3], 1e-3), self.kap[i])
+        return self._v0(A, B, i) * ex[..., None] + b[..., None] * self._acc(A, B) + self.dv[i, -1]
 
     def _pos(self, A, B, i, t):
-        dt = np.asarray(t, float) - A[3]
+        """A、B：(..., 6)；t：(..., W) → (..., W, 3)。"""
+        dt = t - A[..., 3:4]
         b, h, _ = drag_basis(dt, self.kap[i])
-        X = A[:3] + b[:, None] * self._v0(A, B, i) + h[:, None] * self._acc(A, B)
-        return X + interp_defect(self.dx[i:i + 1], (dt / max(B[3] - A[3], 1e-3))[None])[0]
+        q = np.clip(dt / np.maximum(B[..., 3:4] - A[..., 3:4], 1e-3), 0.0, 1.0) * (len(_U) - 1)
+        k = np.minimum(q.astype(int), len(_U) - 2)
+        f = (q - k)[..., None]
+        fix = self.dx[i, k] * (1 - f) + self.dx[i, k + 1] * f
+        return A[..., None, :3] + b[..., None] * self._v0(A, B, i)[..., None, :] + h[..., None] * self._acc(A, B)[..., None, :] + fix
 
     def _reproj(self, A, B, i, idx):
+        """重投影殘差 (..., 2W)。"""
         X = self._pos(A, B, i, self.tobs[idx])
         P = self.P[idx]
-        h = (P[:, :, :3] @ X[:, :, None])[:, :, 0] + P[:, :, 3]
-        return ((h[:, :2] / np.maximum(h[:, 2:3], 1.0) - self.uv[idx]) / self.sig[idx, None]).ravel()
+        h = (P[:, :, :3] @ X[..., None])[..., 0] + P[:, :, 3]
+        r = (h[..., :2] / np.maximum(h[..., 2:3], 1.0) - self.uv[idx]) / self.sig[idx, None]
+        return r.reshape(r.shape[:-2] + (-1,))
 
     def _net(self, A, B, i):
         """過網瞬間的 (z, x)。"""
-        lo, hi, up = A[3], B[3], B[1] > A[1]
+        lo, hi, up = A[..., 3], B[..., 3], (B[..., 1] > A[..., 1])[..., None]
         for _ in range(4):  # 每輪取樣 9 點，線性內插出穿越網子平面的時刻
-            t = np.linspace(lo, hi, 9)
+            t = lo[..., None] + (hi - lo)[..., None] * np.linspace(0, 1, 9)
             X = self._pos(A, B, i, t)
-            j = int(np.clip(np.sum((X[:, 1] < NET_Y) == up) - 1, 0, 7))
-            lo, hi = t[j], t[j + 1]
-        f = np.clip((NET_Y - X[j, 1]) / (X[j + 1, 1] - X[j, 1] + 1e-12), 0, 1)
-        q = X[j] + f * (X[j + 1] - X[j])
-        return float(q[2]), float(q[0])
+            j = np.clip(((X[..., 1] < NET_Y) == up).sum(-1) - 1, 0, 7)[..., None]
+            lo, hi = np.take_along_axis(t, j, -1)[..., 0], np.take_along_axis(t, j + 1, -1)[..., 0]
+        a, b = (np.take_along_axis(X, k[..., None], -2)[..., 0, :] for k in (j, j + 1))
+        f = np.clip((NET_Y - a[..., 1]) / (b[..., 1] - a[..., 1] + 1e-12), 0, 1)[..., None]
+        q = a + f * (b - a)
+        return q[..., 2], q[..., 0]
 
     def _knot_res(self, i, A, B, C):
-        """事件點 i 的先驗殘差（A、C 是前後事件點，可能為 None）。"""
+        """事件點 i 的先驗殘差 (..., R)（A、C 是前後事件點，可能為 None）。"""
         _, kind, lab = self.ev[i]
-        r = [(B[3] - self.t0[i]) * self.fps / 1.2, B[4] / self.d.cfg.spin_sd[0], B[5] / self.d.cfg.spin_sd[1]]
+        r = [((B[..., 3] - self.t0[i]) * self.fps / 1.2)[..., None], B[..., 4:6] / self.d.cfg.spin_sd]
         if kind == "bounce":
-            r.append(B[2] / 0.05)
+            r.append(B[..., 2:3] / 0.05)
             if A is not None and C is not None:
-                r += list((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) / np.sqrt(_BQ))
+                r.append((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) / np.sqrt(_BQ))
         elif kind == "hit":
-            mu, w = self.d._hit_prior(lab % self.d.H, self.ev[i][0])
+            mu, w = self.d._hit_prior(lab % self.d.H, self.ev[i][0], i == 0)
             w = np.sqrt(w)
-            r += list((B[:3] - mu[:3]) * w[:3])
+            r.append((B[..., :3] - mu[:3]) * w[:3])
             if C is not None:
-                r += list((self.v_out(B, C, i) - mu[3:]) * w[3:])
+                r.append((self.v_out(B, C, i) - mu[3:]) * w[3:])
         elif kind == "catch":
             mu, w = self.d._hit_prior(self._who(lab), self.ev[i][0])
-            r += list((B[:3] - mu[:3]) * np.sqrt(w[:3]))
+            r.append((B[..., :3] - mu[:3]) * np.sqrt(w[:3]))
         elif kind == "release":
             mu = self.d._hit_prior(self._who(lab), self.ev[i][0])[0]
-            r += list((B[:3] - [mu[0], mu[1], 3.3]) / _RELEASE_SD[:3])
+            r.append((B[..., :3] - [mu[0], mu[1], 3.3]) / _RELEASE_SD[:3])
             if C is not None:
-                r += list(self.v_out(B, C, i) / _RELEASE_SD[3:])
+                r.append(self.v_out(B, C, i) / _RELEASE_SD[3:])
         elif kind == "net":
-            r += [(B[0] - 10) / 12, (B[1] - NET_Y) / 0.2, (B[2] - 1.6) / 1.1]
+            r.append((B[..., :3] - [10, NET_Y, 1.6]) / [12, 0.2, 1.1])
             if C is not None:
-                r += list((self.v_out(B, C, i) - [0, 0, -1]) / 5.0)
+                r.append((self.v_out(B, C, i) - [0, 0, -1]) / 5.0)
         else:
-            r += list((B[:3] - [10, 22, 4.5]) / [12.0, 20.0, 4.5])
-            r.append(min(0.0, B[2]) / 0.2)
+            r.append((B[..., :3] - [10, 22, 4.5]) / [12.0, 20.0, 4.5])
+            r.append(np.minimum(0.0, B[..., 2:3]) / 0.2)
         if C is not None and kind in ("hit", "start") and self.ev[i + 1][1] != "net":  # 過網必須在網子上方
-            lack = 0.0
-            if (B[1] - NET_Y) * (C[1] - NET_Y) < 0:
+            lack = np.zeros(B.shape[:-1])
+            over = (B[..., 1] - NET_Y) * (C[..., 1] - NET_Y) < 0
+            if over.any():
                 z, x = self._net(B, C, i)
-                lack = max(0.0, float(net_height(x)) + 0.12 - z)
-            r.append(lack / 0.15)
-        return np.array(r)
+                lack = np.where(over, np.maximum(0.0, net_height(x) + 0.12 - z), 0.0)
+            r.append(lack[..., None] / 0.15)
+        return np.concatenate(r, axis=-1)
+
+    @staticmethod
+    def _nudge(pts):
+        """每個參數各動一點點：[(6,)…] → [(1 + 6·點數, 6)…]，第 0 組是原本的值。"""
+        n = _NV * len(pts)
+        out = [np.tile(p, (n + 1, 1)) for p in pts]
+        for m, q in enumerate(out):
+            q[np.arange(_NV) + 1 + _NV * m, np.arange(_NV)] += _EPS
+        return out, np.tile(_EPS, len(pts))[:, None]
 
     def _system(self, X, build=True):
         """回傳 (代價, JᵀJ, Jᵀr)。"""
@@ -855,37 +913,33 @@ class _Refiner:
             idx = np.where(self._seg == i)[0]
             if len(idx) == 0:
                 continue
-            A, B = X[i], X[i + 1]
-            r = self._reproj(A, B, i, idx)
+            if build:
+                (A, B), eps = self._nudge(X[i:i + 2])
+                R = self._reproj(A, B, i, idx)
+                r, Jm = R[0], ((R[1:] - R[0]) / eps).T
+            else:
+                r = self._reproj(X[i], X[i + 1], i, idx)
             r2 = (r.reshape(-1, 2) ** 2).sum(1)
             cost += 0.5 * C2 * float(np.log1p(r2 / C2).sum())
             if build:
                 w = np.repeat(1.0 / (1.0 + r2 / C2), 2)
-                Jm = np.zeros((len(r), 2 * _NV))
-                for j in range(_NV + 4):  # 終點的旋轉不影響這一段
-                    A2, B2 = A.copy(), B.copy()
-                    (A2 if j < _NV else B2)[j % _NV] += _EPS[j % _NV]
-                    Jm[:, j] = (self._reproj(A2, B2, i, idx) - r) / _EPS[j % _NV]
                 sl = slice(_NV * i, _NV * (i + 2))
                 H[sl, sl] += Jm.T @ (w[:, None] * Jm)
                 g[sl] += Jm.T @ (w * r)
         for i in range(self.n):
-            tri = [X[i - 1] if i > 0 else None, X[i], X[i + 1] if i < self.n - 1 else None]
-            r = self._knot_res(i, *tri)
+            a, b = max(0, i - 1), min(self.n, i + 2)
+            if build:
+                pts, eps = self._nudge(X[a:b])
+            else:
+                pts = list(X[a:b])
+            R = self._knot_res(i, pts[0] if i > 0 else None, pts[i - a], pts[-1] if i < self.n - 1 else None)
+            r = R[0] if build else R
             cost += 0.5 * float(r @ r)
             if build:
-                cols, Jm = [], []
-                for m in range(3):
-                    if tri[m] is None:
-                        continue
-                    for j in range(_NV):
-                        t2 = [None if a is None else a.copy() for a in tri]
-                        t2[m][j] += _EPS[j]
-                        Jm.append((self._knot_res(i, *t2) - r) / _EPS[j])
-                        cols.append(_NV * (i - 1 + m) + j)
-                Jm = np.array(Jm).T
-                H[np.ix_(cols, cols)] += Jm.T @ Jm
-                g[cols] += Jm.T @ r
+                Jm = ((R[1:] - R[0]) / eps).T
+                sl = slice(_NV * a, _NV * b)
+                H[sl, sl] += Jm.T @ Jm
+                g[sl] += Jm.T @ r
         for i, (_, kind, _) in enumerate(self.ev):  # 片段起訖不是真正的事件，時刻固定
             if kind in ("start", "end"):
                 H[_NV * i + 3, _NV * i + 3] += 1e8
@@ -955,9 +1009,9 @@ class _Refiner:
             if i < self.n - 1:
                 ev.v_out = self.v_out(X[i], X[i + 1], i)
                 C = cov[_NV * i:_NV * (i + 2), _NV * i:_NV * (i + 2)]
-                ev.speed_sd = self._sd(lambda a, b: float(np.linalg.norm(self.v_out(a, b, i))), i, C)
+                ev.speed_sd = self._sd(lambda a, b: np.linalg.norm(self.v_out(a, b, i), axis=-1), i, C)
                 if (X[i, 1] - NET_Y) * (X[i + 1, 1] - NET_Y) < 0:
-                    ev.net_z, ev.net_x = self._net(X[i], X[i + 1], i)
+                    ev.net_z, ev.net_x = map(float, self._net(X[i], X[i + 1], i))
                     ev.net_z_sd = self._sd(lambda a, b: self._net(a, b, i)[0], i, C)
             if kind == "bounce":
                 ev.pos[2] = 0.0
@@ -966,10 +1020,7 @@ class _Refiner:
         return out
 
     def _sd(self, fn, i, C):
-        A, B = self.X[i], self.X[i + 1]
-        f0, gr = fn(A, B), np.zeros(2 * _NV)
-        for j in range(2 * _NV):
-            A2, B2 = A.copy(), B.copy()
-            (A2 if j < _NV else B2)[j % _NV] += _EPS[j % _NV]
-            gr[j] = (fn(A2, B2) - f0) / _EPS[j % _NV]
+        (A, B), eps = self._nudge(self.X[i:i + 2])
+        f = np.asarray(fn(A, B), float)
+        gr = (f[1:] - f[0]) / eps[:, 0]
         return float(np.sqrt(max(gr @ C @ gr, 0.0)))

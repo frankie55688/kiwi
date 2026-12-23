@@ -9,11 +9,13 @@ import time
 
 import numpy as np
 
-from . import analytics, video
+from . import analytics, pose, video
 from .camera import Camera
 from .court import FAR, NEAR, Court
-from .events import estimate_noise_px, reconstruct
+from .decoder import kink_score
+from .events import estimate_noise_px, noise_by_camera, reconstruct, visible_runs
 from .physics import cubic
+from .sync import estimate_delays, to_world_time
 from .view import find_views
 from .vision import Tracks, track
 
@@ -78,14 +80,18 @@ def analyze(
         flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
     result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
                             progress=lambda f: report("decode", f), cam=trk.cam)
-    cuts = np.r_[0, np.where(np.diff(trk.cam))[0] + 1]
+    delays, view = result.pop("sync")
+    cuts = np.r_[0, np.where(np.diff(view))[0] + 1]
+    for k in np.where(np.abs(delays) >= 0.5)[0]:
+        say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
     result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": trk.n,
                       "image_size": list(info.size), "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
                       "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
                                    "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
+                                   "delay_s": round(float(delays[k] / trk.fps), 4),  # 影片時間 = 回放時間 + delay_s
                                    "share": round(float((trk.cam == k).mean()), 3), "lines_matched": round(v.cal.support, 3)}
                                   for k, (c, v) in enumerate(zip(cams, scene.views))],
-                      "cuts": [[round(float(g / trk.fps), 3), int(trk.cam[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
+                      "cuts": [[round(float(g / trk.fps), 3), int(view[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
                       "detector": trk.detector, "ball_visible": round(float(seen), 3),
                       "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
                       "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves),
@@ -109,10 +115,29 @@ def analyze(
 
 
 def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,
-                   rally_scoring: bool = False, workers: int | None = None, progress=None, cam: np.ndarray | None = None) -> dict:
-    """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。多機位時 camera 是清單，cam 是每一幀的機位。"""
-    P = np.stack([c.P for c in (camera if isinstance(camera, (list, tuple)) else [camera])])
-    tracks = [t for t in reconstruct(P, traj, fps, feet, workers=workers, progress=progress, cam=cam) if analytics.is_rally(t)]
+                   rally_scoring: bool = False, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
+                   skeletons: dict | None = None, boxes: dict | None = None) -> dict:
+    """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。多機位時 camera 是清單，cam 是每一幀的機位。
+    skeletons、boxes：pose.detect() 的結果與球員外框（有的話，擊球者與擊球點會準很多）。"""
+    cams = list(camera) if isinstance(camera, (list, tuple)) else [camera]
+    P = np.stack([c.P for c in cams])
+    cam = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
+    delays, late = np.zeros(len(P)), None
+    if len(P) > 1:  # 各攝影機的傳輸延遲不同：先換算到同一個時鐘
+        traj = np.where((cam >= 0)[:, None], traj, np.nan)
+        delays = estimate_delays(P, traj, cam, fps, noise_by_camera(traj, cam, len(P)))
+    n, swings, bodies, hands = len(traj), {}, {}, {}
+    if skeletons:
+        bodies = pose.lift(skeletons, cams, [c.court for c in cams], cam, boxes, fps, delays, n / fps)
+    if np.any(np.abs(delays) >= 0.25):
+        cam, late, traj, feet, _ = to_world_time(delays, cam, traj, feet)
+    if bodies:
+        sigma = noise_by_camera(traj, cam, len(P))[np.maximum(cam, 0)]
+        hands = pose.paddle_hands(bodies, P, cam, traj, kink_score(traj, 0, n - 3, fps, sigma, cam), fps)
+        swings = {p: pose.swing(b, hands[p], n, fps, P, cam) for p, b in bodies.items()}
+        feet = {p: np.where(np.isfinite(q := pose.feet_on_grid(bodies[p], n, fps)), q, xy) if p in bodies else xy for p, xy in feet.items()}
+    tracks = [t for t in reconstruct(P, traj, fps, feet, workers=workers, progress=progress, cam=cam, late=late, swings=swings)
+              if analytics.is_rally(t)]
     rallies = [analytics.build_rally(t, feet, fps) for t in tracks]
     analytics.score_match(rallies, rally_scoring)
     stats = analytics.player_stats(rallies, feet, fps)
@@ -136,6 +161,8 @@ def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[i
         "ball": ball,
         "player_tracks": {str(p): [[f, *np.round(xy[f], 2).tolist()] for f in range(0, len(xy), 2) if np.isfinite(xy[f, 0])]
                           for p, xy in feet.items()},
+        "poses": pose.pack(bodies, hands) if bodies else None,
+        "sync": (delays, cam),
     }
 
 

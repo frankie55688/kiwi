@@ -14,6 +14,7 @@ from .court import Court
 class Camera:
     def __init__(self, court: Court, image_size: tuple[int, int], focal: float | None = None):
         w, h = image_size
+        self.court = court
         self.cx, self.cy = w / 2.0, h / 2.0
         T = np.array([[1, 0, self.cx], [0, 1, self.cy], [0, 0, 1.0]])
         A = np.linalg.inv(T) @ court.H

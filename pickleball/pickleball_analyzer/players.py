@@ -47,6 +47,7 @@ class Detection:
     y2: float
     score: float = 1.0
     feet: tuple | None = None  # 兩腳中點的影像座標（有骨架時）
+    kp: np.ndarray | None = None  # COCO 17 個關鍵點 (x, y, 信心)
 
     @property
     def foot(self) -> tuple[float, float]:
@@ -83,7 +84,9 @@ class YoloDetector:
         out = []
         for (x1, y1, x2, y2), s, k in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(), kp):
             d = Detection(float(x1), float(y1), float(x2), float(y2), float(s))
-            if k is not None and len(k) == 17 and min(k[15, 2], k[16, 2]) > 0.5:  # 腳踝離地約 0.3 ft
+            if k is not None and len(k) == 17:
+                d.kp = np.asarray(k, np.float32)
+            if d.kp is not None and min(k[15, 2], k[16, 2]) > 0.5:  # 腳踝離地約 0.3 ft
                 d.feet = (float(k[15:17, 0].mean()), float(k[15:17, 1].mean() + 0.055 * (y2 - y1)))
             if on_court(self.court, d):
                 out.append(d)
@@ -289,7 +292,7 @@ class Slot:
     pos: np.ndarray | None = None
     vel: np.ndarray = field(default_factory=lambda: np.zeros(2))
     last: int = -1
-    obs: dict = field(default_factory=dict)  # 幀 → (x, y, 外框)
+    obs: dict = field(default_factory=dict)  # 幀 → (x, y, 外框, 關鍵點 | None)
 
 
 def players_per_side(feet: dict[int, np.ndarray]) -> int:
@@ -340,7 +343,7 @@ def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court
 
 
 def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: float, per_side: int | None = None) -> dict[int, dict]:
-    """逐幀偵測 → 固定 ID 的球員。courts：每一幀用哪個校正。回傳 id → {幀: (x, y, [x1, y1, x2, y2])}；近端 1、2，遠端 3、4。"""
+    """逐幀偵測 → 固定 ID 的球員。courts：每一幀用哪個校正。回傳 id → {幀: (x, y, [x1, y1, x2, y2], 關鍵點)}；近端 1、2，遠端 3、4。"""
     frames = sorted(dets)
     feet = {f: feet_of(dets[f], courts[f]) for f in frames}
     per_side = per_side or players_per_side(feet)
@@ -382,7 +385,7 @@ def _take(s: Slot, f, p, d, fps):
         dt = abs(f - s.last) / fps
         s.vel = 0.5 * s.vel + 0.5 * np.clip((p - s.pos) / max(dt, 1 / fps), -22, 22) if dt < 0.5 else np.zeros(2)
     s.pos, s.last = np.asarray(p, float), f
-    s.obs[f] = (float(p[0]), float(p[1]), [round(v, 1) for v in (d.x1, d.y1, d.x2, d.y2)])
+    s.obs[f] = (float(p[0]), float(p[1]), [round(v, 1) for v in (d.x1, d.y1, d.x2, d.y2)], d.kp)
 
 
 def _assign(slots, f, cand, fps):
@@ -415,7 +418,7 @@ def _assign(slots, f, cand, fps):
 def fill(track: dict, n: int, fps: float, cam: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """稀疏的偵測 → 每個時間格的 (腳點 (n,2), 外框 (n,4))，已補洞並平滑。cam：每幀的機位（外框不能跨機位內插）。"""
     xy, box = np.full((n, 2), np.nan), np.full((n, 4), np.nan)
-    for f, (x, y, b) in track.items():
+    for f, (x, y, b, _) in track.items():
         xy[f], box[f] = (x, y), b
     cut = np.r_[0, np.where(np.diff(cam))[0] + 1, n] if cam is not None else [0, n]
     box = np.concatenate([_interp(box[a:b], int(1.0 * fps)) for a, b in zip(cut[:-1], cut[1:])])

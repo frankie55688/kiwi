@@ -4,28 +4,14 @@
 明明球已經飛出去了，切過去卻又看到擊球的瞬間。球速 40 mph 時差 5 幀就是 6 英尺，不處理的話
 同一拍會變成兩拍，或整個回合從中間斷開。
 
-作法：在每個切換點附近取一小段，用完整的解碼器（物理 + 球員位置 + 規則）試不同的延遲，
-看哪一個能讓前後兩個機位合成一段說得通的球路；整支影片的切換一起投票。
+作法：切換的前後，球多半還在同一段飛行裡。把兩個機位的觀測放進同一條符合物理的軌跡，試不同的延遲，
+看哪一個合得起來；延遲正確時，重疊的那幾幀等於短暫的立體視覺，錯了就對不上。整支影片的切換一起投票。
 """
 from __future__ import annotations
 
-import os
-from concurrent.futures import ProcessPoolExecutor
-
 import numpy as np
 
-from .decoder import DecoderConfig, RallyDecoder
-
-
-class _At:
-    """幀 → 球員位置（可以被 pickle，供多行程使用）。"""
-
-    def __init__(self, xy):
-        self.xy = xy
-
-    def __call__(self, f):
-        p = self.xy[min(max(int(f), 0), len(self.xy) - 1)]
-        return p if np.isfinite(p[0]) else None
+from .decoder import DecoderConfig, RallyDecoder, _Refiner, kink_score
 
 
 def to_world_time(delays: np.ndarray, cam: np.ndarray, traj: np.ndarray, feet: dict[int, np.ndarray]):
@@ -67,93 +53,75 @@ def to_world_time(delays: np.ndarray, cam: np.ndarray, traj: np.ndarray, feet: d
     return cam2, late, traj2, feet2, src
 
 
-def _window_cost(args) -> float:
-    """這一小段用這組延遲解出來的代價。"""
-    P, traj, cam, fps, sigma, feet, sides, delays = args
-    cam2, late, traj2, feet2, src = to_world_time(delays, cam, traj, feet)
-    vis = np.where(np.isfinite(traj2[:, 0]))[0]
-    players = {p: {"pos": _At(feet2[p]), "side": sides[p]} for p in sides}
-    dec = RallyDecoder(P, traj2, fps, players, sigma, DecoderConfig(), cam2, late)
-    dec._set_span(int(vis[0]), int(vis[-1]))
-    cost = dec._search(int(vis[0]), int(vis[-1]))[1]
-    return float(cost + (np.isfinite(traj[:, 0]).sum() - len(vis)))  # 重疊而沒用到的觀測：補上正常的代價
+def _joint_cost(P, uv, cam, when, sigma, fps) -> float:
+    """這些觀測（可以來自不同機位、任意時刻）用同一段飛行來解釋的代價。when：以幀為單位的時刻。"""
+    o = np.argsort(when, kind="stable")
+    n, t = len(o), when[o]
+    traj = np.vstack([np.full((1, 2), np.nan), uv[o], np.full((1, 2), np.nan)])
+    slot = np.r_[t[0] - 1, t, t[-1] + 1]
+    dec = RallyDecoder(P, traj, fps, {}, sigma, DecoderConfig(), np.r_[cam[o][0], cam[o], cam[o][-1]], np.arange(n + 2) - slot)
+    dec._set_span(0, n + 1)
+    fit = _Refiner(dec, [(0, dec.START)], n + 1)
+    fit.t0 = slot[[0, -1]] / fps
+    fit.X[:, 3] = fit.t0
+    return float(fit.run(14).cost)
 
 
-def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, feet: dict[int, np.ndarray],
-                    sides: dict[int, str], reach: float = 0.24, limit: int = 8, workers: int | None = None, verbose: bool = False) -> np.ndarray:
+def _one_flight(traj, cam, sig, c, fps):
+    """切換點 c 前後、看起來屬於同一段飛行的幀：往外走到第一個明顯的折點或空檔為止。"""
+    n, i, j = len(cam), cam[c - 1], cam[c]
+    lo, hi = max(0, c - int(0.6 * fps)), min(n - 1, c + int(0.7 * fps))
+    score = kink_score(traj, lo, hi, fps, sig, cam)
+    vis, gap = np.isfinite(traj[:, 0]), max(3, int(0.09 * fps))
+    sides = []
+    for way, k in ((-1, i), (1, j)):
+        out, f, last = [], c - 1 if way < 0 else c, None
+        while lo <= f <= hi and cam[f] == k:
+            if vis[f]:
+                if last is not None and abs(f - last) > gap:
+                    break
+                if score[f] > 30 and score[f] >= score[max(lo, f - 3):f + 4].max():
+                    break
+                out.append(f)
+                last = f
+            f += way
+        sides.append(np.sort(out).astype(int))
+    return sides
+
+
+def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3,
+                    verbose: bool = False) -> np.ndarray:
     """各機位比 0 號機位慢幾幀（可以是小數）。traj：去除鏡頭變形的影像座標。看不出來的機位回傳 0。"""
     count = len(P)
-    vis = np.isfinite(traj[:, 0])
-    span, half = int(round(reach * fps)), int(1.3 * fps)
-    pairs: dict[tuple[int, int], list] = {}
+    sigma = np.broadcast_to(np.asarray(sigma, float), count)
+    grid = np.arange(-round(reach * fps), round(reach * fps) + 0.1, 0.5)
+    votes: dict[tuple[int, int], np.ndarray] = {}
     for c in np.where((cam[1:] != cam[:-1]) & (cam[1:] >= 0) & (cam[:-1] >= 0))[0] + 1:
-        i, j = int(cam[c - 1]), int(cam[c])
-        a, b = c, c
-        while a > max(0, c - half) and cam[a - 1] == i:
-            a -= 1
-        while b < min(len(cam), c + half) and cam[b] == j:
-            b += 1
-        near = int(0.5 * fps)
-        if min(vis[a:c].sum(), vis[c:b].sum()) < 0.3 * fps or min(vis[max(a, c - near):c].sum(), vis[c:min(b, c + near)].sum()) < 0.1 * fps:
-            continue  # 切換時球不在畫面上
-        key, sign = ((i, j), 1) if i < j else ((j, i), -1)
-        pairs.setdefault(key, []).append((a, b, i, j, sign))
-    if not pairs:
-        return np.zeros(count)
-    step = max(1, int(round(0.04 * fps)))
-    coarse = np.arange(-(span // step), span // step + 1) * step
-
-    def job(w, d):
-        a, b, i, j, sign = w
-        delays = np.zeros(count)
-        delays[j] = d * sign  # d：編號大的機位比編號小的慢多少；窗內以前一個機位為準
-        return (P, traj[a:b], cam[a:b], fps, sigma, {p: np.asarray(xy, float)[a:b] for p, xy in feet.items()}, sides, delays)
-
-    def solve(run):
-        rel = {}
-        for key, ws in pairs.items():
-            ws = sorted(ws, key=lambda w: -(vis[w[0]:w[1]].mean()))[:limit]
-            table = {}
-
-            def add(ds):
-                ds = [d for d in ds if d not in table and abs(d) <= span + step]
-                out = list(run([job(w, d) for d in ds for w in ws]))
-                for q, d in enumerate(ds):
-                    table[d] = np.array(out[q * len(ws):(q + 1) * len(ws)])
-
-            def total():
-                ds = sorted(table)
-                m = np.array([table[d] for d in ds])
-                return ds, np.minimum(m - m.min(0), 30.0).sum(1)  # 每個切換點最多投 30 分：有的切換點本來就解不好
-
-            add([int(d) for d in coarse])
-            for _ in range(2):  # 在最好的附近補滿每一幀
-                ds, t = total()
-                best = ds[int(np.argmin(t))]
-                add(range(best - step - 1, best + step + 2))
-            ds, t = total()
-            k = int(np.argmin(t))
-            if verbose:
-                print(f"   機位 {key}：{len(ws)} 個切換點，延遲 {ds[k]:+d} 幀；代價", {int(d): round(float(v), 1) for d, v in zip(ds, t)})
-            zero = t[ds.index(0)]
-            if zero - t[k] < 6 or abs(ds[k]) > span:
-                rel[key] = (0.0, 0.0)
-                continue
-            f = float(ds[k])
-            if 0 < k < len(ds) - 1 and ds[k + 1] - ds[k] == ds[k] - ds[k - 1] == 1:  # 拋物線內插出不到一幀的部分
-                l, m, r = t[k - 1:k + 2]
-                f += float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5))
-            rel[key] = (f, float(zero - t[k]))
-        return rel
-
-    workers = workers or os.cpu_count() or 1
-    try:
-        if workers < 2:
-            raise OSError
-        with ProcessPoolExecutor(workers) as pool:
-            rel = solve(lambda jobs: pool.map(_window_cost, jobs))
-    except (OSError, RuntimeError, ImportError, AssertionError):  # 不允許開子行程的環境（例如瀏覽器）
-        rel = solve(lambda jobs: map(_window_cost, jobs))
+        a, b = _one_flight(traj, cam, sigma[np.maximum(cam, 0)], c, fps)
+        if min(len(a), len(b)) < 3 or len(a) + len(b) < 12:
+            continue
+        i, j, fr = int(cam[c - 1]), int(cam[c]), np.r_[a, b]
+        # d：切換後的機位比切換前的慢多少；它的第 g 幀其實是在 g − d 拍的
+        cost = np.array([_joint_cost(P, traj[fr], cam[fr], np.r_[a, b - d].astype(float), sigma, fps) for d in grid])
+        k = int(np.argmin(cost))
+        ok = cost[k] < 1.6 * len(fr) and 0 < k < len(grid) - 1
+        if verbose:
+            print(f"   切換 {c / fps:.2f}s 機位 {i}→{j}，{len(a)}+{len(b)} 個觀測：延遲 {grid[k]:+.1f} 幀，代價 {cost[k]:.1f}（不修正 {cost[len(grid) // 2]:.1f}）"
+                  + ("" if ok else "，不採用"))
+        if ok:
+            v = np.minimum(cost - cost[k], 25.0)
+            key, v = ((i, j), v) if i < j else ((j, i), v[::-1])
+            votes[key] = votes.get(key, 0.0) + v
+    rel = {}
+    for key, v in votes.items():
+        k = int(np.argmin(v))
+        f, gain = float(grid[k]), float(v[len(grid) // 2] - v[k])
+        if gain < 5:  # 和「沒有延遲」分不出來
+            f = 0.0
+        elif 0 < k < len(grid) - 1:  # 拋物線內插
+            l, m, r = v[k - 1:k + 2]
+            f += float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)) * (grid[1] - grid[0])
+        rel[key] = (f, float(np.ptp(v)))
     out, known = np.zeros(count), {0}
     while True:  # 沒有直接切換過的機位，經由其他機位推算
         todo = [(w, k) for k, (_, w) in rel.items() if (k[0] in known) != (k[1] in known)]
