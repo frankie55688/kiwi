@@ -69,7 +69,7 @@ def analyze(
     if track_cache and os.path.exists(track_cache):
         with open(track_cache, "rb") as fh:
             trk = pickle.load(fh)
-    if not isinstance(trk, Tracks):
+    if not isinstance(trk, Tracks) or getattr(trk, "cam", None) is None:
         trk = track(info, scene, detector, workers, lambda f: report("track", f))
     fresh = getattr(trk, "skeletons", None) is None
     if skeletons and fresh:

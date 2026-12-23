@@ -44,6 +44,12 @@ class Tracks:
     kps: dict = field(repr=False, default_factory=dict)  # 球員 → {幀: COCO 17 個關鍵點}
     skeletons: dict | None = field(repr=False, default=None)  # 球員 → pose.RawPose；None = 還沒跑
 
+    def __post_init__(self):
+        if self.cam is None:
+            self.cam = np.zeros(self.n, int)
+        if self.dup is None:
+            self.dup = np.zeros(self.n, bool)
+
 
 _S: dict = {}  # 工作行程自己的狀態
 

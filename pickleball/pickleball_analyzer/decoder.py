@@ -52,7 +52,7 @@ class DecoderConfig:
     cost_restart: float = 14.0  # 死球後不到 1 秒就又發球（2 秒以上不罰）
     cost_catch: float = 3.0  # 放手、彈地之後又接住（發球前拍球）
     cost_early_volley: float = 10.0  # 違反雙彈跳規則的截擊
-    cost_kitchen_volley: float = 8.0  # 踩在廚房裡截擊是犯規：多半是球先彈了一下（短彈跳）
+    cost_kitchen_volley: float = 2.5  # 踩在廚房裡截擊是犯規，少見：多半是球先彈了一下（短彈跳）
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
     skip_held: float = 1.25  # 閒置而且球就在某位球員身邊（持球、拍球）
     held_ft: float = 3.0
