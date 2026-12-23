@@ -35,7 +35,8 @@ class Camera:
             center = -np.linalg.solve(R, t)
         self.K = np.array([[f, 0, self.cx], [0, f, self.cy], [0, 0, 1.0]])
         self.R, self.t, self.center = R, t, center
-        self.P = self.K @ np.column_stack([R, t])
+        self.P = self.K @ np.column_stack([R, t])  # 不含鏡頭變形
+        self.lens = court.lens
 
     @staticmethod
     def _estimate_focal(A: np.ndarray, width: int) -> float:
@@ -62,12 +63,14 @@ class Camera:
     def project(self, pts3d) -> np.ndarray:
         X = np.asarray(pts3d, dtype=np.float64).reshape(-1, 3)
         Xh = np.hstack([X, np.ones((len(X), 1))]) @ self.P.T
-        return Xh[:, :2] / Xh[:, 2:3]
+        uv = Xh[:, :2] / Xh[:, 2:3]
+        return self.lens.distort(uv) if self.lens else uv
 
     def on_plane(self, uv, z: float = 0.0) -> np.ndarray:
         """影像座標的視線與高度 z 的水平面的交點 (x, y)。uv 可以是一個點或 (N, 2)。"""
         uv = np.asarray(uv, float)
         q = uv.reshape(-1, 2)
+        q = self.lens.undistort(q) if self.lens else q
         H = np.column_stack([self.P[:, 0], self.P[:, 1], self.P[:, 2] * z + self.P[:, 3]])
         h = np.linalg.solve(H, np.column_stack([q, np.ones(len(q))]).T).T
         xy = h[:, :2] / h[:, 2:3]

@@ -46,11 +46,13 @@ class DecoderConfig:
     cost_unknown_start: float = 3.0
     cost_odd_server: float = 4.0  # 回合由不在底線附近的人開始
     cost_release: float = 4.0  # 看得到發球者放手（拋球、落地發球）的過程
+    cost_restart: float = 14.0  # 死球後不到 1 秒就又發球（2 秒以上不罰）
     cost_catch: float = 3.0  # 放手、彈地之後又接住（發球前拍球）
     cost_early_volley: float = 10.0  # 違反雙彈跳規則的截擊
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
     skip_held: float = 1.25  # 閒置而且球就在某位球員身邊（持球、拍球）
     held_ft: float = 3.0
+    held_speed: tuple = (11.0, 7.0)  # 相對於球員 11 ft/s 以下算持球／拍球，18 ft/s 以上一定不是
     robust_c: float = 3.0  # 離群值：殘差超過幾個 σ 之後影響力遞減
     model_err_ft: float = 0.04  # 物理模型本身的誤差（側旋、風、球晃動），離鏡頭越近對應越多像素
     reach_xy: tuple = (2.2, 1.8)  # 擊球點相對腳的標準差 (ft)
@@ -140,6 +142,7 @@ def flight_acc(lift, side, d):
 
 
 _U = np.linspace(0.0, 1.0, 13)
+_DV4 = np.vstack([np.zeros(3), np.eye(3)])  # 差分用：不變、vx+1、vy+1、vz+1 ft/s
 
 
 def drag_defect(v0, acc, kappa, T, k):
@@ -347,20 +350,37 @@ class RallyDecoder:
         self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
 
     def _skip_costs(self):
-        """每一幀「不解釋這個觀測」的代價。視線離某位球員的身體很近 → 多半是持球或拍球。"""
+        """每一幀「不解釋這個觀測」的代價。
+
+        視線離某位球員的身體很近、而且球相對於他移動得很慢 → 多半是持球或拍球，代價低。
+        （高速飛過球員身邊的球不算。）
+        """
         d = self.ref - self.C
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         out = np.full(len(d), self.cfg.skip_obs)
+        w = max(2, int(round(0.07 * self.fps)))
         for f in self._vis:
+            near = self._vis[(self._vis >= f - w) & (self._vis <= f + w)]
+            if len(near) < 3:
+                near = self._vis[np.argsort(np.abs(self._vis - f))[:3]]
+            a, b = int(near[0]), int(near[-1])
             for p in self.pids:
                 xy = self.players[p]["pos"](int(f))
                 if xy is None or not np.all(np.isfinite(xy)):
                     continue
                 body = np.column_stack([np.repeat([xy], 5, 0), [0.5, 1.7, 3.0, 4.2, 5.4]]) - self.C
                 off = body - (body @ d[f])[:, None] * d[f]
-                if np.min((off**2).sum(1)) < self.cfg.held_ft**2:
-                    out[f] = self.cfg.skip_held
-                    break
+                k = int(np.argmin((off**2).sum(1)))
+                if (off[k] ** 2).sum() >= self.cfg.held_ft**2:
+                    continue
+                # 視線在球員那個距離上移動的速度，扣掉球員自己的移動
+                r = np.linalg.norm(body[k])
+                pa, pb = self.players[p]["pos"](a), self.players[p]["pos"](b)
+                move = np.zeros(3) if pa is None or pb is None else np.array([*(np.asarray(pb) - pa), 0.0])
+                move -= (move @ d[f]) * d[f]
+                v = np.linalg.norm((d[b] - d[a]) * r - move) * self.fps / max(b - a, 1)
+                q = np.clip((v - self.cfg.held_speed[0]) / self.cfg.held_speed[1], 0.0, 1.0)
+                out[f] = min(out[f], self.cfg.skip_held + (self.cfg.skip_obs - self.cfg.skip_held) * q)
         return out
 
     def _set_span(self, s, e):
@@ -402,13 +422,17 @@ class RallyDecoder:
         for it in range(5):
             acc = G_FTPS2 * (x[:, 7:8] * right + (x[:, 6:7] - 1) * np.array([0, 0, 1.0]))
             X = x[:, None, :3] + b[..., None] * x[:, None, 3:6] + h[..., None] * acc[:, None]
-            if it:
-                X += interp_defect(drag_defect(np.clip(x[:, 3:6], -120, 120), acc, kap, T, cfg.drag_k)[0], ub)
+            if it:  # 二次阻力的修正，以及它對初速度的導數（少了導數，長飛行會收斂得很慢）
+                v4 = (np.clip(x[:, 3:6], -120, 120)[None] + _DV4[:, None]).reshape(-1, 3)
+                d4 = drag_defect(v4, np.tile(acc, (4, 1)), np.tile(kap, 4), np.tile(T, 4), cfg.drag_k)[0]
+                d4 = interp_defect(d4, np.tile(ub, (4, 1))).reshape(4, K, W, 3)
+                X += d4[0]
+                dd = np.moveaxis(d4[1:] - d4[0], 0, -1)  # (K, W, xyz, v)
             q = X @ P[:, :3].T + P[:, 3]
             dep = np.maximum(q[..., 2], 5.0)
             hat = np.clip(q[..., :2] / dep[..., None], -9e3, 9e3)
             Rq = (P[None, None, :2, :3] - hat[..., None] * P[2, :3]) / (dep[..., None] * sig)[..., None]
-            A[..., :3], A[..., 3:6] = Rq, Rq * b[..., None, None]
+            A[..., :3], A[..., 3:6] = Rq, Rq * b[..., None, None] + (Rq @ dd if it else 0.0)
             gh = G_FTPS2 * h[..., None]
             A[..., 6], A[..., 7] = Rq[..., 2] * gh, (Rq @ right[:, None, :, None])[..., 0] * gh
             r = (hat - uv) / sig
@@ -476,14 +500,18 @@ class RallyDecoder:
         inbox: list[list] = [[] for _ in range(nk)]
         store = {k: [] for k in ("cost", "lab", "par", "knot", "new")}
         n_store, best_pre = 0, np.full(nk, np.inf)
-        idle_c, idle_n = 0.0, -1  # 目前沒有在打回合的最小代價，以及它接在哪個事件之後
+        # 沒有在打回合的最小代價（扣掉累計的閒置代價），以及它接在哪個事件之後
+        base_c, base_n = 0.0, -1
+        ends_c, ends_n = np.full(nk, np.inf), np.full(nk, -1)  # 每個時刻結束的回合；要隔一陣子才會再發球
         best_end = (np.inf, -1)
         start_C = np.diag(np.array([8.0, 16.0, 3.5, 16.0, 45.0, 16.0]) ** 2)[None]
-        for i in range(nk):
-            if i:
-                idle_c += skip[i] - skip[i - 1]
-            if i == nk - 1:
-                break
+        for i in range(nk - 1):
+            pause = np.clip((2.0 - (knots[i] - knots[:i]) / fps) / 1.2, 0.0, 1.0) * cfg.cost_restart
+            q = ends_c[:i] + pause
+            idle_c, idle_n = base_c, base_n
+            if i and q.min() < idle_c:
+                idle_c, idle_n = float(q.min()), int(ends_n[np.argmin(q)])
+            idle_c += skip[i]
             # ---- 新回合從這裡開始
             if idle_c + cfg.cost_hit < best_pre[i] + cfg.prune:
                 for lab in np.where(ok[:, i])[0]:
@@ -514,10 +542,15 @@ class RallyDecoder:
             for k, v in zip(store, (c, lab, par[keep], np.full(len(keep), i), new[keep])):
                 store[k].append(v)
             # ---- 回合到此結束
-            stop = c + self.end_cost[lab]
-            if stop.min() < idle_c:
-                idle_c, idle_n = float(stop.min()), int(ids[np.argmin(stop)])
+            stop = c + self.end_cost[lab] - skip[i]
             go = lab < self.CATCH
+            if go.any():
+                n = int(np.argmin(np.where(go, stop, np.inf)))
+                ends_c[i], ends_n[i] = stop[n], ids[n]
+            if not go.all():  # 拍球後接住：隨時可以再發球
+                n = int(np.argmin(np.where(go, np.inf, stop)))
+                if stop[n] < base_c:
+                    base_c, base_n = float(stop[n]), int(ids[n])
             if not go.any():
                 continue
             m, C, c, lab, ids = m[go], C[go], c[go], lab[go], ids[go]
@@ -530,7 +563,7 @@ class RallyDecoder:
                 continue
             x, S, g, sc, kap, T, right = self._segments(i, ks, knots, ks == nk - 1, m[int(np.argmin(c)), :3])
             # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併
-            bound = np.minimum(best_pre[ks], idle_c + skip[ks] - skip[i] + 20.0) + cfg.prune
+            bound = np.minimum(best_pre[ks], min(base_c, ends_c[:i + 1].min()) + skip[ks] + 20.0) + cfg.prune
             q = np.where((c.min() + sc < bound) | (ks == nk - 1))[0]
             if len(q) == 0:
                 continue
@@ -559,6 +592,9 @@ class RallyDecoder:
             self._advance(xm, Jt, cost, crossing, kap, T, right, ks, lab, ids, best_pre, inbox, priors)
         store = {k: np.concatenate(v) for k, v in store.items()}
         self._nodes = {**store, "knots": knots}
+        n = int(np.argmin(ends_c))
+        idle_c, idle_n = (float(ends_c[n]), int(ends_n[n])) if ends_c[n] < base_c else (base_c, base_n)
+        idle_c += skip[-1]
         open_end = best_end[0] < idle_c
         node, cost = (best_end[1], best_end[0]) if open_end else (idle_n, idle_c)
         rallies, path = [], []

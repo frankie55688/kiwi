@@ -10,8 +10,9 @@ import time
 import numpy as np
 
 from . import analytics, video
+from .calibrate import detect, line_image, refine
 from .camera import Camera
-from .court import FAR, NEAR, Court
+from .court import COURT_CORNERS, FAR, NEAR, Court
 from .events import estimate_noise_px, reconstruct
 from .physics import cubic
 from .vision import Tracks, track
@@ -44,12 +45,11 @@ def analyze(
     report = progress or (lambda *_: None)
     say = print if verbose else (lambda *_: None)
     info = video.probe(video_path, fps)
-    if court is None:
-        court = Court.auto_detect(np.median(np.stack(video.sample(info, 16)), axis=0).astype(np.uint8))
-    else:
-        court = Court(court.image_corners * info.scale)
-    camera = Camera(court, info.size, focal=focal * info.scale if focal else None)
-    say(f"[1/4] {info.n} 幀，{info.fps:.2f} fps，{info.size[0]}x{info.size[1]}；"
+    court, camera, cal = calibrate_video(info, court, focal)
+    if cal:
+        say(f"      球場校正：{cal.support * 100:.0f}% 的球場線吻合，誤差 {cal.error_px:.2f}px")
+    cadence = f"（檔案 {info.file_fps:.2f} fps，含重複幀）" if info.ratio < 1 else ""
+    say(f"[1/4] 約 {info.n} 幀，{info.fps:.2f} fps{cadence}，{info.size[0]}x{info.size[1]}；"
         f"相機 f={camera.focal:.0f}px，位置 {np.round(camera.center, 1)} ft")
     trk = None
     if track_cache and os.path.exists(track_cache):
@@ -63,9 +63,9 @@ def analyze(
     seen = np.isfinite(trk.ball[~trk.dup, 0]).mean()
     say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
         f"球員 {len(trk.feet)} 位，重複幀 {int(trk.dup.sum())}")
-    result = analyze_tracks(camera, trk.ball, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
+    result = analyze_tracks(camera, court.undistort(trk.ball), trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
                             progress=lambda f: report("decode", f))
-    result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": info.n,
+    result["meta"] = {"title": title, "video": os.path.basename(video_path), "fps": round(info.fps, 3), "frames": trk.n,
                       "image_size": list(info.size), "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
                       "camera": {"focal_px": round(camera.focal, 1), "center_ft": np.round(camera.center, 2).tolist(),
                                  "P": np.round(camera.P / np.linalg.norm(camera.P[2, :3]), 6).tolist()},
@@ -87,6 +87,22 @@ def analyze(
     report("done", 1.0)
     say(f"[4/4] 完成（{time.time() - t_start:.1f}s）" + (f" → {out_dir}" if out_dir else ""))
     return result
+
+
+def calibrate_video(info: video.VideoInfo, court: Court | None = None, focal: float | None = None):
+    """球場校正。court：手動指定的角點（原始影片像素），會再用球場線微調；None = 全自動。回傳 (Court, Camera, Calibration|None)。"""
+    clean = np.median(np.stack(video.sample(info, 32)), axis=0).astype(np.uint8)
+    if court is None:
+        cal = detect(clean)
+        return cal.court, cal.camera, cal
+    court = court.scaled(info.scale)
+    camera = Camera(court, info.size, focal=focal * info.scale if focal else None)
+    if focal is None:
+        cal = refine(line_image(clean), camera)
+        moved = np.abs(cal.court.to_image(COURT_CORNERS) - court.to_image(COURT_CORNERS)).max()
+        if cal.reliable and moved < 0.03 * info.size[0]:  # 線夠清楚、又沒有跑掉，就相信微調的結果
+            return cal.court, cal.camera, cal
+    return court, camera, None
 
 
 def analyze_tracks(camera: Camera, traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,

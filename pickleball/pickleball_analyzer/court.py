@@ -82,10 +82,39 @@ def court_lines() -> list[tuple[tuple[float, float], tuple[float, float]]]:
 
 
 @dataclass
+class Lens:
+    """鏡頭的徑向變形：u_d = c + (u - c)(1 + k1·r²)，r 以焦距為單位。"""
+
+    f: float
+    cx: float
+    cy: float
+    k1: float
+
+    def distort(self, uv) -> np.ndarray:
+        q = (np.asarray(uv, float) - [self.cx, self.cy]) / self.f
+        return q * (1 + self.k1 * (q**2).sum(-1, keepdims=True)) * self.f + [self.cx, self.cy]
+
+    def undistort(self, uv) -> np.ndarray:
+        d = (np.asarray(uv, float) - [self.cx, self.cy]) / self.f
+        q = d
+        for _ in range(8):
+            q = d / (1 + self.k1 * (q**2).sum(-1, keepdims=True))
+        return q * self.f + [self.cx, self.cy]
+
+    def scaled(self, s: float) -> "Lens":
+        return Lens(self.f * s, self.cx * s, self.cy * s, self.k1)
+
+
+@dataclass
 class Court:
-    """以影像中四個角點建立的地面單應矩陣。"""
+    """以影像中四個角點建立的地面單應矩陣。
+
+    有鏡頭變形時，image_corners 是「去除變形後」的位置；to_court / to_image 會自動換算，
+    所以外界看到的影像座標一律是原始畫面的像素。
+    """
 
     image_corners: np.ndarray  # (4,2)：遠左、遠右、近右、近左
+    lens: Lens | None = None
 
     def __post_init__(self) -> None:
         self.image_corners = np.asarray(self.image_corners, dtype=np.float64).reshape(4, 2)
@@ -102,10 +131,19 @@ class Court:
         return ph[:, :2] / ph[:, 2:3]
 
     def to_court(self, pts) -> np.ndarray:
-        return self._apply(self.Hinv, pts)
+        return self._apply(self.Hinv, self.undistort(pts))
 
     def to_image(self, pts) -> np.ndarray:
-        return self._apply(self.H, pts)
+        p = self._apply(self.H, pts)
+        return self.lens.distort(p) if self.lens else p
+
+    def undistort(self, pts) -> np.ndarray:
+        """原始影像座標 → 沒有鏡頭變形的影像座標（NaN 會保留）。"""
+        return self.lens.undistort(pts) if self.lens else np.asarray(pts, dtype=np.float64)
+
+    def scaled(self, s: float) -> "Court":
+        """影像縮放 s 倍之後的同一個球場。"""
+        return Court(self.image_corners * s, self.lens.scaled(s) if self.lens else None)
 
     # ---- 建構方式 -------------------------------------------------------
     @classmethod
@@ -116,43 +154,9 @@ class Court:
             raise ValueError("需要剛好 4 個角點：遠左;遠右;近右;近左")
         return cls(np.array(pts))
 
-    @classmethod
-    def auto_detect(cls, frame: np.ndarray, white_thresh: int = 190) -> "Court":
-        """從白色球場線自動找出球場外框（適合乾淨的固定機位畫面）。
-
-        作法：白色像素遮罩 → 最大輪廓的凸包 → 近似為四邊形。
-        若失敗會丟出 RuntimeError，此時請改用 --corners 手動指定。
-        """
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, (0, 0, white_thresh), (180, 60, 255))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not contours:
-            raise RuntimeError("找不到白色球場線")
-        hull = cv2.convexHull(max(contours, key=cv2.contourArea))
-        peri = cv2.arcLength(hull, True)
-        quad = None
-        for eps in np.linspace(0.01, 0.08, 15):
-            approx = cv2.approxPolyDP(hull, eps * peri, True)
-            if len(approx) == 4:
-                quad = approx.reshape(4, 2).astype(np.float64)
-                break
-        if quad is None:
-            raise RuntimeError("無法把球場外框近似為四邊形")
-        return cls(order_corners(quad))
-
     def polygon_image(self, margin_ft: float = 0.0) -> np.ndarray:
         m = margin_ft
         c = np.array(
             [[-m, -m], [COURT_WIDTH + m, -m], [COURT_WIDTH + m, COURT_LENGTH + m], [-m, COURT_LENGTH + m]]
         )
         return self.to_image(c)
-
-
-def order_corners(pts: np.ndarray) -> np.ndarray:
-    """把 4 個點排成：遠左、遠右、近右、近左（影像 y 小的是遠端）。"""
-    pts = np.asarray(pts, dtype=np.float64)
-    by_y = pts[np.argsort(pts[:, 1])]
-    far = by_y[:2][np.argsort(by_y[:2, 0])]
-    near = by_y[2:][np.argsort(by_y[2:, 0])]
-    return np.array([far[0], far[1], near[1], near[0]])

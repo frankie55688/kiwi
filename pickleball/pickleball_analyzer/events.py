@@ -35,12 +35,21 @@ class RallyTrack:
         return None
 
 
-def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0) -> list[tuple[int, int]]:
-    """連續看得到球的區段；中間消失不超過 max_gap 幀的視為同一段。"""
+def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0) -> list[tuple[int, int]]:
+    """連續看得到球的區段；中間消失不超過 max_gap 幀的視為同一段。
+
+    sky_gap：高吊球從畫面上緣飛出去再掉回來時，允許消失更久。
+    """
     vis = np.where(~np.isnan(traj[:, 0]))[0]
     if len(vis) == 0:
         return []
-    cut = np.where(np.diff(vis) - 1 > max_gap)[0]
+    gap = np.diff(vis) - 1
+    cut = gap > max_gap
+    if sky_gap > max_gap and len(vis) > 3:
+        y, dy = traj[vis, 1], np.r_[0.0, np.diff(traj[vis, 1]) / np.maximum(np.diff(vis), 1)]
+        up, down = y[:-1] + 3 * dy[:-1] < 0, y[1:] - 3 * np.r_[dy[2:], 0.0] < 0
+        cut &= ~(up & down & (gap <= sky_gap))
+    cut = np.where(cut)[0]
     starts, ends = np.r_[vis[0], vis[cut + 1]], np.r_[vis[cut], vis[-1]]
     return [(int(a), int(b)) for a, b in zip(starts, ends) if b - a + 1 >= min_len]
 
@@ -88,7 +97,7 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
     traj = drop_outliers(traj, sigma)
     feet = {p: np.asarray(xy, float) for p, xy in feet.items()}
     sides = player_sides(feet)
-    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps))
+    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps))
     jobs = [(P, traj, fps, feet, sides, sigma, cfg, s, e) for s, e in spans]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []

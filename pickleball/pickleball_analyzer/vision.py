@@ -28,7 +28,7 @@ class Tracks:
     fps: float
     n: int
     size: tuple[int, int]
-    ball: np.ndarray  # (n, 2) 影像座標，NaN = 沒看到
+    ball: np.ndarray  # (n, 2) 原始影像座標，NaN = 沒看到
     feet: dict[int, np.ndarray]  # 球員 → (n, 2) 球場座標
     boxes: dict[int, np.ndarray]  # 球員 → (n, 4) 影像外框
     dup: np.ndarray = field(repr=False, default=None)
@@ -39,10 +39,10 @@ class Tracks:
 _S: dict = {}  # 工作行程自己的狀態
 
 
-def _init(corners, background, color, ball_px, detector, samples):
+def _init(court, background, ball_px, detector, samples):
     cv2.setNumThreads(1)
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    _S.update(bg=background, color=color, finder=BallFinder(ball_px), det=None, spec=(detector, corners, samples))
+    _S.update(bg=background, finder=BallFinder(ball_px), det=None, spec=(detector, court, samples))
 
 
 def _learn(burst, gap):
@@ -56,7 +56,7 @@ def _detect(batch, color):
         dets = None
         if people:
             if _S["det"] is None:
-                kind, corners, samples = _S["spec"]
+                kind, court, samples = _S["spec"]
                 if kind != "motion":
                     try:
                         import torch
@@ -64,7 +64,7 @@ def _detect(batch, color):
                         torch.set_num_threads(1)
                     except ImportError:
                         pass
-                _S["det"] = make_detector(kind, Court(corners), samples)
+                _S["det"] = make_detector(kind, court, samples)
             dets = _S["det"](frame)
         out.append((g, _S["finder"](frame, _S["bg"], color), dets))
     return out
@@ -103,7 +103,7 @@ def track(info: video.VideoInfo, court: Court, detector: str = "auto", workers: 
     ball_px = (BALL_FT * min(ppf), BALL_FT * max(ppf))
     samples = video.sample(info)
     background = np.median(np.stack(samples), axis=0).astype(np.uint8)
-    init = (court.image_corners, background, None, ball_px, detector, samples if detector == "motion" else None)
+    init = (court, background, ball_px, detector, samples if detector == "motion" else None)
     pool = make_pool(workers, init)
     tell = progress or (lambda f: None)
     try:
@@ -112,8 +112,7 @@ def track(info: video.VideoInfo, court: Court, detector: str = "auto", workers: 
         color = learn_color([j.result() for j in learned], ball_px) or DEFAULT_COLOR
         tell(0.05)
         every = max(1, int(round(info.fps / people_hz)))
-        balls = [np.zeros((0, 10), np.float32) for _ in range(info.n)]
-        people, missing = {}, np.ones(info.n, bool)
+        balls, people, seen = {}, {}, set()
         jobs, batch, last_people = deque(), [], -10**9
 
         def collect(k):
@@ -122,10 +121,12 @@ def track(info: video.VideoInfo, court: Court, detector: str = "auto", workers: 
                     balls[g] = c
                     if d is not None:
                         people[g] = d
-                    tell(0.05 + 0.9 * g / info.n)
+                    tell(min(0.95, 0.05 + 0.9 * g / info.n))
 
         for g, frame, dup in video.frames(info):
-            missing[g] = dup
+            last = g
+            if not dup:
+                seen.add(g)
             who = g - last_people >= every
             if dup and not who:
                 continue
@@ -140,17 +141,18 @@ def track(info: video.VideoInfo, court: Court, detector: str = "auto", workers: 
         collect(0)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    for g in np.where(missing)[0]:
-        balls[g] = balls[g][:0]
+    n, none = last + 1, np.zeros((0, 10), np.float32)
+    missing = np.array([g not in seen for g in range(n)])
+    balls = [balls[g] if g in seen and g in balls else none for g in range(n)]
     vmax = 5.2 * max(ppf)  # 近端約 105 mph，以 30 fps 計的每幀位移
     pick = link(balls, [scores(c, color, ball_px) for c in balls], info.fps, vmax, skip=missing)
     color = refine_color(balls, pick, color)
     pick = link(balls, [scores(c, color, ball_px) for c in balls], info.fps, vmax, skip=missing)
-    ball = np.full((info.n, 2), np.nan)
+    ball = np.full((n, 2), np.nan)
     ok = pick >= 0
     ball[ok] = [balls[g][pick[g], :2] for g in np.where(ok)[0]]
     found = associate(people, court, info.fps)
-    filled = {p: fill(t, info.n, info.fps) for p, t in found.items()}
+    filled = {p: fill(t, n, info.fps) for p, t in found.items()}
     tell(1.0)
-    return Tracks(info.fps, info.n, info.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
+    return Tracks(info.fps, n, info.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
                   missing, color, detector)

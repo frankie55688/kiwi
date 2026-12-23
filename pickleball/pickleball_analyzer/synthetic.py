@@ -22,7 +22,6 @@ from .court import (
     NET_HEIGHT_POST,
     NET_Y,
     NVZ_DEPTH,
-    court_lines,
 )
 from .decoder import DRAG_K, net_height
 from .physics import G_FTPS2
@@ -542,10 +541,12 @@ def _draw_static(cam: SynthCamera) -> np.ndarray:
     cv2.fillPoly(img, [out.astype(np.int32)], (90, 140, 75))
     court = cam.corners()
     cv2.fillPoly(img, [court.astype(np.int32)], (150, 95, 40))  # 藍色場地
-    for a, b in court_lines():
-        pa, pb = cam.project([[*a, 0], [*b, 0]])
-        cv2.line(img, tuple(np.round(pa).astype(int)), tuple(np.round(pb).astype(int)),
-                 (245, 245, 245), 2, cv2.LINE_AA)
+    w = 2 / 12  # 線寬 2 吋，外緣才是球場尺寸
+    W, L, N, K = COURT_WIDTH, COURT_LENGTH, NET_Y, NVZ_DEPTH
+    for x0, y0, x1, y1 in ((0, 0, w, L), (W - w, 0, W, L), (0, 0, W, w), (0, L - w, W, L), (0, N - K, W, N - K + w), (0, N + K - w, W, N + K),
+                           (W / 2 - w / 2, 0, W / 2 + w / 2, N - K), (W / 2 - w / 2, N + K, W / 2 + w / 2, L)):
+        q = cam.project([[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]])
+        cv2.fillPoly(img, [np.round(q * 16).astype(np.int32)], (245, 245, 245), cv2.LINE_AA, 4)
     return img
 
 
