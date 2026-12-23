@@ -42,6 +42,7 @@ class Tracks:
     colors: list = field(repr=False, default_factory=list)
     detector: str = ""
     kps: dict = field(repr=False, default_factory=dict)  # 球員 → {幀: COCO 17 個關鍵點}
+    skeletons: dict | None = field(repr=False, default=None)  # 球員 → pose.RawPose；None = 還沒跑
 
 
 _S: dict = {}  # 工作行程自己的狀態

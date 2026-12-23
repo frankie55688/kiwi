@@ -100,6 +100,7 @@ class RawPose:
     score: np.ndarray  # (K,)
 
 
+MIN_SCORE = 0.5  # 骨架信心的中位數低於這個就不採用（真人轉播約 1.0）
 _NET: list = []
 
 
@@ -180,6 +181,9 @@ def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float =
                 jobs.append((meta, pool.submit(_run, np.stack(crops))))
                 meta, crops = [], []
                 collect(3 * workers)
+                seen = [r[3] for v in out.values() for r in v]
+                if len(seen) >= 200 and np.median(seen) < MIN_SCORE:  # 太小、太糊、或根本不是真人：骨架不可信
+                    return {}
         if crops:
             jobs.append((meta, pool.submit(_run, np.stack(crops))))
         collect(0)
@@ -205,6 +209,7 @@ class Body:
     hz: float
     joints: np.ndarray  # (T, 21, 3) 英尺；NaN = 沒有資料
     scale: float  # 體型（1 = 模型的平均身材）
+    sd: np.ndarray | None = None  # (T, 3) 身體位置的標準差（腳被擋住時會變大）
 
     def at(self, t: np.ndarray, j: int | list[int]) -> np.ndarray:
         """時刻 t（秒）某個關節的位置，線性內插。"""
@@ -228,7 +233,7 @@ _FEET = np.array([L_HEEL, R_HEEL, L_TOE, R_TOE])
 
 
 def place(P: np.ndarray, uv: np.ndarray, vis: np.ndarray, world: np.ndarray, height_px: float, s0: float, s_sd: float):
-    """一個瞬間：骨架 + 相機 → (骨盆的球場座標, 各關節相對骨盆的位移 (33, 3) ft, 體型)。uv：去除鏡頭變形的影像座標。
+    """一個瞬間：骨架 + 相機 → (骨盆的球場座標, 各關節相對骨盆的位移 (33, 3) ft, 體型, 位置的共變異數)。uv：去除鏡頭變形的影像座標。
 
     未知數是骨盆位置與體型：每個關節的投影要對上影像，最低的腳要踩在地面上。
     """
@@ -247,6 +252,7 @@ def place(P: np.ndarray, uv: np.ndarray, vis: np.ndarray, world: np.ndarray, hei
     sig = 0.02 * height_px + 1.0
     u, V1, w = uv[_USE], V[_USE], np.clip(vis[_USE], 0.02, 1.0) / sig
     C, s = None, s0
+    ground = 0.12 + 0.7 * float(1 - np.clip(vis[_FEET].max(), 0, 1))  # 看不到腳時，腿的姿勢是猜的
     for _ in range(4):
         dep = np.full(len(u), 60.0) if C is None else np.maximum((C + s * V1) @ r3 + P[2, 3], 3.0)
         rows, rhs = [], []
@@ -255,32 +261,70 @@ def place(P: np.ndarray, uv: np.ndarray, vis: np.ndarray, world: np.ndarray, hei
             q = w / dep
             rows.append(np.column_stack([a * q[:, None], (a * V1).sum(1) * q]))
             rhs.append((u[:, k] * P[2, 3] - P[k, 3]) * q)
-        rows += [np.array([[0, 0, 1.0, low]]) / 0.12, np.array([[0, 0, 0, 1.0]]) / s_sd]
-        rhs += [np.array([0.06 / 0.12]), np.array([s0 / s_sd])]
+        rows += [np.array([[0, 0, 1.0, low]]) / ground, np.array([[0, 0, 0, 1.0]]) / s_sd]
+        rhs += [np.array([0.06 / ground]), np.array([s0 / s_sd])]
         A, b = np.vstack(rows), np.concatenate(rhs)
         sol, *_ = np.linalg.lstsq(A, b, rcond=None)
         C, s = sol[:3], float(np.clip(sol[3], 0.6, 1.5))
         n = len(u)
         r = (A @ sol - b)[:2 * n].reshape(2, n)
         w = np.clip(vis[_USE], 0.02, 1.0) / sig / np.sqrt(1 + (r**2).sum(0) / 6.0)  # 對不上的關節降低權重
-    return C, s * V, s
+    return C, s * V, s, np.linalg.inv(A.T @ A + 1e-9 * np.eye(4))[:3, :3] + 0.1**2 * np.eye(3)
 
 
-def _smooth(t: np.ndarray, v: np.ndarray, w: np.ndarray, at: np.ndarray, h: float, order: int, max_gap: float) -> np.ndarray:
-    """不等間隔樣本 (t, v) → 在 at 這些時刻的局部加權多項式擬合；離最近的樣本太遠就是 NaN。"""
-    out = np.full((len(at),) + v.shape[1:], np.nan)
-    flat = v.reshape(len(v), -1)
-    for m, tau in enumerate(at):
-        a, b = np.searchsorted(t, [tau - 3 * h, tau + 3 * h])
-        near = np.abs(t[a:b] - tau)
-        if b - a < 2 or near.min() > max_gap:
+def _hidden(boxes: dict, p: int, f: int, uv: np.ndarray) -> np.ndarray:
+    """哪些關節被別的球員擋住：落在更靠近鏡頭（框的底邊更低）的人身上。"""
+    out, own = np.zeros(len(uv), bool), boxes[p][f]
+    for q, b in boxes.items():
+        x0, y0, x1, y1 = b[f]
+        if q == p or not np.isfinite(x0) or y1 < own[3] + 0.08 * (own[3] - own[1]):
             continue
-        x = (t[a:b] - tau) / h
-        k = w[a:b] * np.exp(-0.5 * x**2)
-        A = np.vander(x, order + 1, increasing=True) if b - a > order + 2 and np.ptp(x) > 1.5 else np.ones((b - a, 1))
-        M = (A * k[:, None]).T @ A + 1e-6 * np.eye(A.shape[1])
-        out[m] = np.linalg.solve(M, (A * k[:, None]).T @ flat[a:b])[0].reshape(v.shape[1:])
+        m = 0.06 * (x1 - x0)
+        out |= (uv[:, 0] > x0 + m) & (uv[:, 0] < x1 - m) & (uv[:, 1] > y0) & (uv[:, 1] < y1)
     return out
+
+
+def _track(t: np.ndarray, z: np.ndarray, R: np.ndarray, at: np.ndarray, q: float, max_gap: float):
+    """等速模型的 RTS 平滑：量測 z (N, 3) ± R (N, 3, 3) → 在 at 這些時刻的位置與標準差。看不清楚時由前後的時刻接起來。"""
+    n, I = len(t), np.eye(3)
+    x, S = np.r_[z[0], np.zeros(3)], np.diag([4.0] * 3 + [36.0] * 3)
+    xs, Ss, xp, Sp, Fs = [], [], [], [], []
+    for i in range(n):
+        dt = max(t[i] - t[i - 1], 1e-4) if i else 1e-4
+        F = np.block([[I, dt * I], [0 * I, I]])
+        x, S = F @ x, F @ S @ F.T + q * np.block([[dt**3 / 3 * I, dt**2 / 2 * I], [dt**2 / 2 * I, dt * I]])
+        xp.append(x), Sp.append(S), Fs.append(F)
+        K = np.linalg.solve(S[:3, :3] + R[i], S[:3]).T
+        x, S = x + K @ (z[i] - x[:3]), S - K @ S[:3]
+        xs.append(x), Ss.append(0.5 * (S + S.T))
+    for i in range(n - 2, -1, -1):
+        G = np.linalg.solve(Sp[i + 1], Fs[i + 1] @ Ss[i]).T
+        xs[i] = xs[i] + G @ (xs[i + 1] - xp[i + 1])
+        Ss[i] = Ss[i] + G @ (Ss[i + 1] - Sp[i + 1]) @ G.T
+    xs, var = np.array(xs), np.array([np.diag(S)[:3] for S in Ss])
+    j = np.clip(np.searchsorted(t, at), 1, n - 1)
+    a, b = j - 1, j
+    T = np.maximum(t[b] - t[a], 1e-4)[:, None]
+    u = np.clip((at - t[a])[:, None] / T, 0, 1)
+    pos = ((1 + 2 * u) * (1 - u) ** 2 * xs[a, :3] + u * (1 - u) ** 2 * T * xs[a, 3:] + u**2 * (3 - 2 * u) * xs[b, :3] - u**2 * (1 - u) * T * xs[b, 3:])
+    sd = np.sqrt(np.maximum((1 - u) * var[a] + u * var[b] + q * (u * (1 - u) * T) ** 2 * T / 3, 1e-4))
+    pos[np.minimum(np.abs(at - t[a]), np.abs(at - t[b])) > max_gap] = np.nan
+    return pos, sd
+
+
+def _smooth(t: np.ndarray, v: np.ndarray, w: np.ndarray, at: np.ndarray, h: float) -> np.ndarray:
+    """不等間隔樣本 (t, v (N, J, 3))、權重 w (N, J) → 在 at 這些時刻的局部加權二次擬合 (T, J, 3)。"""
+    a, b = np.searchsorted(t, at - 3 * h), np.searchsorted(t, at + 3 * h)
+    near = np.clip(np.searchsorted(t, at), 0, len(t) - 1)
+    a, b = np.minimum(a, np.maximum(near - 1, 0)), np.maximum(b, np.minimum(near + 1, len(t)))
+    W = int((b - a).max())
+    idx = np.minimum(a[:, None] + np.arange(W), len(t) - 1)  # (T, W)
+    x = (t[idx] - at[:, None]) / h
+    k = np.where(np.arange(W) < (b - a)[:, None], np.exp(-0.5 * np.minimum(np.abs(x), 5.0) ** 2), 0.0)[..., None] * w[idx]  # (T, W, J)
+    A = np.stack([np.ones_like(x), x, x**2], -1)  # (T, W, 3)
+    M = np.einsum("twj,twa,twb->tjab", k, A, A) + np.diag([1e-9, 1e-2, 1e-2])
+    y = np.einsum("twj,twa,twjc->tjac", k, A, v[idx])
+    return np.linalg.solve(M, y)[:, :, 0]
 
 
 def _plant(J: np.ndarray, hz: float) -> np.ndarray:
@@ -325,23 +369,24 @@ def lift(raw: dict[int, RawPose], cams: list, courts: list, cam: np.ndarray, box
         k = cam[r.frame]
         t = (r.frame - delays[k]) / fps
         good = np.where((r.score > 0.5) & (k >= 0))[0]
-        if len(good) < 5:
+        if len(good) < 5 or np.median(r.score) < MIN_SCORE:
             continue
         uv = np.stack([courts[k[i]].undistort(r.lm[i, :, :2]) for i in good])
+        vis = np.stack([r.lm[i, :, 2] * np.where(_hidden(boxes, p, r.frame[i], r.lm[i, :, :2]), 0.03, 1.0) for i in good])
         h = np.array([np.ptp(boxes[p][r.frame[i], 1::2]) for i in good])
-        C, V, s0, sd = None, None, 1.0, 0.25
+        s0, sd = 1.0, 0.25
         for _ in range(2):  # 第一輪估計體型，第二輪固定下來
-            fit = [place(cams[k[i]].P, uv[m], r.lm[i, :, 2], r.world[i].astype(float), h[m], s0, sd) for m, i in enumerate(good)]
+            fit = [place(cams[k[i]].P, uv[m], vis[m], r.world[i].astype(float), h[m], s0, sd) for m, i in enumerate(good)]
             s0, sd = float(np.median([f[2] for f in fit])), 0.03
-        C, V = np.array([f[0] for f in fit]), _joints(np.array([f[1] for f in fit]))
         o = np.argsort(t[good], kind="stable")
-        tt, C, V, w = t[good][o], C[o], V[o], np.clip(r.score[good][o], 0.05, 1.0)
+        tt, C, R = t[good][o], np.array([f[0] for f in fit])[o], np.array([f[3] for f in fit])[o]
+        V, vj = _joints(np.array([f[1] for f in fit]))[o], _joints(vis[..., None])[o, :, 0]
         med = np.array([np.median(C[max(0, i - 6):i + 7], axis=0) for i in range(len(C))])
-        w = w * np.where(np.linalg.norm((C - med)[:, :2], axis=1) > 3.0, 0.02, 1.0)  # 跳到別的地方去的：多半看錯人
+        R = R * np.where(np.linalg.norm((C - med)[:, :2], axis=1) > 3.0, 100.0, 1.0)[:, None, None]  # 跳到別的地方去的：多半看錯人
         at = np.arange(0, int(np.ceil((seconds or tt[-1]) * hz)) + 1) / hz
-        root = _smooth(tt, C, w, at, 0.09, 2, 0.35)
-        J = root[:, None] + _smooth(tt, V, w, at, 0.045, 2, 0.35)
-        out[p] = Body(hz, _plant(J, hz), s0)
+        root, dev = _track(tt, C, R, at, 80.0, 0.6)
+        J = root[:, None] + _smooth(tt, V, np.clip(vj, 0.02, 1.0), at, 0.045)
+        out[p] = Body(hz, _plant(J, hz), s0, dev)
     return out
 
 
@@ -359,6 +404,17 @@ def feet_on_grid(body: Body, n: int, fps: float) -> np.ndarray:
     """每個時間格兩腳中點的球場座標 (n, 2)。"""
     idx = [_J[k] for k in ("l_ankle", "r_ankle", "l_heel", "r_heel", "l_toe", "r_toe")]
     return body.at(np.arange(n) / fps, idx)[:, :, :2].mean(1)
+
+
+def front_toe(body: Body, n: int, fps: float, near: bool) -> tuple[np.ndarray, np.ndarray]:
+    """每個時間格，踩在地上的腳最靠近網子的那一點的 y 與標準差（判斷離廚房線多遠、有沒有踩線）。"""
+    q = body.joints[:, [_J[k] for k in ("l_toe", "r_toe", "l_heel", "r_heel")]]
+    s = 1.0 if near else -1.0
+    low = q[..., 2] - np.nanmin(np.where(np.isfinite(q[..., 2]), q[..., 2], 9.0), axis=1, keepdims=True) < 0.3
+    y = np.min(np.where(low & np.isfinite(q[..., 1]), s * q[..., 1], np.inf), axis=1)
+    y = np.where(np.isfinite(y), s * (y - 0.06), np.nan)  # 關節點在腳趾根部附近，鞋尖再往前一點
+    x = np.arange(n) / fps * body.hz
+    return np.interp(x, np.arange(len(y)), y), np.hypot(np.interp(x, np.arange(len(y)), body.sd[:, 1]), 0.2)
 
 
 def paddle_hands(bodies: dict[int, Body], P: np.ndarray, cam: np.ndarray, traj: np.ndarray, kink: np.ndarray, fps: float) -> dict[int, str]:

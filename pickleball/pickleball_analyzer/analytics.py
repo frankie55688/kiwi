@@ -99,8 +99,11 @@ def is_rally(rt: RallyTrack) -> bool:
     return bool(np.linalg.norm(rt.events[i].v_out) * FTPS_TO_MPH > 14 and abs(fl.pos(fl.t1)[1] - fl.p0[1]) > 12)
 
 
-def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict:
-    """把一個回合的事件轉成擊球清單，並判定勝負。"""
+def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: dict[int, np.ndarray] | None = None, foot_sd: float = 0.07) -> dict:
+    """把一個回合的事件轉成擊球清單，並判定勝負。
+
+    toes：每一幀最靠近網子的腳尖 (y, 標準差)（有骨架時）；沒有就用兩腳中點與 foot_sd。誤差決定多有把握才判踩廚房。
+    """
     ev, fl = rt.events, rt.flights
     hits = [i for i, e in enumerate(ev) if e.kind == "hit"]
     shots = []
@@ -112,9 +115,16 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict
             xy = feet[e.player]
             foot = xy[min(f, len(xy) - 1)]
             foot = foot if np.isfinite(foot[0]) else None
+        toe, toe_sd = None, foot_sd
+        if toes and e.player in toes:
+            y, dev = (q[max(0, f - int(0.05 * fps)):f + int(0.05 * fps) + 1] for q in toes[e.player])
+            if np.isfinite(y).any():
+                toe, toe_sd = float(np.nanmedian(y)), float(np.nanmedian(dev))
+        toe = foot[1] if toe is None and foot is not None else toe
         flight = fl[i] if i < len(fl) else None
         land = next((b for b in ev[i + 1:nxt] if b.kind == "bounce"), None)
         net = next((b for b in ev[i + 1:nxt] if b.kind == "net"), None)
+        cord = next((b for b in ev[i + 1:nxt] if b.kind == "cord"), None)
         speed = float(np.linalg.norm(e.v_out)) * FTPS_TO_MPH if e.v_out is not None else 0.0
         sd = (e.speed_sd or 0.0) * FTPS_TO_MPH
         clear = None if e.net_z is None or net else (e.net_z - float(net_height(e.net_x))) * 12
@@ -136,7 +146,8 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict
             "contact": _r(e.pos),
             "contact_sd_ft": _r(np.linalg.norm(e.pos_sd)) if e.pos_sd is not None else None,
             "foot": _r(foot),
-            "off_kitchen_ft": None if foot is None else _r(kitchen_distance(foot[1], e.side)),
+            "off_kitchen_ft": None if toe is None or toe_sd > 1.0 else _r(kitchen_distance(toe, e.side)),
+            "foot_sd_ft": None if toe is None else _r(toe_sd),
             "speed_mph": _r(speed, 1) if flight is not None and sd < max(4.0, 0.2 * speed) else None,
             "speed_sd_mph": _r(sd, 1),
             "incoming_mph": _r(np.linalg.norm(e.v_in) * FTPS_TO_MPH, 1) if e.v_in is not None else None,
@@ -144,6 +155,7 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict
             "net_clearance_in": _r(clear, 1) if clear is not None and clear_sd < 8 else None,
             "net_clearance_sd_in": _r(clear_sd, 1) if clear is not None else None,
             "net_x": _r(e.net_x),
+            "net_cord": _r(cord.t, 3) if cord is not None else None,  # 擦網過網的時刻
             "apex_ft": _r(max(flight.pos(ts)[:, 2].max(), e.pos[2])) if flight is not None else _r(e.pos[2]),
             "volley": volley,
             "landing": _r(land.pos[:2]) if land is not None else None,
@@ -226,7 +238,7 @@ def judge(rally: dict) -> dict:
         if not partial and s["n"] <= 3 and rest <= 1:
             return fault(s, "two_bounce_fault")
         kd = s.get("off_kitchen_ft")
-        if kd is not None and rest <= 1 and kd < (-0.15 if rest == 0 else -1.0):
+        if kd is not None and rest <= 1 and kd < -2 * (s.get("foot_sd_ft") or 0.07) - (0.0 if rest == 0 else 0.85):
             return fault(s, "kitchen_fault")
     # ---- 最後一拍之後發生了什麼
     if any(n["t"] > last["t"] for n in rally.get("nets", [])):

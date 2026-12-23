@@ -7,9 +7,10 @@
    狀態 = 事件點的 3D 位置與速度（高斯分布），事件之間是帶空氣阻力與旋轉力（上下、左右）的拋物線。
      落地：z = 0，彈起速度由反彈係數決定
      擊球：球在某位球員伸手可及的範圍內，之後飛向對面
-     觸網：球在網子平面上失去速度
+     觸網：球在網子平面上失去速度；或只是擦到網帶，減速、彈高之後繼續飛過去（比賽繼續）
    規則：同一側不能連續擊球；落地後只能由那一側的人回擊；連續落地兩次就是死球；球必須從網子上方通過；
          發球與接發球都必須先落地才能打（雙彈跳規則）；發球前可以放手讓球落下（落地發球）。
+   死球之後常有人隨手把球打回去：允許任何人、任何方向的「隨手一拍」，不算進比賽。
    回合開始前與死球之後，球可能被拿在手上、拍球或在地上滾，不符合拋物線 → 用「閒置」狀態略過。
 
 2. 連續精修（Levenberg–Marquardt）
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, NET_HEIGHT_CENTER, NET_HEIGHT_POST, NET_Y, side_of
+from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, NET_HEIGHT_CENTER, NET_HEIGHT_POST, NET_Y, NVZ_DEPTH, side_of
 from .physics import G_FTPS2
 
 DRAG_K = 0.0125  # ½ρCdA/m（1/ft）。匹克球：直徑約 74 mm、26 g、Cd≈0.42
@@ -41,6 +42,8 @@ class DecoderConfig:
     cost_hit: float = 9.0
     cost_bounce: float = 5.0
     cost_net: float = 7.0
+    cost_cord: float = 7.0  # 擦到網帶上緣、繼續飛過去
+    cost_tap: float = 12.0  # 死球之後隨手把球打回去（比一般擊球貴，連打好幾拍時會改判成新的回合）
     cost_own_side: float = 9.0  # 沒過網、直接落在自己這側
     cost_unknown_hitter: float = 7.0
     cost_unknown_start: float = 3.0
@@ -49,6 +52,7 @@ class DecoderConfig:
     cost_restart: float = 14.0  # 死球後不到 1 秒就又發球（2 秒以上不罰）
     cost_catch: float = 3.0  # 放手、彈地之後又接住（發球前拍球）
     cost_early_volley: float = 10.0  # 違反雙彈跳規則的截擊
+    cost_kitchen_volley: float = 8.0  # 踩在廚房裡截擊是犯規：多半是球先彈了一下（短彈跳）
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
     skip_held: float = 1.25  # 閒置而且球就在某位球員身邊（持球、拍球）
     held_ft: float = 3.0
@@ -62,7 +66,7 @@ class DecoderConfig:
 
 @dataclass
 class Event:
-    kind: str  # "release" | "catch" | "hit" | "bounce" | "net" | "start" | "end"
+    kind: str  # "release" | "catch" | "hit" | "bounce" | "net" | "cord"（擦網過網）| "tap"（死球後隨手一拍）| "start" | "end"
     t: float  # 秒（連續值，不限於整數幀）
     pos: np.ndarray
     v_in: np.ndarray | None = None
@@ -306,6 +310,9 @@ def _bounce(m, C, c, var_z):
     return m2 * B, C2, c + 0.5 * m[:, 2] ** 2 / S
 
 
+_CORD_Z = 0.12  # 擦網時球心比網帶高多少（球的半徑）
+_CORD_KEEP, _CORD_ADD, _CORD_SD = np.array([0.75, 0.55, 0.0]), np.array([0.0, 0.0, 3.0]), np.array([6.0, 9.0, 7.0])  # 擦網後的速度
+_TAP_V, _TAP_SD = np.array([0.0, 0.0, 6.0]), np.array([20.0, 30.0, 14.0])  # 死球後隨手一拍：哪個方向都可能
 _RELEASE_SD = (1.8, 1.5, 1.2, 2.5, 2.5, 6.0)  # 放手時球的位置與速度
 _XLIM = np.array([15.0, 30.0, 14.0, 100.0, 130.0, 70.0, 0.6, 0.3])
 _BOX = np.array([[-45.0, -65.0, -3.0], [65.0, 110.0, 45.0]])  # 球可能出現的範圍 (ft)
@@ -336,18 +343,22 @@ class RallyDecoder:
         self.pids = list(players)
         H = self.H = len(self.pids) + 2  # 可能的擊球者：每位球員，以及近／遠端的未知球員
         hit_side = [0 if self.players[p]["side"] == NEAR else 1 for p in self.pids] + [0, 1]
-        # 標籤：擊球 = 種類(0 發球, 1 接發, 2 一般) × 擊球者；落地 = 種類(在哪種擊球之後) × 側；其餘為死球落地、觸網、
-        #       未知起點、發球前的落地 × 側、放手 × 發球者、接住 × 發球者
-        self.DEAD, self.NET, self.START, self.PRE, self.DROP = (3 * H + k for k in (6, 7, 8, 9, 11))
+        # 標籤：擊球 = 種類(0 發球, 1 接發, 2 一般) × 擊球者；落地 = 種類(在哪種擊球之後) × 側；擦網 = 種類 × 擊球側；
+        #       其餘為死球落地、掛網 × 擊球側、死球後隨手一拍 × 球員、未知起點、發球前的落地 × 側、放手 × 發球者、接住 × 發球者
+        self.CORD, self.DEAD, self.NET, self.TAP = (3 * H + k for k in (6, 12, 13, 15))
+        self.START, self.PRE, self.DROP = (4 * H + k for k in (15, 16, 18))
         self.CATCH = self.DROP + H
-        n = 5 * H + 11
+        n = 6 * H + 18
         self.lab_hit = np.arange(n) < 3 * H
-        self.lab_bounce = (np.arange(n) >= 3 * H) & (np.arange(n) < 3 * H + 6)
-        self.lab_side = np.array(hit_side * 3 + [0, 1] * 3 + [2, 2, 2] + [0, 1] + hit_side * 2)
-        self.lab_type = np.array([t for t in range(3) for _ in range(H)] + [0, 0, 1, 1, 2, 2] + [2, 2, 2] + [-1] * (2 + 2 * H))
+        self.lab_bounce = (np.arange(n) >= 3 * H) & (np.arange(n) < self.CORD)
+        self.lab_cord = (np.arange(n) >= self.CORD) & (np.arange(n) < self.DEAD)
+        self.lab_dead = (np.arange(n) >= self.DEAD) & (np.arange(n) < self.START)
+        self.lab_net = (np.arange(n) >= self.NET) & (np.arange(n) < self.TAP)
+        self.lab_side = np.array(hit_side * 3 + [0, 1] * 6 + [2, 0, 1] + [2] * (H + 1) + [0, 1] + hit_side * 2)
+        self.lab_type = np.array([t for t in range(3) for _ in range(H)] + [0, 0, 1, 1, 2, 2] * 2 + [2] * (H + 4) + [-1] * (2 + 2 * H))
         self.lab_pre = (np.arange(n) >= self.PRE) & (np.arange(n) < self.CATCH)
         self.end_cost = np.where(self.lab_hit, 6.0, np.where(self.lab_bounce, 3.0, 0.0))  # 在這個事件之後就看不到球的代價
-        self.end_cost[self.START] = 6.0
+        self.end_cost[self.START] = self.end_cost[self.lab_cord] = 6.0
         self.end_cost[self.lab_pre] = np.inf  # 放手之後一定要有發球（或接住）
         self._prior_cache = {}
         self._rays()
@@ -506,6 +517,19 @@ class RallyDecoder:
         c = 0.0 if swing is None else swing["cost"][min(int(f), len(swing["cost"]) - 1)]
         return float(c) if np.isfinite(c) else 0.0
 
+    def _in_kitchen(self, h, f):
+        """腳踩進廚房多深：0 = 沒有，1 = 明顯在裡面（有骨架時用腳尖，否則用兩腳中點）。"""
+        if h >= len(self.pids):
+            return 0.0
+        swing, xy = self.players[self.pids[h]].get("swing"), self.players[self.pids[h]]["pos"](int(f))
+        y, sd = np.nan, 0.0
+        if swing is not None and "toe" in swing:
+            y, sd = (swing[k][min(int(f), len(swing[k]) - 1)] for k in ("toe", "toe_sd"))
+        if not np.isfinite(y):
+            y = np.nan if xy is None else xy[1]
+        depth = NET_Y + NVZ_DEPTH - y if self.lab_side[h] == 0 else y - (NET_Y - NVZ_DEPTH)
+        return float(np.clip((depth - 0.3 - sd) / 0.7, 0.0, 1.0)) if np.isfinite(depth) else 0.0
+
     def _hit_cost(self, h, first_frame=None):
         c = self.cfg.cost_hit + (self.cfg.cost_unknown_hitter if h >= len(self.pids) else 0.0)
         if first_frame is not None and h < len(self.pids) and not self._at_baseline(h, first_frame):
@@ -545,7 +569,11 @@ class RallyDecoder:
                     mu[L, i], wt[L, i], ok[L, i] = pr[0], pr[1], True
         var = 1.0 / wt
         idle = np.array([[self._idle_hand(L, f) for f in knots] for L in range(nh)])
-        priors = (mu, var, ok, idle)
+        for L in range(len(self.pids), nh):  # 那一側的兩位球員都看得到，就不會是別人打的
+            same = [p for p in range(len(self.pids)) if self.lab_side[p] == self.lab_side[L]]
+            idle[L] += np.where(ok[same].sum(0) >= 2, 12.0, 0.0) if len(same) >= 2 else 0.0
+        deep = cfg.cost_kitchen_volley * np.array([[self._in_kitchen(L, f) for f in knots] for L in range(nh)])
+        priors = (mu, var, ok, idle, deep)
         mu0, var0 = mu.copy(), var.copy()  # 回合的第一拍
         for L in range(len(self.pids), nh):
             pr = self._hit_prior(L, knots[0], True)
@@ -674,14 +702,14 @@ class RallyDecoder:
 
     def _flight_penalty(self, x, kap, T, lab):
         """由平均軌跡檢查。回傳 (一般, 過網) 兩種代價；後者不適用於打在網子上的球。"""
-        hit, side = self.lab_hit[lab], self.lab_side[lab]
+        hit, side = self.lab_hit[lab] | self.lab_cord[lab], self.lab_side[lab]
         vy = x[..., 4] * np.where(side == 0, -1.0, 1.0)[:, None]
         common = np.where(hit[:, None] & (vy < 3.0), np.minimum(14.0, 0.5 * (3.0 - vy) ** 2 / 9 + 2.0), 0.0)
         with np.errstate(divide="ignore", invalid="ignore"):
             b = (NET_Y - x[..., 1]) / x[..., 4]
             arg = 1 - kap[None] * b
             tc = np.where(arg > 1e-6, -np.log(np.maximum(arg, 1e-6)) / kap[None], np.inf)
-        cross = (b > 0) & (tc < T[None]) & (lab != self.NET)[:, None]
+        cross = (b > 0) & (tc < T[None]) & ~self.lab_net[lab][:, None]
         tc, b = np.where(cross, tc, 0.0), np.where(cross, b, 0.0)
         _, h, _ = drag_basis(tc, kap[None])
         z = x[..., 2] + b * x[..., 5] - G_FTPS2 * h * (1 - x[..., 6])
@@ -703,7 +731,7 @@ class RallyDecoder:
         n_i, k_i, m, C = n_i[good], k_i[good], m[good], C[good]
         c0, cx, kk, par = cost[n_i, k_i], cost[n_i, k_i] + crossing[n_i, k_i], ks[k_i], ids[n_i]
         src, side = lab[n_i], self.lab_side[lab[n_i]]
-        after_hit, after_bounce, kind = self.lab_hit[src], self.lab_bounce[src], self.lab_type[src]
+        after_hit, after_bounce, kind = self.lab_hit[src] | self.lab_cord[src], self.lab_bounce[src], self.lab_type[src]
         # 真實事件時刻落在兩幀之間：時刻誤差 δ 會讓「來球」與「去球」在整數幀上差 δ·(v_in − v_out)
         st = 0.29 / self.fps
         vin = np.clip(m[:, 3:], -120, 120)
@@ -718,16 +746,17 @@ class RallyDecoder:
         mb, Cb, cb = _bounce(m, loosen(every, vin * (1 - _BE)), cx, 0.06**2 + (st * E_Z * vin[:, 2]) ** 2)
         landed = np.where(mb[:, 1] > NET_Y, 0, 1)
         own = after_hit & (landed == side)
-        dead = own | after_bounce | (src == self.DEAD) | (src == self.NET)
+        dead = own | after_bounce | self.lab_dead[src]
         pre = self.lab_pre[src]
         new = np.where(pre, self.PRE + landed, np.where(dead, self.DEAD, 3 * self.H + 2 * kind + landed))
         q = np.where(~pre | (landed == side))[0]
-        self._push(inbox, kk[q], mb[q], Cb[q], (cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0))[q], new[q], par[q])
+        self._push(inbox, kk[q], mb[q], Cb[q], (cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0)
+                                                      + np.where(self.lab_net[src] & (landed != side), 15.0, 0.0))[q], new[q], par[q])  # 掛網的球不會落在對面
         # ---- 擊球
         fwd = np.where(vin[:, 1] > 0, -1.0, 1.0)
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
         Ch = loosen(every, d, (16.0, 26.0, 13.0))
-        mu, var, ok, idle = priors
+        mu, var, ok, idle, deep = priors
         early = np.where(after_hit & (kind < 2), cfg.cost_early_volley, 0.0)
         shot = np.where(src == self.START, 2, np.minimum(kind + 1, 2)) * self.H
         for h in range(self.H):
@@ -736,19 +765,37 @@ class RallyDecoder:
                           | np.where(src >= self.DROP, src == self.DROP + h, pre & (side == sc) & (h < len(self.pids)))) & ok[h, kk])[0]
             if len(q):
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
-                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]], shot[q] + h, par[q])
+                over = np.maximum((NET_Y - 1.0 - mh[:, 1]) * (1.0 if sc == 0 else -1.0) - (0.0 if sc == 0 else 2.0), 0.0)  # 手伸過網子
+                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]] + np.minimum(30.0, 0.8 * over**2)
+                           + np.where(after_hit[q], deep[h, kk[q]], 0.0),
+                           shot[q] + h, par[q])
+            q = np.where(self.lab_dead[src] & (h < len(self.pids)) & ok[h, kk])[0]
+            if len(q):  # 死球後隨手一拍
+                free = np.broadcast_to(_TAP_V, (len(q), 3))
+                mh, Cq, ch = _meet(m[q], Ch[q], cx[q], np.column_stack([mu[h, kk[q], :3], free]),
+                                   np.column_stack([var[h, kk[q], :3], np.broadcast_to(_TAP_SD**2, (len(q), 3))]))
+                self._push(inbox, kk[q], mh, Cq, ch + cfg.cost_tap, np.full(len(q), self.TAP + h), par[q])
             q = np.where((src == self.PRE + sc) & (h < len(self.pids)) & ok[h, kk])[0]
             if len(q):  # 拍球後接住
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
                 self._push(inbox, kk[q], mh, Cq, ch + cfg.cost_catch, np.full(len(q), self.CATCH + h), par[q])
         # ---- 觸網
         near_net = np.abs(m[:, 1] - NET_Y) < 3 + 2.5 * np.sqrt(np.maximum(C[:, 1, 1], 0))
-        q = np.where((after_hit | (src == self.START)) & near_net & (m[:, 2] < 5 + 2 * np.sqrt(np.maximum(C[:, 2, 2], 0))))[0]
+        sz = np.sqrt(np.maximum(C[:, 2, 2], 0))
+        q = np.where((self.lab_hit[src] | (src == self.START)) & near_net & (m[:, 2] < 5 + 2 * sz))[0]
         if len(q):
             vn = np.tile(np.array([12.0, 1.0, 1.1, 5.0, 5.0, 5.0]) ** 2, (len(q), 1))
             vn[:, 1] = 0.2**2 + (st * vin[q, 1]) ** 2
             mn, Cn, cn = _meet(m[q], loosen(q, vin[q]), c0[q], np.tile([10.0, NET_Y, 1.6, 0.0, 0.0, -1.0], (len(q), 1)), vn)
-            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_net, np.full(len(q), self.NET), par[q])
+            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_net, self.NET + np.where(vin[q, 1] < 0, 0, 1), par[q])
+        # ---- 擦到網帶、繼續飛過去
+        q = np.where(self.lab_hit[src] & near_net & (np.abs(m[:, 2] - 3.0) < 1.0 + 2 * sz) & (vin[:, 1] * fwd < -4.0))[0]
+        if len(q):
+            mu_c = np.column_stack([np.full(len(q), 10.0), np.full(len(q), NET_Y), net_height(m[q, 0]) + _CORD_Z, vin[q] * _CORD_KEEP + _CORD_ADD])
+            vc = np.tile(np.array([12.0, 1.0, 0.15, *_CORD_SD]) ** 2, (len(q), 1))
+            vc[:, 1] = 0.15**2 + (st * vin[q, 1]) ** 2
+            mn, Cn, cn = _meet(m[q], loosen(q, 0.4 * vin[q]), c0[q], mu_c, vc)
+            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_cord, self.CORD + 2 * kind[q] + side[q], par[q])
 
     @staticmethod
     def _push(inbox, k, m, C, c, lab, par):
@@ -774,7 +821,8 @@ class _Refiner:
         self.d, self.fps = dec, dec.fps
         self.ev = []  # (frame, kind, label)
         for f, lab in path:
-            kind = "hit" if dec.lab_hit[lab] else "start" if lab == dec.START else "net" if lab == dec.NET else \
+            kind = "hit" if dec.lab_hit[lab] else "start" if lab == dec.START else "net" if dec.lab_net[lab] else \
+                "cord" if dec.lab_cord[lab] else "tap" if dec.TAP <= lab < dec.START else \
                 "catch" if lab >= dec.CATCH else "release" if lab >= dec.DROP else "bounce"
             self.ev.append((f, kind, lab))
         if end is not None:
@@ -790,9 +838,9 @@ class _Refiner:
             K = np.clip(dec.ref[nv], [-10, -14, 0], [30, 58, 20])
             if kind == "bounce":
                 K = self._on_plane(nv, 2, 0.0, K)
-            elif kind == "net":
+            elif kind in ("net", "cord"):
                 K = self._on_plane(nv, 1, NET_Y, K)
-            elif kind in ("hit", "release", "catch"):
+            elif kind in ("hit", "release", "catch", "tap"):
                 mu = dec._hit_prior(self._who(lab), f, i == 0)[0][:3]
                 K = np.array([*(0.5 * mu[:2] + 0.5 * np.clip(K[:2], mu[:2] - 3, mu[:2] + 3)), 3.0])
             self.X[i, :4] = [*K, self.t0[i]]
@@ -801,7 +849,8 @@ class _Refiner:
         self.dv = np.zeros((self.n - 1, len(_U), 3))
 
     def _who(self, lab):
-        return (lab - self.d.DROP) % self.d.H if lab >= self.d.DROP else lab % self.d.H
+        d = self.d
+        return (lab - d.DROP) % d.H if lab >= d.DROP else lab - d.TAP if lab >= d.TAP else lab % d.H
 
     def _on_plane(self, f, axis, value, fallback):
         P, keep = self.d.Pf[f], [a for a in range(3) if a != axis]
@@ -869,11 +918,15 @@ class _Refiner:
             mu, w = self.d._hit_prior(lab % self.d.H, self.ev[i][0], i == 0)
             w = np.sqrt(w)
             r.append((B[..., :3] - mu[:3]) * w[:3])
+            over = NET_Y - 1.0 - B[..., 1:2] if self.d.lab_side[lab] == 0 else B[..., 1:2] - NET_Y - 1.0
+            r.append(1.25 * np.maximum(over, 0.0))
             if C is not None:
                 r.append((self.v_out(B, C, i) - mu[3:]) * w[3:])
-        elif kind == "catch":
+        elif kind in ("catch", "tap"):
             mu, w = self.d._hit_prior(self._who(lab), self.ev[i][0])
             r.append((B[..., :3] - mu[:3]) * np.sqrt(w[:3]))
+            if kind == "tap" and C is not None:
+                r.append((self.v_out(B, C, i) - _TAP_V) / _TAP_SD)
         elif kind == "release":
             mu = self.d._hit_prior(self._who(lab), self.ev[i][0])[0]
             r.append((B[..., :3] - [mu[0], mu[1], 3.3]) / _RELEASE_SD[:3])
@@ -883,10 +936,16 @@ class _Refiner:
             r.append((B[..., :3] - [10, NET_Y, 1.6]) / [12, 0.2, 1.1])
             if C is not None:
                 r.append((self.v_out(B, C, i) - [0, 0, -1]) / 5.0)
+                r.append(np.maximum(0.0, (C[..., 1:2] - NET_Y) * (-1.0 if self.d.lab_side[lab] == 0 else 1.0) - 0.3) / 0.3)
+        elif kind == "cord":
+            r.append((B[..., :2] - [10, NET_Y]) / [12, 0.15])
+            r.append((B[..., 2:3] - net_height(B[..., :1]) - _CORD_Z) / 0.15)
+            if A is not None and C is not None:
+                r.append((self.v_out(B, C, i) - _CORD_KEEP * self.v_in(A, B, i - 1) - _CORD_ADD) / _CORD_SD)
         else:
             r.append((B[..., :3] - [10, 22, 4.5]) / [12.0, 20.0, 4.5])
             r.append(np.minimum(0.0, B[..., 2:3]) / 0.2)
-        if C is not None and kind in ("hit", "start") and self.ev[i + 1][1] != "net":  # 過網必須在網子上方
+        if C is not None and kind in ("hit", "start") and self.ev[i + 1][1] not in ("net", "cord"):  # 過網必須在網子上方
             lack = np.zeros(B.shape[:-1])
             over = (B[..., 1] - NET_Y) * (C[..., 1] - NET_Y) < 0
             if over.any():
@@ -1010,7 +1069,9 @@ class _Refiner:
                 ev.v_out = self.v_out(X[i], X[i + 1], i)
                 C = cov[_NV * i:_NV * (i + 2), _NV * i:_NV * (i + 2)]
                 ev.speed_sd = self._sd(lambda a, b: np.linalg.norm(self.v_out(a, b, i), axis=-1), i, C)
-                if (X[i, 1] - NET_Y) * (X[i + 1, 1] - NET_Y) < 0:
+                if self.ev[i + 1][1] == "cord":
+                    ev.net_x, ev.net_z, ev.net_z_sd = float(X[i + 1, 0]), float(X[i + 1, 2]), 0.1
+                elif kind not in ("cord", "tap") and (X[i, 1] - NET_Y) * (X[i + 1, 1] - NET_Y) < 0:
                     ev.net_z, ev.net_x = map(float, self._net(X[i], X[i + 1], i))
                     ev.net_z_sd = self._sd(lambda a, b: self._net(a, b, i)[0], i, C)
             if kind == "bounce":
