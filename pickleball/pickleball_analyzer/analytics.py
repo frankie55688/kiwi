@@ -1,19 +1,18 @@
-"""比賽邏輯：把 3D 球路事件變成「擊球 (shot)」並套用匹克球規則與統計。
+"""比賽邏輯：把 3D 事件變成「每一拍」，套用匹克球規則，再算出比分與統計。
 
-每一拍輸出：擊球者、擊球種類、球速 (mph)、過網高度 (in)、最高點、
-落點與界內外、擊球者與廚房線距離 (ft OFF KITCHEN)；
-每回合輸出：勝方、原因（致勝球/出界/掛網/廚房犯規/雙彈跳/發球失誤）與比分。
+每一拍：擊球者、種類、球速、過網高度、最高點、落點、離廚房線距離、是否截擊、來球速度與反應時間。
+每回合：發球方、勝方與原因（致勝球 / 出界 / 掛網 / 各種犯規）、比分。
+數字只在不確定度夠小時才給，否則是 None（顯示為「—」），不會硬湊一個看似精確的值。
 """
 from __future__ import annotations
 
 import numpy as np
 
 from .court import (
+    COURT_LENGTH,
     COURT_WIDTH,
     FAR,
     NEAR,
-    NET_HEIGHT_CENTER,
-    NET_HEIGHT_POST,
     NET_Y,
     NVZ_DEPTH,
     in_bounds,
@@ -23,322 +22,351 @@ from .court import (
     side_of,
     zone_of,
 )
-from .events import RallyTrack
+from .decoder import DRAG_K, Flight, net_height
+from .events import RallyTrack, player_sides
 
 FTPS_TO_MPH = 3600 / 5280
-FAST_MPH = 30.0
+FAST_MPH = 28.0  # 快攻與慢球的分界
+ATTACK_MPH = 22.0  # 在網前、目標在對方廚房區之後，超過這個速度就算主動加速
+KITCHEN_LINE_FT = 4.0  # 離廚房線這個距離以內算「在網前」
 
-
-def net_height_at(x: float) -> float:
-    """網高（ft）：中央 34"，往兩側柱子線性增加到 36"。"""
-    frac = min(1.0, abs(x - COURT_WIDTH / 2) / (COURT_WIDTH / 2 + 1))
-    return NET_HEIGHT_CENTER + (NET_HEIGHT_POST - NET_HEIGHT_CENTER) * frac
+SHOT_TYPES = ("serve", "return", "drop", "drive", "dink", "speed-up", "counter", "block", "reset", "volley",
+              "lob", "smash", "groundstroke")
 
 
 def kitchen_distance(foot_y: float, side: str) -> float:
-    """擊球者腳點到自己廚房線的距離（ft），正值 = 在廚房線後方，負值 = 踩進廚房。"""
-    line = NET_Y + NVZ_DEPTH if side == NEAR else NET_Y - NVZ_DEPTH
-    return (foot_y - line) if side == NEAR else (line - foot_y)
+    """腳點到自己廚房線的距離（ft）：正值在線後，負值踩進廚房。"""
+    return foot_y - (NET_Y + NVZ_DEPTH) if side == NEAR else (NET_Y - NVZ_DEPTH) - foot_y
 
 
-def _net_crossing(rt: RallyTrack, f0: int, f1: int):
-    """在 [f0, f1] 幀之間找球越過網子 (y=22) 的時刻，回傳 (高度餘裕 in, x)。"""
-    for seg in rt.segments:
-        if seg.end <= f0 or seg.start >= f1:
-            continue
-        ts = np.linspace(max(seg.start, f0), min(seg.end, f1), 80) / seg.fps
-        ps = seg.pos(ts)
-        d = ps[:, 1] - NET_Y
-        idx = np.where(np.sign(d[:-1]) != np.sign(d[1:]))[0]
-        if len(idx):
-            k = idx[0]
-            w = d[k] / (d[k] - d[k + 1])
-            p = ps[k] * (1 - w) + ps[k + 1] * w
-            return float((p[2] - net_height_at(p[0])) * 12), float(p[0])
-    return None, None
+def fly_to_ground(fl: Flight, t: float | None = None) -> tuple[float, np.ndarray]:
+    """從這段飛行的時刻 t（預設結尾）繼續飛，直到落地。回傳 (落地時刻, 位置)。"""
+    t = fl.t1 if t is None else t
+    p, v, a, dt = fl.pos(t).copy(), fl.vel(t).copy(), fl.acc, 0.01
+    while p[2] > 0 and t < fl.t0 + 6:
+        v2 = v + dt * (a - DRAG_K * np.linalg.norm(v) * v)
+        p2 = p + dt * 0.5 * (v + v2)
+        if p2[2] <= 0:
+            f = p[2] / max(p[2] - p2[2], 1e-9)
+            return t + f * dt, np.array([*(p + f * (p2 - p))[:2], 0.0])
+        p, v, t = p2, v2, t + dt
+    return t, p
 
 
-def _min_height(rt: RallyTrack, f0: int, f1: int) -> float:
-    zs = []
-    for seg in rt.segments:
-        a, b = max(seg.start, f0), min(seg.end, f1)
-        if b > a:
-            zs.append(seg.pos(np.linspace(a, b, 20) / seg.fps)[:, 2].min())
-    return float(min(zs)) if zs else np.inf
-
-
-def _flight_speed(rt: RallyTrack, f0: int, f1: int) -> float:
-    """擊球後到下一個事件的平均球速 (ft/s)：沿擬合弧線的路徑長 / 時間，比單點速度穩定。"""
-    if f1 <= f0:
-        return 0.0
-    pts = []
-    for seg in rt.segments:
-        if seg.end <= f0 or seg.start >= f1:
-            continue
-        ts = np.linspace(max(seg.start, f0), min(seg.end, f1), 30) / seg.fps
-        pts.append(seg.pos(ts))
-    if not pts:
-        return 0.0
-    pts = np.vstack(pts)
-    fps = rt.segments[0].fps
-    return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum() / ((f1 - f0) / fps))
-
-
-def _apex(rt: RallyTrack, f0: int, f1: int) -> float:
-    best = 0.0
-    for seg in rt.segments:
-        if seg.end <= f0 or seg.start >= f1:
-            continue
-        ts = np.linspace(max(seg.start, f0), min(seg.end, f1), 40) / seg.fps
-        best = max(best, float(seg.pos(ts)[:, 2].max()))
-    return best
-
-
-def find_hitter(players: dict, frame: int, ball_xy, side: str, any_side: bool = False):
-    """擊球方中離球最近的球員。players: id -> {"pos": callable(frame) -> xy|None}"""
-    best, best_d = None, np.inf
-    for pid, info in players.items():
-        p = info["pos"](frame)
-        if p is None:
-            continue
-        if not any_side and side_of(p[1]) != side and abs(p[1] - NET_Y) > 1.0:
-            continue
-        d = float(np.linalg.norm(np.asarray(p) - np.asarray(ball_xy)))
-        if d < best_d:
-            best, best_d = pid, d
-    return best, best_d
-
-
-def classify_shot(idx: int, volley: bool, speed: float, apex: float, foot_kd: float,
-                  lands_kitchen: bool, prev: dict | None) -> str:
-    if idx == 0:
-        return "serve"
-    if idx == 1:
-        return "return"
-    prev_fast = prev is not None and prev["speed_mph"] >= FAST_MPH
-    prev_soft = prev is not None and prev["speed_mph"] < 20
-    if apex > 12:
+def classify_shot(s: dict, vz_out: float) -> str:
+    """依位置、速度與弧線判斷球種。"""
+    if s["role"] in ("serve", "return"):
+        return s["role"]
+    z, speed, incoming = s["contact"][2], s["_speed"], s["incoming_mph"] or 0.0
+    kd = s["off_kitchen_ft"]
+    if kd is None:
+        kd = kitchen_distance(s["contact"][1], s["side"])
+    fast, soft_target = speed >= FAST_MPH, s["_aim_kitchen"]
+    if z >= 5.6 and fast and vz_out < 6:
+        return "smash"
+    if s["apex_ft"] >= 11 and s["apex_ft"] - z >= 5 and not soft_target:
         return "lob"
-    if volley:
-        if prev_fast and speed >= FAST_MPH:
-            return "counter"
-        if prev_fast:
-            return "block" if not lands_kitchen else "reset"
-        if prev_soft and speed >= FAST_MPH and foot_kd < 3:
-            return "speed-up"
-        return "volley" if speed < FAST_MPH else "punch"
-    if lands_kitchen:
-        if foot_kd < 3:
+    if kd < KITCHEN_LINE_FT:
+        if s["volley"] and incoming >= FAST_MPH:
+            return "counter" if fast else "reset" if soft_target else "block"
+        if soft_target and not fast:
             return "dink"
-        if idx == 2:
-            return "third-shot drop"
-        return "reset" if prev_fast else "drop"
-    if speed >= FAST_MPH:
-        return "drive"
-    return "groundstroke"
+        if speed >= ATTACK_MPH:
+            return "speed-up"
+        return "volley" if s["volley"] else "groundstroke"
+    if soft_target and speed < 34:
+        return "reset" if s["volley"] and incoming >= FAST_MPH else "drop"
+    if fast:
+        return "counter" if s["volley"] and incoming >= FAST_MPH else "drive"
+    return "volley" if s["volley"] else "groundstroke"
 
 
-MAX_REACH_FT = 6.0
+def _r(v, nd=2):
+    return None if v is None else [round(float(x), nd) for x in v] if np.ndim(v) else round(float(v), nd)
 
 
-def validate_events(rt: RallyTrack, players: dict) -> None:
-    """用球員位置與物理合理性檢查 3D 事件（就地修正 rt.events）。
-
-    * 擊球點附近 MAX_REACH_FT 內沒有任何球員、或位置/高度不合理 → 不是擊球，刪除
-    * 擊球點高度 < 0.5 ft → 視為落地
-    """
-    kept = []
-    for ev in rt.events:
-        if ev.kind == "hit":
-            x, y, z = ev.pos
-            if z < 0.5 and -2 <= x <= 22 and -3 <= y <= 47:
-                ev.kind = "bounce"
-                ev.pos = np.array([x, y, 0.0])
-            elif not (-6 <= x <= 26 and -12 <= y <= 56 and -0.5 <= z <= 14):
-                continue
-            else:
-                pid, d = find_hitter(players, ev.frame, ev.pos[:2], side_of(y), any_side=True)
-                if pid is None or d > MAX_REACH_FT:
-                    continue
-        kept.append(ev)
-    rt.events = kept
-
-
-def build_rally(rt: RallyTrack, players: dict, fps: float, partial: bool = False) -> dict:
-    """partial=True：影片從回合中途開始（第一幀球已在飛），不套用發球/雙彈跳規則。"""
-    validate_events(rt, players)
-    hits = [e for e in rt.events if e.kind in ("hit", "start")]
+def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float) -> dict:
+    """把一個回合的事件轉成擊球清單，並判定勝負。"""
+    ev, fl = rt.events, rt.flights
+    hits = [i for i, e in enumerate(ev) if e.kind == "hit"]
     shots = []
-    for k, ev in enumerate(hits):
-        nxt = hits[k + 1].frame if k + 1 < len(hits) else rt.end
-        side = side_of(ev.pos[1])
-        pid, dist = find_hitter(players, ev.frame, ev.pos[:2], side)
-        foot = players[pid]["pos"](ev.frame) if pid is not None else None
-        bounces = [b for b in rt.events if b.kind == "bounce" and ev.frame < b.frame <= nxt]
-        prev_bounces = [b for b in rt.events if b.kind == "bounce" and
-                        (hits[k - 1].frame if k else -1) < b.frame < ev.frame]
-        f_end = bounces[0].frame if bounces else nxt
-        speed = _flight_speed(rt, ev.frame, f_end) * FTPS_TO_MPH
-        # 健全性：路徑速度不應遠大於「起點→終點直線距離 / 時間」（重建抖動會灌高路徑長）
-        end_ev = next((e for e in rt.events if e.frame == f_end), None)
-        if end_ev is not None and f_end > ev.frame:
-            chord = np.linalg.norm(end_ev.pos - ev.pos) / ((f_end - ev.frame) / fps) * FTPS_TO_MPH
-            speed = min(speed, 1.25 * chord + 3.0)
-        speed = min(speed, 75.0)  # 職業比賽極限附近；超過幾乎一定是重建誤差
-        clearance, _ = _net_crossing(rt, ev.frame, nxt)
-        nxt_side = side_of(hits[k + 1].pos[1]) if k + 1 < len(hits) else None
-        if clearance is not None and clearance < 0 and nxt_side is not None and nxt_side != side:
-            clearance = None  # 球確實過網但重建出負的過網高度：數值不可靠，不顯示
-        apex = _apex(rt, ev.frame, nxt)
-        landing = bounces[0].pos[:2] if bounces else None
-        lands_kitchen = landing is not None and in_kitchen(*landing) and side_of(landing[1]) != side
-        foot_kd = kitchen_distance(foot[1], side) if foot is not None else None
-        # 截擊：上一拍到這一拍之間沒有落地。漏偵測的落地會讓弧線在中途貼近地面，
-        # 所以也要求重建的飛行最低點離地 > 0.5 ft，避免誤判截擊（進而誤判雙彈跳/廚房犯規）
-        in_air_min = _min_height(rt, hits[k - 1].frame + 2, ev.frame - 2) if k > 0 else 0.0
-        volley = k > 0 and not prev_bounces and in_air_min > 0.5
-        shot = {
-            "n": k + 1,
-            "frame": int(ev.frame),
-            "t": round(ev.frame / fps, 3),
-            "player": pid,
-            "side": side,
-            "contact": [round(float(c), 2) for c in ev.pos],
-            "foot": [round(float(c), 2) for c in foot] if foot is not None else None,
-            "speed_mph": round(speed, 1),
-            "net_clearance_in": None if clearance is None else round(clearance, 2),
-            "in_air_min_ft": round(float(min(in_air_min, 99.0)), 2),
-            "apex_ft": round(apex, 2),
-            "volley": bool(volley),
-            "off_kitchen_ft": None if foot_kd is None else round(float(foot_kd), 2),
-            "landing": None if landing is None else [round(float(c), 2) for c in landing],
-            "landing_zone": None if landing is None else zone_of(*landing),
-            "landing_in": None if landing is None else bool(in_bounds(*landing)),
+    for n, i in enumerate(hits):
+        e, nxt = ev[i], hits[n + 1] if n + 1 < len(hits) else len(ev)
+        f = min(max(int(round(e.t * fps)), 0), 10**9)
+        foot = None
+        if e.player in feet:
+            xy = feet[e.player]
+            foot = xy[min(f, len(xy) - 1)]
+            foot = foot if np.isfinite(foot[0]) else None
+        flight = fl[i] if i < len(fl) else None
+        land = next((b for b in ev[i + 1:nxt] if b.kind == "bounce"), None)
+        net = next((b for b in ev[i + 1:nxt] if b.kind == "net"), None)
+        speed = float(np.linalg.norm(e.v_out)) * FTPS_TO_MPH if e.v_out is not None else 0.0
+        sd = (e.speed_sd or 0.0) * FTPS_TO_MPH
+        clear = None if e.net_z is None or net else (e.net_z - float(net_height(e.net_x))) * 12
+        clear_sd = (e.net_z_sd or 0.0) * 12
+        aim_t, aim = (fly_to_ground(flight) if flight is not None else (e.t, e.pos)) if land is None else (land.t, land.pos)
+        aim_kitchen = in_kitchen(aim[0], aim[1], 1.0) and side_of(aim[1]) != e.side
+        before = ev[hits[n - 1] + 1:i] if n else ev[:i]
+        bounced = any(b.kind == "bounce" for b in before)
+        volley = None if n == 0 else not bounced
+        prev_t = ev[hits[n - 1]].t if n else None
+        ts = np.linspace(e.t, flight.t1, 24) if flight is not None else np.array([e.t])
+        s = {
+            "n": n + 1,
+            "t": _r(e.t, 3),
+            "frame": f,
+            "player": e.player,
+            "side": e.side,
+            "role": e.role if not rt.partial else None,
+            "contact": _r(e.pos),
+            "contact_sd_ft": _r(np.linalg.norm(e.pos_sd)) if e.pos_sd is not None else None,
+            "foot": _r(foot),
+            "off_kitchen_ft": None if foot is None else _r(kitchen_distance(foot[1], e.side)),
+            "speed_mph": _r(speed, 1) if flight is not None and sd < max(4.0, 0.2 * speed) else None,
+            "speed_sd_mph": _r(sd, 1),
+            "incoming_mph": _r(np.linalg.norm(e.v_in) * FTPS_TO_MPH, 1) if e.v_in is not None else None,
+            "reaction_s": _r(e.t - prev_t) if n else None,
+            "net_clearance_in": _r(clear, 1) if clear is not None and clear_sd < 8 else None,
+            "net_clearance_sd_in": _r(clear_sd, 1) if clear is not None else None,
+            "net_x": _r(e.net_x),
+            "apex_ft": _r(max(flight.pos(ts)[:, 2].max(), e.pos[2])) if flight is not None else _r(e.pos[2]),
+            "volley": volley,
+            "landing": _r(land.pos[:2]) if land is not None else None,
+            "landing_t": _r(land.t, 3) if land is not None else None,
+            "landing_sd_ft": _r(np.linalg.norm(land.pos_sd[:2])) if land is not None and land.pos_sd is not None else None,
+            "landing_zone": zone_of(*land.pos[:2]) if land is not None else None,
+            "landing_in": bool(in_bounds(*land.pos[:2])) if land is not None else None,
+            "aim": _r(aim[:2]),
+            "result": "in_play",
+            "_speed": speed,
+            "_aim_kitchen": aim_kitchen,
         }
-        shot["type"] = classify_shot(k + (3 if partial else 0), volley, speed, apex, foot_kd if foot_kd is not None else 99,
-                                     lands_kitchen, shots[-1] if shots else None)
-        shots.append(shot)
+        s["type"] = classify_shot(s, float(e.v_out[2]) if e.v_out is not None else 0.0)
+        shots.append(s)
 
+    seen, bounces = 0, []
+    for b in ev:
+        if b.kind != "bounce" or b.role == "pre":
+            continue
+        seen += b.dead
+        if seen <= 1:  # 死球之後的彈跳與比賽無關
+            bounces.append({"t": _r(b.t, 3), "frame": int(round(b.t * fps)), "pos": _r(b.pos[:2]), "zone": zone_of(*b.pos[:2]),
+                            "in": bool(in_bounds(*b.pos[:2])), "sd_ft": _r(np.linalg.norm(b.pos_sd[:2])) if b.pos_sd is not None else None})
+    end = ev[-1]
+    exit_pos = None
+    if end.kind == "end" and fl:  # 球飛出畫面（或影片結束）：外推落點
+        t_land, p = fly_to_ground(fl[-1])
+        gone = max(0.0, t_land - end.t)
+        exit_pos = {"pos": _r(p[:2]), "sd_ft": _r(0.3 + gone * (4.0 + 0.1 * np.linalg.norm(fl[-1].vel(end.t)))), "lead_s": _r(gone)}
+    last_live = bounces[-1]["t"] if bounces and bounces[-1]["t"] > shots[-1]["t"] else end.t if end.kind == "net" else shots[-1]["t"]
     rally = {
-        "start_frame": int(rt.start),
-        "end_frame": int(rt.end),
-        "duration_s": round((rt.end - rt.start) / fps, 2),
+        "start_t": _r(rt.start, 3),
+        "end_t": _r(rt.end, 3),
+        "start_frame": int(round(rt.start * fps)),
+        "end_frame": int(round(rt.end * fps)),
+        "duration_s": _r(last_live - rt.start),
+        "partial": rt.partial,
+        "rmse_px": _r(rt.rmse_px),
         "shots": shots,
-        "partial": partial,
-        "bounces": [{"frame": int(b.frame), "pos": [round(float(c), 2) for c in b.pos[:2]],
-                     "zone": zone_of(*b.pos[:2]), "in": bool(in_bounds(*b.pos[:2]))}
-                    for b in rt.events if b.kind == "bounce"],
+        "bounces": bounces,
+        "nets": [{"t": _r(e.t, 3), "pos": _r(e.pos)} for e in ev if e.kind == "net"],
+        "exit": exit_pos,
     }
-    rally.update(judge(rally, players))
+    rally.update(judge(rally))
+    for s in shots:
+        s.pop("_speed"), s.pop("_aim_kitchen")
     return rally
 
 
-def judge(rally: dict, players: dict) -> dict:
-    """套用規則決定勝負。回傳 {serving, winner, reason, faults}。"""
-    shots, faults = rally["shots"], []
+def judge(rally: dict) -> dict:
+    """依規則決定勝負。
+
+    回傳 serving / server / winner / reason / faults / decided_by（決定勝負的那一拍）。
+    犯規要「證據夠」才判：如果犯規之後大家還繼續打了好幾拍，多半是量測誤差而不是真的犯規。
+    """
+    shots, partial = rally["shots"], rally.get("partial", False)
+    base = {"serving": None, "server": None, "winner": None, "reason": "unknown", "faults": [], "decided_by": None}
     if not shots:
-        return {"serving": None, "winner": None, "reason": "no_shots", "faults": []}
-    partial = rally.get("partial", False)
-    serving = None if partial else shots[0]["side"]
-    serve = shots[0]
-    # 發球必須落在對角線發球區（廚房區含線算失誤）
-    if not partial and serve["landing"] is not None:
-        x0, x1, y0, y1 = service_box(other_side(serving), serve["contact"][0])
-        lx, ly = serve["landing"]
-        if not (x0 - 0.1 <= lx <= x1 + 0.1 and y0 - 0.1 <= ly <= y1 + 0.1):
-            faults.append({"shot": 1, "side": serving, "type": "serve_fault"})
-    # 拍數編號可信的前綴：一旦出現「兩拍之間落地兩次以上」或「同側連續擊球」，代表中間漏拍，
-    # 後面的拍數就不可信，依拍數的規則（雙彈跳）不能再套用
-    reliable = len(shots)
-    for k in range(1, len(shots)):
-        a, b = shots[k - 1], shots[k]
-        nb = sum(1 for x in rally["bounces"] if a["frame"] < x["frame"] < b["frame"])
-        if nb >= 2 or a["side"] == b["side"]:
-            reliable = k
-            break
-    for s in ([] if partial else shots[1:min(3, reliable)]):  # 雙彈跳規則：接發與第三拍必須先落地
-        # 證據要夠強才判：職業比賽幾乎不會犯這條，漏偵測一次落地遠比真的犯規常見
-        if s["volley"] and s.get("in_air_min_ft", 0) > 1.5:
-            faults.append({"shot": s["n"], "side": s["side"], "type": "two_bounce_fault"})
-    for s in shots:
-        if s["volley"] and s["off_kitchen_ft"] is not None and s["off_kitchen_ft"] < 0:
-            faults.append({"shot": s["n"], "side": s["side"], "type": "kitchen_fault"})
-    if faults:
-        f = min(faults, key=lambda x: x["shot"])
-        return {"serving": serving, "winner": other_side(f["side"]), "reason": f["type"], "faults": faults}
-    last = shots[-1]
-    after = [b for b in rally["bounces"] if b["frame"] > last["frame"]]
-    if not after:
-        return {"serving": serving, "winner": None, "reason": "unknown", "faults": []}
-    # 只看「最後一拍之後的第一個落地點」，不依賴最後擊球者是否辨識正確：
-    #   界內 → 落地那一側沒有回擊，對方贏（落在擊球者自己這側 = 掛網）
-    #   界外 → 球是從另一側打過來的，落地那一側贏
-    b = after[0]
-    land_side = side_of(b["pos"][1])
-    if not b["in"]:
-        return {"serving": serving, "winner": land_side, "reason": "out", "faults": []}
-    reason = "net" if land_side == last["side"] else "winner"
-    return {"serving": serving, "winner": other_side(land_side), "reason": reason, "faults": []}
+        return base
+    first, last = shots[0], shots[-1]
+    if not partial:
+        base["serving"], base["server"] = first["side"], first.get("player")
+
+    def fault(s, kind):
+        s["result"] = kind
+        return {**base, "winner": other_side(s["side"]), "reason": kind, "decided_by": s["n"],
+                "faults": [{"shot": s["n"], "side": s["side"], "player": s.get("player"), "type": kind}]}
+
+    # ---- 犯規
+    if not partial and first.get("landing") is not None and len(shots) <= 3:
+        x0, x1, y0, y1 = service_box(other_side(first["side"]), first["contact"][0])
+        lx, ly = first["landing"]
+        miss = max(x0 - lx, lx - x1, y0 - ly, ly - y1)  # 發球壓到廚房線算失誤，壓其他線算好球
+        if miss > 0.15 + (first.get("landing_sd_ft") or 0.0) + (0.5 if len(shots) == 3 else 0.0):
+            return fault(first, "serve_fault")
+    for s in shots[1:]:
+        if not s.get("volley"):
+            continue
+        rest = len(shots) - s["n"]
+        if not partial and s["n"] <= 3 and rest <= 1:
+            return fault(s, "two_bounce_fault")
+        kd = s.get("off_kitchen_ft")
+        if kd is not None and rest <= 1 and kd < (-0.15 if rest == 0 else -1.0):
+            return fault(s, "kitchen_fault")
+    # ---- 最後一拍之後發生了什麼
+    if any(n["t"] > last["t"] for n in rally.get("nets", [])):
+        return fault(last, "net")
+    after = [b for b in rally["bounces"] if b["t"] > last["t"]]
+    spot, sd = (after[0]["pos"], after[0].get("sd_ft") or 0.0) if after else (None, 0.0)
+    if spot is None and rally.get("exit"):
+        spot, sd = rally["exit"]["pos"], rally["exit"]["sd_ft"]
+        edge = max(-spot[0], spot[0] - COURT_WIDTH, -spot[1], spot[1] - COURT_LENGTH)
+        if abs(edge) < sd or sd > 4:
+            return base  # 球在落地前就離開畫面，而且外推的落點離邊線太近 → 不判
+        if edge < 0:
+            return base  # 會落在界內，但看不到之後有沒有人接起來
+    if spot is None:
+        return base
+    if side_of(spot[1]) == last["side"]:
+        return fault(last, "net" if in_bounds(*spot) else "out")
+    if not in_bounds(*spot):
+        return fault(last, "out")
+    last["result"] = "winner"
+    return {**base, "winner": last["side"], "reason": "ace" if len(shots) == 1 and not partial else "winner",
+            "decided_by": last["n"]}
 
 
-def score_match(rallies: list[dict]) -> None:
-    """傳統發球得分制：只有發球方贏回合才得分，否則換發 (side out)。就地寫入比分。"""
+def score_match(rallies: list[dict], rally_scoring: bool = False) -> None:
+    """依序寫入比分。傳統制只有發球方得分；rally_scoring=True 則每球得分。
+
+    「下一球是誰發」本身就透露上一球的結果，所以看不清楚勝負的回合可以用它補上：
+    換邊發球 → 上一球是接發方贏；同一人繼續發 → 發球方贏；換隊友發 → 發球方輸。
+    """
+    for a, b in zip(rallies, rallies[1:]):
+        if a["winner"] is None and a["serving"] and b["serving"]:
+            if a["serving"] != b["serving"]:
+                a["winner"], a["inferred"] = b["serving"], True
+            elif a["server"] is not None and b["server"] is not None:
+                a["winner"], a["inferred"] = a["serving"] if a["server"] == b["server"] else other_side(a["serving"]), True
     pts = {NEAR: 0, FAR: 0}
     for r in rallies:
-        if r["winner"] is not None and r["winner"] == r["serving"]:
+        r["score_before"] = dict(pts)
+        point = r["winner"] is not None and (rally_scoring or r["winner"] == r["serving"])
+        if point:
             pts[r["winner"]] += 1
-        r["score_after"] = {NEAR: pts[NEAR], FAR: pts[FAR]}
-        r["point_scored"] = bool(r["winner"] is not None and r["winner"] == r["serving"])
+        r["point_scored"], r["score_after"] = bool(point), dict(pts)
 
 
-def player_stats(rallies: list[dict], player_tracks: dict, fps: float) -> dict:
+# ---------------------------------------------------------------- 統計
+def _mean(v, nd=1):
+    v = [x for x in v if x is not None]
+    return round(float(np.mean(v)), nd) if v else None
+
+
+def _pct(a, b):
+    return round(100.0 * a / b, 1) if b else None
+
+
+def _depth(s):
+    """落點離對方底線多遠（ft）：越小越深。"""
+    if s["landing"] is None or not s["landing_in"]:
+        return None
+    return s["landing"][1] if s["side"] == NEAR else COURT_LENGTH - s["landing"][1]
+
+
+def live_mask(rallies: list[dict], n: int, fps: float) -> np.ndarray:
+    m = np.zeros(n, bool)
+    for r in rallies:
+        m[max(0, r["start_frame"]):int(r["start_frame"] + r["duration_s"] * fps) + 1] = True
+    return m
+
+
+def player_stats(rallies: list[dict], feet: dict[int, np.ndarray], fps: float) -> dict:
+    sides = player_sides(feet)
     stats = {}
-    for pid, tr in player_tracks.items():
-        frames = sorted(tr)
-        pts = np.array([tr[f][:2] for f in frames]) if frames else np.zeros((0, 2))
-        dist = 0.0
-        if len(pts) > 1:
-            # 先做平滑再算距離，避免偵測抖動造成高估
-            k = 5
-            sm = np.array([pts[max(0, i - k):i + k + 1].mean(axis=0) for i in range(len(pts))])
-            gaps = np.diff(frames)
-            steps = np.linalg.norm(np.diff(sm, axis=0), axis=1)
-            dist = float(steps[gaps <= 3].sum())
-        side = side_of(float(np.median(pts[:, 1]))) if len(pts) else None
-        # 「網前時間」：站在廚房區內或廚房線後 3 ft 以內（職業雙打的主要站位）
-        kitchen_time = float(np.mean([abs(y - 22.0) <= 7.0 + 3.0 and 0 <= x <= 20 for x, y in pts])) if len(pts) else 0.0
+    for pid, xy in feet.items():
+        live = live_mask(rallies, len(xy), fps)
+        ok = np.isfinite(xy[:, 0])
+        step = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+        moving = ok[1:] & ok[:-1] & live[1:]
+        v = step[moving] * fps
+        play = xy[ok & live] if (ok & live).any() else xy[ok]
+        kd = np.abs(play[:, 1] - NET_Y) - NVZ_DEPTH
         my = [s for r in rallies for s in r["shots"] if s["player"] == pid]
         types: dict[str, int] = {}
         for s in my:
             types[s["type"]] = types.get(s["type"], 0) + 1
-        speeds = [s["speed_mph"] for s in my]
+        speeds = [s["speed_mph"] for s in my if s["speed_mph"] is not None]
+        serves = [s for s in my if s["role"] == "serve"]
+        returns = [s for s in my if s["role"] == "return"]
+        thirds = [s for s in my if s["n"] == 3 and s["type"] in ("drop", "drive")]
         stats[pid] = {
-            "team": side,
+            "team": sides.get(pid),
             "shots": len(my),
-            "shot_types": types,
-            "volleys": sum(s["volley"] for s in my),
-            "avg_speed_mph": round(float(np.mean(speeds)), 1) if speeds else None,
-            "max_speed_mph": round(float(np.max(speeds)), 1) if speeds else None,
-            "distance_ft": round(dist, 1),
-            "kitchen_time_pct": round(100 * kitchen_time, 1),
-            "avg_position": [round(float(v), 2) for v in pts.mean(axis=0)] if len(pts) else None,
-            "faults": sum(1 for r in rallies for f in r["faults"]
-                          if any(s["n"] == f["shot"] and s["player"] == pid for s in r["shots"])),
+            "shot_types": dict(sorted(types.items(), key=lambda kv: -kv[1])),
+            "volleys": sum(bool(s["volley"]) for s in my),
+            "avg_speed_mph": _mean(speeds),
+            "max_speed_mph": round(max(speeds), 1) if speeds else None,
+            "avg_net_clearance_in": _mean([s["net_clearance_in"] for s in my]),
+            "winners": sum(s["result"] == "winner" for s in my),
+            "errors": sum(s["result"] not in ("winner", "in_play") for s in my),
+            "serves": len(serves),
+            "serve_in_pct": _pct(sum(s["result"] != "serve_fault" for s in serves), len(serves)),
+            "serve_depth_ft": _mean([_depth(s) for s in serves]),
+            "return_depth_ft": _mean([_depth(s) for s in returns]),
+            "third_shot_drop_pct": _pct(sum(s["type"] == "drop" for s in thirds), len(thirds)),
+            "fastest_reaction_s": min((s["reaction_s"] for s in my if s["volley"] and s["reaction_s"]), default=None),
+            "distance_ft": round(float(step[moving].sum()), 1),
+            "top_speed_mph": round(float(np.quantile(v, 0.99)) * FTPS_TO_MPH, 1) if len(v) > 10 else None,
+            "kitchen_time_pct": _pct(int((kd <= KITCHEN_LINE_FT).sum()), len(kd)),
+            "avg_position": _r(play.mean(0)) if len(play) else None,
         }
     return stats
 
 
+def team_stats(rallies: list[dict]) -> dict:
+    out = {}
+    for side in (NEAR, FAR):
+        served = [r for r in rallies if r["serving"] == side and r["winner"]]
+        recv = [r for r in rallies if r["serving"] == other_side(side) and r["winner"]]
+        decided = [r for r in rallies if r["winner"]]
+        shots = [(s, r) for r in rallies for s in r["shots"] if s["side"] == side]
+        ups = [r for s, r in shots if s["type"] == "speed-up" and r["winner"]]
+        bins = {}
+        for name, lo, hi in (("1-4", 1, 4), ("5-9", 5, 9), ("10+", 10, 10**6)):
+            q = [r for r in decided if lo <= len(r["shots"]) <= hi]
+            bins[name] = {"won": sum(r["winner"] == side for r in q), "played": len(q)}
+        out[side] = {
+            "rallies_won": sum(r["winner"] == side for r in rallies),
+            "serve_win_pct": _pct(sum(r["winner"] == side for r in served), len(served)),
+            "return_win_pct": _pct(sum(r["winner"] == side for r in recv), len(recv)),
+            "winners": sum(s["result"] == "winner" for s, _ in shots),
+            "errors": sum(s["result"] not in ("winner", "in_play") for s, _ in shots),
+            "dinks": sum(s["type"] == "dink" for s, _ in shots),
+            "speed_ups": sum(s["type"] == "speed-up" for s, _ in shots),
+            "speed_up_win_pct": _pct(sum(r["winner"] == side for r in ups), len(ups)),
+            "avg_net_clearance_in": _mean([s["net_clearance_in"] for s, _ in shots]),
+            "by_rally_length": bins,
+        }
+    return out
+
+
 def summary(rallies: list[dict]) -> dict:
     shots = [s for r in rallies for s in r["shots"]]
-    clear = [s["net_clearance_in"] for s in shots if s["net_clearance_in"] is not None]
+    speeds = [s["speed_mph"] for s in shots if s["speed_mph"] is not None]
+    reasons: dict[str, int] = {}
+    for r in rallies:
+        reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     return {
         "rallies": len(rallies),
         "shots": len(shots),
         "avg_shots_per_rally": round(len(shots) / max(1, len(rallies)), 2),
         "longest_rally_shots": max((len(r["shots"]) for r in rallies), default=0),
-        "avg_speed_mph": round(float(np.mean([s["speed_mph"] for s in shots])), 1) if shots else None,
-        "avg_net_clearance_in": round(float(np.mean(clear)), 2) if clear else None,
+        "avg_speed_mph": _mean(speeds),
+        "max_speed_mph": round(max(speeds), 1) if speeds else None,
+        "avg_net_clearance_in": _mean([s["net_clearance_in"] for s in shots]),
         "rally_wins": {side: sum(r["winner"] == side for r in rallies) for side in (NEAR, FAR)},
-        "end_reasons": {k: sum(r["reason"] == k for r in rallies) for k in {r["reason"] for r in rallies}},
+        "end_reasons": reasons,
         "final_score": rallies[-1]["score_after"] if rallies else None,
     }

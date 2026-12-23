@@ -357,6 +357,7 @@ class _Rally:
         return "dink" if r < 0.7 else "speedup" if r < 0.9 else "lob"
 
     def _shoot(self, t, contact, kind, side, target=None):
+        self.tl.hits[-1]["kind"] = kind
         opp, rng = _opp(side), self.rng
         spin = float(np.clip(rng.normal(0, 0.035), -0.09, 0.09))
         if kind == "serve":
@@ -460,7 +461,7 @@ class _Rally:
         while True:
             self.shots = i + 1
             last = i >= self.n - 1
-            tl.hits.append({"t": t, "pid": hitter, "foot": foot.tolist(), "contact": np.asarray(contact).tolist(), "shot_index": i})
+            tl.hits.append({"t": t, "pid": hitter, "foot": foot.tolist(), "contact": np.asarray(contact).tolist(), "shot_index": i, "volley": bool(i) and not (tl.bounces and tl.bounces[-1]["t"] > tl.hits[-1]["t"])})
             opp = _opp(side)
             if last and self.ending == "kitchen_fault" and i:  # 這一拍就是犯規的截擊
                 kind, reason, winner = "dink", "kitchen_fault", opp
