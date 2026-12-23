@@ -47,8 +47,8 @@ export class Replay {
     this.byId = Object.fromEntries(this.players.map((p) => [p.id, p]));
     this.rallies = d.rallies.map((r, i) => {
       const last = r.shots[r.shots.length - 1];
-      const after = [...r.bounces, ...r.nets].filter((e) => e.t > last.t).map((e) => e.t);
-      return { ...r, i, segs: this.segs.filter((b) => b.rally === i), decided_t: after.length ? Math.min(...after) : r.end_t };
+      const after = [...r.bounces, ...r.nets].filter((e) => e.t > last.t).map((e) => e.t), decided = after.length ? Math.min(...after) : r.end_t;
+      return { ...r, i, segs: this.segs.filter((b) => b.rally === i), decided_t: Math.min(decided, r.end_t - 0.02) };
     });
     this.shots = this.rallies.flatMap((r) => r.shots.map((s) => { s.rally = r.i; return s; }));
     this.hz = d.poses ? d.poses.hz : 25;
@@ -143,6 +143,18 @@ export class Replay {
     let k = cuts[0][1];
     for (const [s, c] of cuts) { if (s > t) break; k = c; }
     return k;
+  }
+
+  /** 這一拍的球在什麼時刻、哪裡越過網子；沒有就 null */
+  crossing(s) {
+    const r = this.rallies[s.rally], next = r.shots[r.shots.indexOf(s) + 1], end = next ? next.t : r.end_t, b = { p: [0, 0, 0], v: [0, 0, 0] };
+    let t0 = s.t + 0.004, y0 = (this.ball(t0, b) || s).p?.[1] - 22;
+    for (let t = t0; t < end; t += 0.01) {
+      if (!this.ball(t, b)) return null; const y = b.p[1] - 22;
+      if (y * y0 < 0) { const u = y0 / (y0 - y), q = t0 + u * (t - t0); this.ball(q, b); return { t: q, pos: [...b.p] }; }
+      t0 = t; y0 = y;
+    }
+    return null;
   }
 
   /** 每回合值得慢動作特寫的幾拍 */

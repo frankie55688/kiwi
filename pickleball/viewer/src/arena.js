@@ -35,8 +35,8 @@ function sky() {
         for (int k = 0; k < 2; k++) { // 遠方城市的剪影與燈火
           float n = k == 0 ? 46. : 74., u = az * n / 6.2832 + float(k) * 9.7, b = floor(u), h = (k == 0 ? .035 : .02) + .055 * pow(hash(vec2(b, 3. + float(k))), 3.) * (.6 + .6 * noise(vec2(u * .13, 1.)));
           float in_ = step(e, h) * step(.06, fract(u)); vec3 wall = k == 0 ? vec3(.012, .02, .042) : vec3(.007, .012, .026);
-          vec2 w = vec2(fract(u) * 9., e * 420.); float lit = step(.8, hash(floor(w) + b * 7.)) * step(.25, fract(w.x)) * step(.3, fract(w.y));
-          c = mix(c, wall + lit * mix(vec3(.5, .28, .1), vec3(.22, .32, .5), hash(floor(w))) * .55, in_);
+          vec2 w = vec2(fract(u) * 15., e * 620.); float lit = step(.86, hash(floor(w) + b * 7.)) * step(.35, fract(w.x)) * step(.4, fract(w.y));
+          c = mix(c, wall + lit * mix(vec3(.5, .28, .1), vec3(.22, .32, .5), hash(floor(w))) * .3, in_);
         }
         gl_FragColor = vec4(c, 1.);
       }` });
@@ -79,10 +79,10 @@ function floor(uniforms) {
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = gloss;")
       .replace("#include <opaque_fragment>", `{
         vec3 V = normalize(cameraPosition - vW); float f = .035 + .965 * pow(1. - saturate(V.y), 5.);
-        vec2 uv = vM.xy / vM.w; float r = .0016 + .0035 * noise(vW.xz * 55.);
-        vec3 s = texture2D(uMirror, uv).rgb * .28;
-        s += texture2D(uMirror, uv + vec2(r, r * 2.2)).rgb * .18 + texture2D(uMirror, uv + vec2(-r, r * 3.4)).rgb * .18 + texture2D(uMirror, uv + vec2(r * .7, -r * 2.6)).rgb * .18 + texture2D(uMirror, uv + vec2(-r * .8, -r * 1.2)).rgb * .18;
-        outgoingLight += min(s, vec3(4.)) * f * uReflect * (1. - .5 * line);
+        vec2 uv = vM.xy / vM.w + (vec2(noise(vW.xz * 38.), noise(vW.zx * 38. + 9.)) - .5) * .0022; float r = .0035;
+        vec3 s = texture2D(uMirror, uv).rgb * .3;
+        s += (texture2D(uMirror, uv + vec2(r, r * 2.4)).rgb + texture2D(uMirror, uv + vec2(-r, r * 3.2)).rgb + texture2D(uMirror, uv + vec2(r, -r * 3.2)).rgb + texture2D(uMirror, uv + vec2(-r, -r * 2.4)).rgb) * .175;
+        outgoingLight += min(s, vec3(2.2)) * f * uReflect * (1. - .5 * line);
         float d = length(vW.xz * vec2(.075, .05)); outgoingLight *= 1. - .55 * smoothstep(.55, 1.5, d);
       }
       #include <opaque_fragment>`);
@@ -138,7 +138,11 @@ function boards(uni) {
     x.fillStyle = "#04101f"; x.fillRect(0, 0, w, h);
     const items = [["pickle.replay", "#eaf6ff", 700], ["3D REBUILD", "#5fe0d0", 600], ["pickle.replay", "#eaf6ff", 700], ["EVERY SHOT MEASURED", "#ff8a73", 600]];
     x.textBaseline = "middle"; x.textAlign = "center";
-    items.forEach(([s, c, wt], i) => { x.font = `${wt} ${s === "pickle.replay" ? 92 : 72}px ${FONT}`; x.fillStyle = c; x.fillText(s, (i + 0.5) * (w / 4), h / 2 + 4); x.fillStyle = "#12395f"; x.fillRect(i * (w / 4) - 3, 26, 6, h - 52); });
+    items.forEach(([s, c, wt], i) => {
+      const big = s === "pickle.replay" ? 92 : 70; x.font = `${wt} ${big}px ${FONT}`;
+      const k = Math.min(1, (w / 4 - 70) / x.measureText(s).width); x.font = `${wt} ${Math.floor(big * k)}px ${FONT}`;
+      x.fillStyle = c; x.fillText(s, (i + 0.5) * (w / 4), h / 2 + 4); x.fillStyle = "#12395f"; x.fillRect(i * (w / 4) - 3, 30, 6, h - 60);
+    });
   });
   tex.wrapS = THREE.RepeatWrapping;
   uni.uBoard = { value: tex };
@@ -179,14 +183,16 @@ function crowd(uni, density) {
   for (const s of [-1, 1]) tiers(7, 21, s * 8.6, 0, s, 0, s < 0 ? Math.PI / 2 : -Math.PI / 2, 0.62, 0.5, 0.92);
   tiers(3, 24, 0, 13.4, 0, 1, Math.PI, 0.4, 0.34, 0.95);
   // 一位觀眾：身體、頭、兩隻手臂（平常收在身體裡）
-  const parts = [], tag = (geo, part) => { const n = geo.toNonIndexed(); n.setAttribute("aPart", new THREE.BufferAttribute(new Float32Array(n.attributes.position.count).fill(part), 1)); parts.push(n); };
-  const body = new THREE.CylinderGeometry(0.15, 0.2, 0.62, 7, 1); body.scale(1.15, 1, 0.8); body.translate(0, 0.31, 0); tag(body, 0);
-  const head = new THREE.IcosahedronGeometry(0.115, 1); head.scale(0.92, 1.12, 1); head.translate(0, 0.8, 0.02); tag(head, 1);
+  const parts = [], tag = (geo, part) => { const n = geo.index ? geo.toNonIndexed() : geo; n.setAttribute("aPart", new THREE.BufferAttribute(new Float32Array(n.attributes.position.count).fill(part), 1)); parts.push(n); };
+  const body = new THREE.LatheGeometry([[0.13, 0], [0.14, 0.14], [0.168, 0.36], [0.16, 0.46], [0.1, 0.53], [0.05, 0.56], [0.048, 0.62]].map(([a, b]) => new THREE.Vector2(a, b)), 10); body.scale(1.42, 1, 0.8); body.computeVertexNormals(); tag(body, 0);
+  const lap = new THREE.BoxGeometry(0.34, 0.15, 0.42); lap.translate(0, 0.07, 0.2); tag(lap, 3);
+  const head = new THREE.IcosahedronGeometry(0.118, 1); head.scale(0.9, 1.1, 1); head.translate(0, 0.715, 0.025); tag(head, 1);
+  for (const s of [-1, 1]) { const a = new THREE.CylinderGeometry(0.036, 0.05, 0.36, 5, 1); a.rotateZ(s * 0.16); a.rotateX(-0.35); a.translate(s * 0.235, 0.29, 0.075); tag(a, 4); }
   for (const s of [-1, 1]) { const a = new THREE.CylinderGeometry(0.035, 0.045, 0.52, 5, 1); a.translate(0, 0.26, 0); a.rotateZ(-s * 0.3); a.translate(s * 0.17, 0.5, 0.02); tag(a, 2); }
   const count = parts.reduce((n, p) => n + p.attributes.position.count, 0), geo = new THREE.InstancedBufferGeometry();
   for (const [name, size] of [["position", 3], ["normal", 3], ["aPart", 1]]) { const a = new Float32Array(count * size); let o = 0; for (const p of parts) { a.set(p.attributes[name].array, o); o += p.attributes[name].array.length; } geo.setAttribute(name, new THREE.BufferAttribute(a, size)); }
   const seat = new Float32Array(seats.length * 4), look = new Float32Array(seats.length * 4), col = new Float32Array(seats.length * 3), c = new THREE.Color();
-  const shirts = ["#e8eef5", "#28405f", "#ff6b57", "#21c7b7", "#101a2b", "#c9d6e6", "#3b6fb0", "#e4b45a", "#5a6b80", "#8a3b45", "#f2f5f8", "#1d5c66"], skins = ["#d9a883", "#8d5a3c", "#e8c1a0", "#5f3b28", "#c58a63"];
+  const shirts = ["#b9c6d6", "#28405f", "#1a2a44", "#23364f", "#101a2b", "#8fa1b8", "#2f5585", "#46586f", "#5a6b80", "#5b2f3b", "#d5dee8", "#1d4a58", "#c4574b", "#1f8f88", "#39485c", "#6b5a45"], skins = ["#d9a883", "#8d5a3c", "#e8c1a0", "#5f3b28", "#c58a63"];
   seats.forEach((s, i) => { seat.set([s[0], s[1], s[2], s[3]], 4 * i); c.set(skins[(R() * skins.length) | 0]); look.set([R(), s[4], 0, 0], 4 * i); look[4 * i + 2] = c.r * 0.6 + c.g * 0.3; c.set(shirts[(R() * shirts.length) | 0]); col.set([c.r, c.g, c.b], 3 * i); });
   geo.setAttribute("aSeat", new THREE.InstancedBufferAttribute(seat, 4)); geo.setAttribute("aLook", new THREE.InstancedBufferAttribute(look, 4)); geo.setAttribute("aCol", new THREE.InstancedBufferAttribute(col, 3));
   geo.instanceCount = seats.length;
@@ -194,13 +200,14 @@ function crowd(uni, density) {
     vertexShader: `attribute vec4 aSeat, aLook; attribute vec3 aCol; attribute float aPart; uniform float uTime, uExcite; varying vec3 vC, vN; varying float vH;
       void main() {
         float ph = aLook.x * 6.2832, e = clamp(uExcite * 1.5 - aLook.x * .5, 0., 1.); vec3 p = position;
-        if (aPart > 1.5) p = mix(vec3(0., .45, 0.), p + vec3(0., 0., .06 * sin(uTime * 9. + ph)), e);
+        if (aPart > 1.5 && aPart < 2.5) p = mix(vec3(0., .4, 0.), p + vec3(0., 0., .06 * sin(uTime * 9. + ph)), e);
         p *= aLook.y; p.y += e * (.16 + .09 * abs(sin(uTime * (6. + 2. * aLook.x) + ph))) + .006 * sin(uTime * 1.7 + ph); p.x += .02 * sin(uTime * .7 + ph * 3.);
         float s = sin(aSeat.w), c = cos(aSeat.w); vec3 q = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z) + aSeat.xyz; vN = vec3(c * normal.x + s * normal.z, normal.y, -s * normal.x + c * normal.z);
-        vC = aPart < .5 ? aCol : mix(vec3(.55, .3, .18), vec3(.8, .52, .36), aLook.z); vH = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(q, 1.); vN = normalize(vN); vC *= .75 + .5 * fract(aLook.x * 7.3);
+        vec3 sk = mix(vec3(.3, .15, .08), vec3(.62, .38, .26), aLook.z * 1.6), hr = mix(vec3(.01, .008, .007), vec3(.09, .05, .025), fract(aLook.x * 5.1));
+        vC = aPart < .5 ? (position.y > .55 ? sk : aCol) : aPart > 3.5 ? aCol * .82 : aPart > 2.5 ? vec3(.012, .018, .03) + aCol * .12 : aPart > 1.5 ? mix(aCol, sk, step(.62, position.y)) : mix(sk, hr, step(.715 + position.z * .5, position.y)); vH = position.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(q, 1.); vN = normalize(vN); vC *= .75 + .5 * fract(aLook.x * 7.3);
         float back = length(aSeat.xz * vec2(.075, .05)); vC *= mix(1., .38, smoothstep(.75, 1.35, back));
       }`,
-    fragmentShader: `varying vec3 vC, vN; varying float vH; void main() { vec3 n = normalize(vN); float d = .12 + .3 * max(dot(n, normalize(vec3(.35, .8, .5))), 0.) + .16 * max(n.y, 0.); gl_FragColor = vec4(vC * d * vec3(.72, .84, 1.) * smoothstep(-.05, .35, vH + .1), 1.);\n#include <colorspace_fragment>\n}` }));
+    fragmentShader: `varying vec3 vC, vN; varying float vH; void main() { vec3 n = normalize(vN); float d = .07 + .3 * max(dot(n, normalize(vec3(.35, .8, .5))), 0.) + .1 * max(n.y, 0.); gl_FragColor = vec4(vC * d * vec3(.72, .84, 1.) * smoothstep(-.05, .35, vH + .1), 1.);\n#include <colorspace_fragment>\n}` }));
   m.frustumCulled = false; g.add(m);
   // 觀眾席的閃光燈
   const pts = new Float32Array(150), P = new THREE.BufferGeometry();
@@ -249,7 +256,8 @@ export class Arena {
     }
     this.env();
     this.mirror = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType, generateMipmaps: false });
-    this.floorUni.uMirror.value = this.mirror.texture; this.mcam = new THREE.PerspectiveCamera(); this.reflect = true;
+    this.soft = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType, generateMipmaps: false, depthBuffer: false });
+    this.floorUni.uMirror.value = this.soft.texture; this.mcam = new THREE.PerspectiveCamera(); this.reflect = true;
     this.excite = 0;
   }
 
@@ -262,7 +270,7 @@ export class Arena {
     const g = new THREE.PMREMGenerator(this.renderer); this.scene.environment = g.fromScene(s, 0.02).texture; this.scene.environmentIntensity = 0.55; g.dispose();
   }
 
-  resize(w, h) { this.mirror.setSize(Math.max(8, Math.round(w)), Math.max(8, Math.round(h))); }
+  resize(w, h) { this.mirror.setSize(Math.max(8, Math.round(w)), Math.max(8, Math.round(h))); this.soft.setSize(Math.max(8, Math.round(w / 2)), Math.max(8, Math.round(h / 2))); }
 
   netHit(xFt, zFt, dir) { this.hitAt = { x: (xFt - 10) * FT, y: clamp(zFt * FT, 0.15, 0.85), dir }; }
 
