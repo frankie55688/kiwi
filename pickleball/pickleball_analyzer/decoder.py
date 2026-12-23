@@ -4,7 +4,7 @@
 事件必須同時符合物理與比賽規則，把它們放在一起解，歧義就消失了。作法分兩步：
 
 1. 離散搜尋（Viterbi + beam）
-   狀態 = 事件點的 3D 位置與速度（高斯分布），事件之間是帶空氣阻力與旋轉升力的拋物線。
+   狀態 = 事件點的 3D 位置與速度（高斯分布），事件之間是帶空氣阻力與旋轉力（上下、左右）的拋物線。
      落地：z = 0，彈起速度由反彈係數決定
      擊球：球在某位球員伸手可及的範圍內，之後飛向對面
      觸網：球在網子平面上失去速度
@@ -35,7 +35,7 @@ class DecoderConfig:
     beam: int = 3
     prune: float = 45.0  # 比同一時刻最佳解差這麼多就放棄
     max_flight_s: float = 2.8
-    min_flight_s: float = 0.07
+    min_flight_s: float = 0.06
     # 代價 = 負對數機率
     cost_hit: float = 9.0
     cost_bounce: float = 5.0
@@ -46,9 +46,10 @@ class DecoderConfig:
     cost_odd_server: float = 4.0  # 回合由不在底線附近的人開始
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
     robust_c: float = 3.0  # 離群值：殘差超過幾個 σ 之後影響力遞減
+    model_err_ft: float = 0.04  # 物理模型本身的誤差（側旋、風、球晃動），離鏡頭越近對應越多像素
     reach_xy: tuple = (2.2, 1.8)  # 擊球點相對腳的標準差 (ft)
     contact_z: tuple = (2.9, 1.6)
-    lift_sd: float = 0.12  # 旋轉造成的垂直升力（占重力的比例）的標準差
+    spin_sd: tuple = (0.13, 0.05)  # 旋轉造成的（垂直, 側向）力占重力比例的標準差
 
 
 @dataclass
@@ -75,7 +76,7 @@ class Flight:
     p0: np.ndarray
     v0: np.ndarray
     kappa: float
-    lift: float = 0.0  # 升力 / 重力（正 = 下旋，負 = 上旋）
+    acc: np.ndarray  # 重力 + 旋轉力的加速度
     dx: np.ndarray | None = None  # 二次阻力的修正（13 個等分時刻）
     dv: np.ndarray | None = None
     rmse_px: float = 0.0
@@ -89,17 +90,13 @@ class Flight:
 
     def pos(self, t):
         dt = np.asarray(t, float) - self.t0
-        b, g, _ = drag_basis(dt, self.kappa)
-        out = self.p0 + b[..., None] * self.v0
-        out[..., 2] -= g * (1 - self.lift)
-        return out + self._defect(self.dx, dt)
+        b, h, _ = drag_basis(dt, self.kappa)
+        return self.p0 + b[..., None] * self.v0 + h[..., None] * self.acc + self._defect(self.dx, dt)
 
     def vel(self, t):
         dt = np.asarray(t, float) - self.t0
         b, _, e = drag_basis(dt, self.kappa)
-        out = e[..., None] * self.v0
-        out[..., 2] -= G_FTPS2 * b * (1 - self.lift)
-        return out + self._defect(self.dv, dt)
+        return e[..., None] * self.v0 + b[..., None] * self.acc + self._defect(self.dv, dt)
 
 
 @dataclass
@@ -111,36 +108,48 @@ class Decoded:
 
 
 def drag_basis(dt, kappa):
-    """線性阻力 dv/dt = -κv - g 的解：位移係數 b、重力落差 G、速度衰減 e。"""
+    """線性阻力 dv/dt = -κv + a 的解：x = b·v0 + h·a，v = e·v0 + b·a。"""
     dt = np.asarray(dt, float)
     kd = kappa * dt
     e = np.exp(-kd)
     small = np.abs(kd) < 1e-3
     kk = np.where(small, 1.0, kappa)
     b = np.where(small, dt * (1 - kd / 2), (1 - e) / kk)
-    G = G_FTPS2 * np.where(small, 0.5 * dt**2 * (1 - kd / 3), (kd - 1 + e) / kk**2)
-    return b, G, e
+    h = np.where(small, 0.5 * dt**2 * (1 - kd / 3), (kd - 1 + e) / kk**2)
+    return b, h, e
+
+
+def side_dir(d):
+    """水平行進方向的右側單位向量 (..., 3)。"""
+    h = np.maximum(np.hypot(d[..., 0], d[..., 1]), 1e-3)
+    return np.stack([d[..., 1] / h, -d[..., 0] / h, np.zeros_like(h)], -1)
+
+
+def flight_acc(lift, side, d):
+    """重力 + 旋轉力。lift > 0 為下旋（飄），side > 0 為往右彎；d 為行進方向。"""
+    a = G_FTPS2 * np.asarray(side)[..., None] * side_dir(d)
+    a[..., 2] -= G_FTPS2 * (1 - np.asarray(lift))
+    return a
 
 
 _U = np.linspace(0.0, 1.0, 13)
 
 
-def drag_defect(v0, lift, kappa, T, k):
+def drag_defect(v0, acc, kappa, T, k):
     """真實阻力 -k|v|v 與線性近似 -κv 之間的軌跡差（兩端點固定）。
 
     回傳 13 個等分時刻的位置修正 δ (N, 13, 3) 與速度修正 δ' (N, 13, 3)。
     """
     t = _U[None] * T[:, None]
     b, _, e = drag_basis(t, kappa[:, None])
-    v = e[..., None] * v0[:, None]
-    v[..., 2] -= G_FTPS2 * b * (1 - lift[:, None])
+    v = e[..., None] * v0[:, None] + b[..., None] * acc[:, None]
     dt = (T / (len(_U) - 1))[:, None, None]
     dv = np.zeros_like(v)
     for _ in range(3):
         u = v + dv
-        acc = kappa[:, None, None] * v - k * np.linalg.norm(u, axis=2, keepdims=True) * u
+        q = kappa[:, None, None] * v - k * np.linalg.norm(u, axis=2, keepdims=True) * u
         w = np.zeros_like(v)
-        w[:, 1:] = np.cumsum(0.5 * (acc[:, 1:] + acc[:, :-1]), axis=1) * dt
+        w[:, 1:] = np.cumsum(0.5 * (q[:, 1:] + q[:, :-1]), axis=1) * dt
         p = np.zeros_like(v)
         p[:, 1:] = np.cumsum(0.5 * (w[:, 1:] + w[:, :-1]), axis=1) * dt
         dv = w - p[:, -1:] / T[:, None, None]
@@ -226,74 +235,58 @@ def drop_outliers(traj: np.ndarray, sigma: float) -> np.ndarray:
     return out
 
 
-# ---------------------------------------------------------------- 高斯狀態的運算（平均值 m、資訊矩陣 J、最小代價 c）
+# ---------------------------------------------------------------- 高斯狀態的運算（平均值 m、共變異數 C、最小代價 c）
 def _solve(A, b):
     return np.linalg.solve(A, b[..., None])[..., 0]
 
 
-def _observe(m, J, c, mu, W):
-    """乘上先驗 N(mu, W⁻¹)。"""
-    d = mu - m
-    Wd = np.einsum("...ij,...j->...i", W, d)
-    J2 = J + W
-    y = _solve(J2, Wd)
-    return m + y, J2, c + 0.5 * np.einsum("ni,ni->n", d, Wd) - 0.5 * np.einsum("ni,ni->n", Wd, y)
+def _propagate(x, C, kap, T, right):
+    """狀態 (K, v_out, 升力, 側力) → 飛行 T 秒後的 (K', v_in)。"""
+    b, h, ex = drag_basis(T, kap)
+    n, g = len(T), G_FTPS2
+    F = np.zeros((n, 6, 8))
+    F[:, :3, :3] = np.eye(3)
+    F[:, :3, 3:6], F[:, 3:, 3:6] = b[:, None, None] * np.eye(3), ex[:, None, None] * np.eye(3)
+    F[:, 2, 6], F[:, 5, 6] = g * h, g * b
+    F[:, :3, 7], F[:, 3:, 7] = (g * h)[:, None] * right, (g * b)[:, None] * right
+    m = (F @ x[..., None])[..., 0]
+    m[:, 2] -= g * h
+    m[:, 5] -= g * b
+    return m, F @ C @ np.swapaxes(F, 1, 2)
 
 
-def _add_slack(J, S):
-    """位置允許一點不連續（共變異數 S）。"""
-    JE = J[:, :, :3]
-    return J - JE @ np.linalg.solve(J[:, :3, :3] + np.linalg.inv(S), np.swapaxes(JE, 1, 2))
-
-
-def _forget_velocity(J):
-    """擊球／觸網：離開的速度與來球無關，把來球速度消去。"""
-    B = J[:, :3, 3:]
-    out = np.zeros_like(J)
-    out[:, :3, :3] = J[:, :3, :3] - B @ np.linalg.solve(J[:, 3:, 3:], np.swapaxes(B, 1, 2))
-    return out
+def _meet(m, C, c, mu, var):
+    """擊球／觸網：位置要符合先驗 N(mu, var)；離開的速度與來球無關，直接換成先驗。"""
+    S = C[:, :3, :3].copy()
+    S[:, [0, 1, 2], [0, 1, 2]] += var[:, :3]
+    d = mu[:, :3] - m[:, :3]
+    y = _solve(S, d)
+    m2 = mu.copy()
+    m2[:, :3] = m[:, :3] + (C[:, :3, :3] @ y[..., None])[..., 0]
+    C2 = np.zeros_like(C)
+    C2[:, :3, :3] = C[:, :3, :3] @ np.linalg.solve(S, np.eye(3) * var[:, None, :3])
+    C2[:, [3, 4, 5], [3, 4, 5]] = var[:, 3:]
+    return m2, 0.5 * (C2 + np.swapaxes(C2, 1, 2)), c + 0.5 * (d * y).sum(1)
 
 
 _BE = np.array([E_XY, E_XY, -E_Z])
-_BW = 1.0 / np.array([5.5, 5.5, 3.0]) ** 2
+_BQ = np.array([5.5, 5.5, 3.0]) ** 2  # 反彈速度的變異數
 
 
-def _bounce(m, J):
-    """落地：v_out = E·v_in + 雜訊，把 v_in 消去換成 v_out。"""
-    EWE, EW = np.diag(_BE * _BW * _BE), np.diag(_BE * _BW)
-    M = np.linalg.inv(J[:, 3:, 3:] + EWE)
-    B = J[:, :3, 3:]
-    BM = B @ M
-    J2 = np.zeros_like(J)
-    J2[:, :3, :3] = J[:, :3, :3] - BM @ np.swapaxes(B, 1, 2)
-    J2[:, :3, 3:] = BM @ EW
-    J2[:, 3:, :3] = np.swapaxes(J2[:, :3, 3:], 1, 2)
-    J2[:, 3:, 3:] = np.diag(_BW) - EW @ M @ EW
-    m2 = m.copy()
-    m2[:, 3:] *= _BE
-    return m2, J2
+def _bounce(m, C, c, var_z):
+    """落地：z = 0；v_out = E·v_in + 雜訊。"""
+    S = C[:, 2, 2] + var_z
+    K = C[:, :, 2] / S[:, None]
+    m2 = m - K * m[:, 2:3]
+    C2 = C - K[:, :, None] * C[:, None, 2]
+    B = np.concatenate([np.ones(3), _BE])
+    C2 = C2 * B[:, None] * B
+    C2[:, [3, 4, 5], [3, 4, 5]] += _BQ
+    return m2 * B, C2, c + 0.5 * m[:, 2] ** 2 / S
 
 
-def _propagate(x, J, kap, T):
-    """狀態 (K, v_out, 升力) → 飛行 T 秒後的 (K', v_in)；升力只屬於這一段，順便消去。"""
-    b, G, ex = drag_basis(T, kap)
-    n = len(T)
-    Fi = np.zeros((n, 7, 7))
-    I = np.eye(3)
-    Fi[:, :3, :3] = I
-    Fi[:, :3, 3:6] = -(b / ex)[:, None, None] * I
-    Fi[:, 3:6, 3:6] = (1 / ex)[:, None, None] * I
-    Fi[:, 6, 6] = 1.0
-    Fi[:, 2, 6] = -(G - b / ex * G_FTPS2 * b)
-    Fi[:, 5, 6] = -G_FTPS2 * b / ex
-    J2 = np.swapaxes(Fi, 1, 2) @ (J @ Fi)
-    m = np.empty((n, 6))
-    m[:, :3] = x[:, :3] + b[:, None] * x[:, 3:6]
-    m[:, 3:] = ex[:, None] * x[:, 3:6]
-    m[:, 2] -= G * (1 - x[:, 6])
-    m[:, 5] -= G_FTPS2 * b * (1 - x[:, 6])
-    B = J2[:, :6, 6]
-    return m, J2[:, :6, :6] - B[:, :, None] * B[:, None, :] / J2[:, 6, 6][:, None, None]
+_XLIM = np.array([15.0, 30.0, 14.0, 100.0, 130.0, 70.0, 0.6, 0.3])
+_BOX = np.array([[-25.0, -30.0, -3.0], [45.0, 75.0, 45.0]])  # 球可能出現的範圍 (ft)
 
 
 # ---------------------------------------------------------------- 解碼
@@ -335,6 +328,8 @@ class RallyDecoder:
         ctr = np.array([10.0, 22.0, 4.0]) - C
         mid = np.where(miss, np.maximum(1.0, (d @ ctr) / (d**2).sum(1)), mid)
         self.ref = C + mid[:, None] * d
+        focal = np.sqrt(abs(np.linalg.det(M[:2, :] @ M[:2, :].T - np.outer(M[:2] @ M[2], M[:2] @ M[2]))) ** 0.5)
+        self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
 
     def _set_span(self, s, e):
         self._vis = np.arange(s, e + 1)[~np.isnan(self.traj[s:e + 1, 0])]
@@ -346,7 +341,7 @@ class RallyDecoder:
 
     # ---- 片段：兩個事件之間的所有觀測
     def _segments(self, i, ks, knots, last, K0):
-        """回傳每個終點 k 的 (參考狀態 x, 資訊矩陣 S, 梯度 g, 代價 c, κ, T)。
+        """回傳每個終點 k 的 (參考狀態 x, 資訊矩陣 S, 梯度 g, 代價 c, κ, T, 側向)。
 
         以重投影誤差做 Gauss–Newton：在片段自己的最佳解附近線性化，之後才能和各種前置狀態合併。
         （若直接用齊次方程式，「球停在相機中心」會是一個殘差為零的假解。）
@@ -359,37 +354,41 @@ class RallyDecoder:
         kap = cfg.drag_k * np.clip(np.sqrt((vh[:, :2] ** 2).sum(1) + (8 * T) ** 2), 8.0, 80.0)
         fr = self._vis[(self._vis > fi) & (self._vis <= fk[-1])]
         K, W = len(ks), len(fr)
-        x = np.zeros((K, 7))
+        x = np.zeros((K, 8))
         x[:, :3] = K0
         x[:, 3:5] = np.clip(vh[:, :2], -90, 90)
         x[:, 5] = 0.5 * G_FTPS2 * T
+        right = side_dir(x[:, 3:6])
         if W == 0:
-            return x, np.zeros((K, 7, 7)), np.zeros((K, 7)), np.zeros(K), kap, T
-        b, G, _ = drag_basis((fr - fi)[None] / fps, kap[:, None])
-        uv, ub = self.traj[fr], (fr - fi)[None] / (fk - fi)[:, None]
+            return x, np.zeros((K, 8, 8)), np.zeros((K, 8)), np.zeros(K), kap, T, right
+        b, h, _ = drag_basis((fr - fi)[None] / fps, kap[:, None])
+        uv, ub, sig = self.traj[fr], (fr - fi)[None] / (fk - fi)[:, None], self.sig[fr][None, :, None]
         mask = (fr[None] < (fk + last)[:, None]).astype(float)
-        lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, cfg.lift_sd]) ** 2
+        lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, *cfg.spin_sd]) ** 2
         x0, C2 = x, cfg.robust_c**2
-        A = np.empty((K, W, 2, 7))
+        A = np.empty((K, W, 2, 8))
         for it in range(5):
-            X = x[:, None, :3] + b[..., None] * x[:, None, 3:6]
-            X[..., 2] -= G * (1 - x[:, 6:7])
+            acc = G_FTPS2 * (x[:, 7:8] * right + (x[:, 6:7] - 1) * np.array([0, 0, 1.0]))
+            X = x[:, None, :3] + b[..., None] * x[:, None, 3:6] + h[..., None] * acc[:, None]
             if it:
-                X += interp_defect(drag_defect(np.clip(x[:, 3:6], -120, 120), x[:, 6], kap, T, cfg.drag_k)[0], ub)
-            h = X @ P[:, :3].T + P[:, 3]
-            dep = np.maximum(h[..., 2], 2.0)
-            hat = h[..., :2] / dep[..., None]
-            Rq = (P[None, None, :2, :3] - hat[..., None] * P[2, :3]) / (dep[..., None, None] * self.sigma)
-            A[..., :3], A[..., 3:6], A[..., 6] = Rq, Rq * b[..., None, None], Rq[..., 2] * G[..., None]
-            r = (hat - uv) / self.sigma
+                X += interp_defect(drag_defect(np.clip(x[:, 3:6], -120, 120), acc, kap, T, cfg.drag_k)[0], ub)
+            q = X @ P[:, :3].T + P[:, 3]
+            dep = np.maximum(q[..., 2], 5.0)
+            hat = np.clip(q[..., :2] / dep[..., None], -9e3, 9e3)
+            Rq = (P[None, None, :2, :3] - hat[..., None] * P[2, :3]) / (dep[..., None] * sig)[..., None]
+            A[..., :3], A[..., 3:6] = Rq, Rq * b[..., None, None]
+            gh = G_FTPS2 * h[..., None]
+            A[..., 6], A[..., 7] = Rq[..., 2] * gh, (Rq @ right[:, None, :, None])[..., 0] * gh
+            r = (hat - uv) / sig
             r2 = (r**2).sum(-1)
             w = mask / (1 + r2 / C2) if it > 1 else mask
-            A2 = A.reshape(K, 2 * W, 7)
+            A2 = A.reshape(K, 2 * W, 8)
             At = np.swapaxes(A2 * np.repeat(w, 2, axis=1)[..., None], 1, 2)
             S, g = At @ A2, (At @ r.reshape(K, 2 * W, 1))[..., 0]
             if it < 4:
                 x = x - _solve(S + np.diag(lam), g + lam * (x - x0))
-        return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T
+                x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
+        return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right
 
     def _hit_prior(self, lab, f):
         """擊球先驗：狀態 (K, v_out) 的平均值與資訊矩陣對角線。"""
@@ -424,7 +423,7 @@ class RallyDecoder:
             return []
         rallies, self.dp_cost = self._search(s, e)
         out = [_Refiner(self, path, end).run() for path, end in rallies if len(path) + (end is not None) >= 2]
-        return [r for r in out if r.flights]
+        return [r for r in out if r.flights and any(ev.kind == "hit" for ev in r.events)]
 
     def _search(self, s, e):
         cfg, fps = self.cfg, self.fps
@@ -438,13 +437,14 @@ class RallyDecoder:
                 pr = self._hit_prior(L, f)
                 if pr is not None:
                     mu[L, i], wt[L, i], ok[L, i] = pr[0], pr[1], True
-        priors = (mu, wt, ok)
+        var = 1.0 / wt
+        priors = (mu, var, ok)
         inbox: list[list] = [[] for _ in range(nk)]
         store = {k: [] for k in ("cost", "lab", "par", "knot", "new")}
         n_store, best_pre = 0, np.full(nk, np.inf)
         idle_c, idle_n = 0.0, -1  # 目前沒有在打回合的最小代價，以及它接在哪個事件之後
         best_end = (np.inf, -1)
-        start_J = np.diag(1.0 / np.array([8.0, 16.0, 3.5, 16.0, 45.0, 16.0]) ** 2)[None]
+        start_C = np.diag(np.array([8.0, 16.0, 3.5, 16.0, 45.0, 16.0]) ** 2)[None]
         for i in range(nk):
             if i:
                 idle_c += cfg.skip_obs * (nvis[i] - nvis[i - 1])
@@ -453,15 +453,15 @@ class RallyDecoder:
             # ---- 新回合從這裡開始
             if idle_c + cfg.cost_hit < best_pre[i] + cfg.prune:
                 for lab in np.where(ok[:, i])[0]:
-                    inbox[i].append((mu[lab, i][None], np.diag(wt[lab, i])[None],
+                    inbox[i].append((mu[lab, i][None], np.diag(var[lab, i])[None],
                                      np.array([idle_c + self._hit_cost(lab, knots[i])]),
                                      np.array([lab]), np.array([idle_n]), np.array([True])))
-                inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_J,
+                inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_C,
                                  np.array([idle_c + cfg.cost_hit + cfg.cost_unknown_start + (0.0 if knots[i] <= 3 else 6.0)]),
                                  np.array([self.START]), np.array([idle_n]), np.array([True])))
             if not inbox[i]:
                 continue
-            m, J, c, lab, par, new = (np.concatenate([a[q] for a in inbox[i]]) for q in range(6))
+            m, C, c, lab, par, new = (np.concatenate([a[q] for a in inbox[i]]) for q in range(6))
             inbox[i] = []
             limit = min(c.min(), best_pre[i] + 12) + cfg.prune
             order = np.lexsort((c, lab))
@@ -469,7 +469,7 @@ class RallyDecoder:
             keep = order[(rank < cfg.beam) & (c[order] < limit)]
             if len(keep) == 0:
                 continue
-            m, J, c, lab = m[keep], J[keep], c[keep], lab[keep]
+            m, C, c, lab = m[keep], C[keep], c[keep], lab[keep]
             ids = np.arange(n_store, n_store + len(keep))
             n_store += len(keep)
             for k, v in zip(store, (c, lab, par[keep], np.full(len(keep), i), new[keep])):
@@ -485,28 +485,35 @@ class RallyDecoder:
             ks = np.where(sel)[0]
             if len(ks) == 0:
                 continue
-            x, S, g, sc, kap, T = self._segments(i, ks, knots, ks == nk - 1, m[int(np.argmin(c)), :3])
-            m7 = np.concatenate([m, np.zeros((len(m), 1))], 1)
-            J7 = np.zeros((len(m), 7, 7))
-            J7[:, :6, :6], J7[:, 6, 6] = J, 1.0 / cfg.lift_sd**2
-            d = x[None] - m7[:, None]
-            Jd = d @ np.swapaxes(J7, 1, 2)
-            Jt = J7[:, None] + S[None]
+            x, S, g, sc, kap, T, right = self._segments(i, ks, knots, ks == nk - 1, m[int(np.argmin(c)), :3])
+            # 片段本身就擬合不好（中間其實有事件）→ 不用再和各種前置狀態合併
+            bound = np.minimum(best_pre[ks], idle_c + cfg.skip_obs * (nvis[ks] - nvis[i]) + 20.0) + cfg.prune
+            q = np.where((c.min() + sc < bound) | (ks == nk - 1))[0]
+            if len(q) == 0:
+                continue
+            ks, x, S, g, sc, kap, T, right = ks[q], x[q], S[q], g[q], sc[q], kap[q], T[q], right[q]
+            m8 = np.concatenate([m, np.zeros((len(m), 2))], 1)
+            J8 = np.zeros((len(m), 8, 8))
+            J8[:, :6, :6], J8[:, 6, 6], J8[:, 7, 7] = np.linalg.inv(C), 1.0 / cfg.spin_sd[0] ** 2, 1.0 / cfg.spin_sd[1] ** 2
+            d = x[None] - m8[:, None]
+            Jd = d @ np.swapaxes(J8, 1, 2)
+            Jt = J8[:, None] + S[None]
             y = -_solve(Jt, Jd + g[None])
             xm = x[None] + y
             cost = c[:, None] + sc[None] + 0.5 * (d * Jd).sum(-1) + 0.5 * ((Jd + g[None]) * y).sum(-1)
             common, crossing = self._flight_penalty(xm, kap, T, lab)
-            cost = cost + common
+            cost = np.maximum(cost, c[:, None]) + common
             if ks[-1] == nk - 1:  # 一路飛到影片（或片段）結尾
                 tot = cost[:, -1] + crossing[:, -1]
                 n = int(np.argmin(tot))
                 if tot[n] < best_end[0]:
                     best_end = (float(tot[n]), int(ids[n]))
-                xm, Jt, cost, crossing, kap, T, ks = xm[:, :-1], Jt[:, :-1], cost[:, :-1], crossing[:, :-1], kap[:-1], T[:-1], ks[:-1]
+                xm, Jt, cost, crossing = xm[:, :-1], Jt[:, :-1], cost[:, :-1], crossing[:, :-1]
+                kap, T, ks, right = kap[:-1], T[:-1], ks[:-1], right[:-1]
                 if len(ks) == 0:
                     continue
             best_pre[ks] = np.minimum(best_pre[ks], cost.min(0))
-            self._advance(xm, Jt, cost, crossing, kap, T, ks, lab, ids, best_pre, inbox, priors)
+            self._advance(xm, Jt, cost, crossing, kap, T, right, ks, lab, ids, best_pre, inbox, priors)
         store = {k: np.concatenate(v) for k, v in store.items()}
         self._nodes = {**store, "knots": knots}
         open_end = best_end[0] < idle_c
@@ -531,20 +538,24 @@ class RallyDecoder:
             tc = np.where(arg > 1e-6, -np.log(np.maximum(arg, 1e-6)) / kap[None], np.inf)
         cross = (b > 0) & (tc < T[None]) & (lab != self.NET)[:, None]
         tc, b = np.where(cross, tc, 0.0), np.where(cross, b, 0.0)
-        _, G, _ = drag_basis(tc, kap[None])
-        z = x[..., 2] + b * x[..., 5] - G * (1 - x[..., 6])
+        _, h, _ = drag_basis(tc, kap[None])
+        z = x[..., 2] + b * x[..., 5] - G_FTPS2 * h * (1 - x[..., 6])
         lack = net_height(x[..., 0] + b * x[..., 3]) + 0.1 - z
         crossing = np.where(cross & (lack > 0), np.minimum(12.0, 0.5 * (lack / 0.3) ** 2), 0.0)
         crossing = crossing + np.where(cross & ((lab == self.BN) | (lab == self.BF))[:, None], 10.0, 0.0)  # 彈起後不會自己過網
         return common, crossing
 
-    def _advance(self, xm, Jt, cost, crossing, kap, T, ks, lab, ids, best_pre, inbox, priors):
+    def _advance(self, xm, Jt, cost, crossing, kap, T, right, ks, lab, ids, best_pre, inbox, priors):
         """在每個候選時刻放上落地 / 擊球 / 觸網。"""
         cfg = self.cfg
         n_i, k_i = np.where(cost < best_pre[ks][None] + cfg.prune)
         if len(n_i) == 0:
             return
-        m, J = _propagate(xm[n_i, k_i], Jt[n_i, k_i], kap[k_i], T[k_i])
+        m, C = _propagate(xm[n_i, k_i], np.linalg.inv(Jt[n_i, k_i]), kap[k_i], T[k_i], right[k_i])
+        good = np.all((m[:, :3] > _BOX[0]) & (m[:, :3] < _BOX[1]), axis=1)
+        if not good.any():
+            return
+        n_i, k_i, m, C = n_i[good], k_i[good], m[good], C[good]
         c0, cx, kk, par = cost[n_i, k_i], cost[n_i, k_i] + crossing[n_i, k_i], ks[k_i], ids[n_i]
         src, side = lab[n_i], self.lab_side[lab[n_i]]
         after_hit, after_bounce = self.lab_hit[src], (src == self.BN) | (src == self.BF)
@@ -552,58 +563,53 @@ class RallyDecoder:
         st = 0.29 / self.fps
         vin = np.clip(m[:, 3:], -120, 120)
 
-        def slack(d, spread=0.0):
-            return st**2 * (d[:, :, None] * d[:, None, :] + np.eye(3) * np.asarray(spread) ** 2) + 0.06**2 * np.eye(3)
+        def loosen(q, d, spread=(0.0, 0.0, 0.0)):
+            out = C[q].copy()
+            out[:, :3, :3] += st**2 * (d[:, :, None] * d[:, None, :] + np.diag(np.square(spread))) + 0.06**2 * np.eye(3)
+            return out
 
+        every = np.arange(len(m))
         # ---- 落地
-        W = np.zeros((len(m), 6, 6))
-        W[:, 2, 2] = 1.0 / (0.06**2 + (st * E_Z * vin[:, 2]) ** 2)
-        ground = m.copy()
-        ground[:, 2] = 0.0
-        mb, Jb, cb = _observe(m, _add_slack(J, slack(vin * (1 - _BE))), cx, ground, W)
-        mb, Jb = _bounce(mb, Jb)
+        mb, Cb, cb = _bounce(m, loosen(every, vin * (1 - _BE)), cx, 0.06**2 + (st * E_Z * vin[:, 2]) ** 2)
         landed = np.where(mb[:, 1] > NET_Y, 0, 1)
         own = after_hit & (landed == side)
         dead = own | after_bounce | (src == self.DEAD) | (src == self.NET)
         new = np.where(dead, self.DEAD, np.where(landed == 0, self.BN, self.BF))
-        self._push(inbox, kk, mb, Jb, cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0), new, par)
+        self._push(inbox, kk, mb, Cb, cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0), new, par)
         # ---- 擊球
         fwd = np.where(vin[:, 1] > 0, -1.0, 1.0)
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
-        Jh = _forget_velocity(_add_slack(J, slack(d, [16.0, 26.0, 13.0])))
-        mu, wt, ok = priors
+        Ch = loosen(every, d, (16.0, 26.0, 13.0))
+        mu, var, ok = priors
         for L in range(len(self.pids) + 2):
             sc = self.lab_side[L]
             q = np.where(((after_hit & (side != sc)) | (after_bounce & (side == sc)) | (src == self.START)) & ok[L, kk])[0]
             if len(q):
-                W = np.zeros((len(q), 6, 6))
-                W[:, np.arange(6), np.arange(6)] = wt[L, kk[q]]
-                mh, Jq, ch = _observe(m[q], Jh[q], cx[q], mu[L, kk[q]], W)
-                self._push(inbox, kk[q], mh, Jq, ch + self._hit_cost(L), np.full(len(q), L), par[q])
+                mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[L, kk[q]], var[L, kk[q]])
+                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(L), np.full(len(q), L), par[q])
         # ---- 觸網
         q = np.where((after_hit | (src == self.START)) & (np.abs(m[:, 1] - NET_Y) < 4) & (m[:, 2] < 6))[0]
         if len(q):
-            Jn = _forget_velocity(_add_slack(J[q], slack(vin[q])))
-            W = np.zeros((len(q), 6, 6))
-            W[:] = np.diag(1.0 / np.array([12.0, 1.0, 1.1, 5.0, 5.0, 5.0]) ** 2)
-            W[:, 1, 1] = 1.0 / (0.2**2 + (st * vin[q, 1]) ** 2)
-            mn, Jn, cn = _observe(m[q], Jn, c0[q], np.array([[10.0, NET_Y, 1.6, 0.0, 0.0, -1.0]]), W)
-            self._push(inbox, kk[q], mn, Jn, cn + cfg.cost_net, np.full(len(q), self.NET), par[q])
+            vn = np.tile(np.array([12.0, 1.0, 1.1, 5.0, 5.0, 5.0]) ** 2, (len(q), 1))
+            vn[:, 1] = 0.2**2 + (st * vin[q, 1]) ** 2
+            mn, Cn, cn = _meet(m[q], loosen(q, vin[q]), c0[q], np.tile([10.0, NET_Y, 1.6, 0.0, 0.0, -1.0], (len(q), 1)), vn)
+            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_net, np.full(len(q), self.NET), par[q])
 
     @staticmethod
-    def _push(inbox, k, m, J, c, lab, par):
+    def _push(inbox, k, m, C, c, lab, par):
         order = np.argsort(k, kind="stable")
         cut = np.where(np.diff(k[order]))[0] + 1
         for q in np.split(order, cut):
-            inbox[k[q[0]]].append((m[q], J[q], c[q], lab[q], par[q], np.zeros(len(q), bool)))
+            inbox[k[q[0]]].append((m[q], C[q], c[q], lab[q], par[q], np.zeros(len(q), bool)))
 
 
 # ---------------------------------------------------------------- 精修
-_EPS = np.array([1e-3, 1e-3, 1e-3, 1e-4, 1e-4])  # 數值微分步長 (x, y, z, t, ℓ)
+_EPS = np.array([1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4])  # 數值微分步長 (x, y, z, t, 升力, 側力)
+_NV = len(_EPS)
 
 
 class _Refiner:
-    """以事件點 (x, y, z, t, ℓ) 為參數的非線性最小平方；ℓ 是「從這一點出發的那一段」的旋轉升力。
+    """以事件點 (x, y, z, t, 升力, 側力) 為參數的非線性最小平方；後兩個屬於「從這一點出發的那一段」。
 
     每段的初速度由兩端點決定，因此球的位置天生連續，不會憑空跳動。
     """
@@ -620,9 +626,9 @@ class _Refiner:
         self.n = len(self.ev)
         fr = np.array([a[0] for a in self.ev])
         self.obs = dec._vis[(dec._vis >= fr[0]) & (dec._vis <= fr[-1])]
-        self.uv, self.tobs = dec.traj[self.obs], self.obs / self.fps
+        self.uv, self.tobs, self.sig = dec.traj[self.obs], self.obs / self.fps, dec.sig[self.obs]
         self.t0 = fr / self.fps
-        self.X = np.zeros((self.n, 5))
+        self.X = np.zeros((self.n, _NV))
         for i, (f, kind, lab) in enumerate(self.ev):
             nv = dec._nv[f]
             K = np.clip(dec.ref[nv], [-10, -14, 0], [30, 58, 20])
@@ -633,7 +639,7 @@ class _Refiner:
             elif kind == "hit":
                 mu = dec._hit_prior(lab, f)[0][:3]
                 K = np.array([*(0.5 * mu[:2] + 0.5 * np.clip(K[:2], mu[:2] - 3, mu[:2] + 3)), 3.0])
-            self.X[i] = [*K, self.t0[i], 0.0]
+            self.X[i, :4] = [*K, self.t0[i]]
         self.kap = np.full(self.n - 1, 0.35)
         self.dx = np.zeros((self.n - 1, len(_U), 3))  # 二次阻力的位置 / 速度修正
         self.dv = np.zeros((self.n - 1, len(_U), 3))
@@ -645,53 +651,52 @@ class _Refiner:
         out[keep], out[axis] = q[:2] / q[2], value
         return out if np.all(np.abs(out - [10, 22, 3]) < [30, 45, 20]) else np.where(np.arange(3) == axis, value, fallback)
 
+    def _acc(self, A, B):
+        return flight_acc(A[4], A[5], B[:3] - A[:3])
+
     def _v0(self, A, B, i):
         """線性阻力模型下、通過兩端點的初速度。"""
-        b, G, _ = drag_basis(max(B[3] - A[3], 1e-3), self.kap[i])
-        v = (B[:3] - A[:3]) / b
-        v[2] += G * (1 - A[4]) / b
-        return v
+        b, h, _ = drag_basis(max(B[3] - A[3], 1e-3), self.kap[i])
+        return (B[:3] - A[:3] - h * self._acc(A, B)) / b
 
     def v_out(self, A, B, i):
         return self._v0(A, B, i) + self.dv[i, 0]
 
     def v_in(self, A, B, i):
         b, _, ex = drag_basis(max(B[3] - A[3], 1e-3), self.kap[i])
-        v = self._v0(A, B, i) * ex
-        v[2] -= G_FTPS2 * b * (1 - A[4])
-        return v + self.dv[i, -1]
+        return self._v0(A, B, i) * ex + b * self._acc(A, B) + self.dv[i, -1]
 
     def _pos(self, A, B, i, t):
         dt = np.asarray(t, float) - A[3]
-        b, G, _ = drag_basis(dt, self.kap[i])
-        X = A[:3] + b[:, None] * self._v0(A, B, i)
-        X[:, 2] -= G * (1 - A[4])
+        b, h, _ = drag_basis(dt, self.kap[i])
+        X = A[:3] + b[:, None] * self._v0(A, B, i) + h[:, None] * self._acc(A, B)
         return X + interp_defect(self.dx[i:i + 1], (dt / max(B[3] - A[3], 1e-3))[None])[0]
 
     def _reproj(self, A, B, i, idx):
         X = self._pos(A, B, i, self.tobs[idx])
         h = X @ self.d.P[:, :3].T + self.d.P[:, 3]
-        return ((h[:, :2] / np.maximum(h[:, 2:3], 1.0) - self.uv[idx]) / self.sigma).ravel()
+        return ((h[:, :2] / np.maximum(h[:, 2:3], 1.0) - self.uv[idx]) / self.sig[idx, None]).ravel()
 
     def _net(self, A, B, i):
         """過網瞬間的 (z, x)。"""
-        v, k, T = self._v0(A, B, i), self.kap[i], max(B[3] - A[3], 1e-3)
-        dy = 0.0
-        for _ in range(2):  # 第二輪把二次阻力的修正算進去
-            tc = -np.log(max(1 - k * (NET_Y - dy - A[1]) / v[1], 1e-6)) / k
-            d = interp_defect(self.dx[i:i + 1], np.array([[tc / T]]))[0, 0]
-            dy = d[1]
-        b, G, _ = drag_basis(tc, k)
-        return float(A[2] + b * v[2] - G * (1 - A[4]) + d[2]), float(A[0] + b * v[0] + d[0])
+        lo, hi, up = A[3], B[3], B[1] > A[1]
+        for _ in range(4):  # 每輪取樣 9 點，線性內插出穿越網子平面的時刻
+            t = np.linspace(lo, hi, 9)
+            X = self._pos(A, B, i, t)
+            j = int(np.clip(np.sum((X[:, 1] < NET_Y) == up) - 1, 0, 7))
+            lo, hi = t[j], t[j + 1]
+        f = np.clip((NET_Y - X[j, 1]) / (X[j + 1, 1] - X[j, 1] + 1e-12), 0, 1)
+        q = X[j] + f * (X[j + 1] - X[j])
+        return float(q[2]), float(q[0])
 
     def _knot_res(self, i, A, B, C):
         """事件點 i 的先驗殘差（A、C 是前後事件點，可能為 None）。"""
         _, kind, lab = self.ev[i]
-        r = [(B[3] - self.t0[i]) * self.fps / 1.2, B[4] / self.d.cfg.lift_sd]
+        r = [(B[3] - self.t0[i]) * self.fps / 1.2, B[4] / self.d.cfg.spin_sd[0], B[5] / self.d.cfg.spin_sd[1]]
         if kind == "bounce":
             r.append(B[2] / 0.05)
             if A is not None and C is not None:
-                r += list((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) * np.sqrt(_BW))
+                r += list((self.v_out(B, C, i) - _BE * self.v_in(A, B, i - 1)) / np.sqrt(_BQ))
         elif kind == "hit":
             mu, w = self.d._hit_prior(lab, self.ev[i][0])
             w = np.sqrt(w)
@@ -715,8 +720,9 @@ class _Refiner:
 
     def _system(self, X, build=True):
         """回傳 (代價, JᵀJ, Jᵀr)。"""
-        nv, C2 = 5 * self.n, self.d.cfg.robust_c ** 2
-        H, g, cost = np.zeros((nv, nv)), np.zeros(nv), 0.0
+        nv, C2 = _NV * self.n, self.d.cfg.robust_c ** 2
+        H, g = np.zeros((nv, nv)), np.zeros(nv)
+        cost = self.d.cfg.skip_obs * float((self._seg < 0).sum())
         for i in range(self.n - 1):
             idx = np.where(self._seg == i)[0]
             if len(idx) == 0:
@@ -727,12 +733,12 @@ class _Refiner:
             cost += 0.5 * C2 * float(np.log1p(r2 / C2).sum())
             if build:
                 w = np.repeat(1.0 / (1.0 + r2 / C2), 2)
-                Jm = np.zeros((len(r), 10))
-                for j in range(9):  # 第 10 個（終點的升力）不影響這一段
+                Jm = np.zeros((len(r), 2 * _NV))
+                for j in range(_NV + 4):  # 終點的旋轉不影響這一段
                     A2, B2 = A.copy(), B.copy()
-                    (A2 if j < 5 else B2)[j % 5] += _EPS[j % 5]
-                    Jm[:, j] = (self._reproj(A2, B2, i, idx) - r) / _EPS[j % 5]
-                sl = slice(5 * i, 5 * i + 10)
+                    (A2 if j < _NV else B2)[j % _NV] += _EPS[j % _NV]
+                    Jm[:, j] = (self._reproj(A2, B2, i, idx) - r) / _EPS[j % _NV]
+                sl = slice(_NV * i, _NV * (i + 2))
                 H[sl, sl] += Jm.T @ (w[:, None] * Jm)
                 g[sl] += Jm.T @ (w * r)
         for i in range(self.n):
@@ -744,17 +750,17 @@ class _Refiner:
                 for m in range(3):
                     if tri[m] is None:
                         continue
-                    for j in range(5):
+                    for j in range(_NV):
                         t2 = [None if a is None else a.copy() for a in tri]
                         t2[m][j] += _EPS[j]
                         Jm.append((self._knot_res(i, *t2) - r) / _EPS[j])
-                        cols.append(5 * (i - 1 + m) + j)
+                        cols.append(_NV * (i - 1 + m) + j)
                 Jm = np.array(Jm).T
                 H[np.ix_(cols, cols)] += Jm.T @ Jm
                 g[cols] += Jm.T @ r
         for i, (_, kind, _) in enumerate(self.ev):  # 片段起訖不是真正的事件，時刻固定
             if kind in ("start", "end"):
-                H[5 * i + 3, 5 * i + 3] += 1e8
+                H[_NV * i + 3, _NV * i + 3] += 1e8
         return cost, H, g
 
     def _linearize(self):
@@ -764,8 +770,10 @@ class _Refiner:
         self.kap = k * np.clip(sp, 6.0, 110.0)
         v0 = np.clip([self._v0(A, B, i) for i, (A, B) in enumerate(pairs)], -140, 140)
         T = np.maximum(np.diff(self.X[:, 3]), 1e-3)
-        self.dx, self.dv = drag_defect(v0, self.X[:-1, 4], self.kap, T, k)
-        self._seg = np.clip(np.searchsorted(self.X[:, 3], self.tobs, side="right") - 1, 0, self.n - 2)
+        self.dx, self.dv = drag_defect(v0, np.array([self._acc(A, B) for A, B in pairs]), self.kap, T, k)
+        seg = np.searchsorted(self.X[:, 3], self.tobs, side="right") - 1
+        # 第一拍擊出之前，球還在發球者手上，不屬於這段飛行
+        self._seg = np.clip(seg, -1 if self.ev[0][1] == "hit" else 0, self.n - 2)
 
     def run(self, iters: int = 16) -> Decoded:
         lam = 1e-2
@@ -773,7 +781,7 @@ class _Refiner:
             self._linearize()
             cost, H, g = self._system(self.X)
             for _ in range(5):
-                step = -np.linalg.solve(H + lam * np.diag(np.diag(H) + 1e-6), g).reshape(self.n, 5)
+                step = -np.linalg.solve(H + lam * np.diag(np.diag(H) + 1e-6), g).reshape(self.n, _NV)
                 step[:, 3] = np.clip(step[:, 3], -0.4 / self.fps, 0.4 / self.fps)
                 step[:, :3] = np.clip(step[:, :3], -6, 6)
                 X2 = self.X + step
@@ -796,25 +804,27 @@ class _Refiner:
         for i in range(self.n - 1):
             A, B = X[i], X[i + 1]
             idx = np.where(self._seg == i)[0]
-            r = self._reproj(A, B, i, idx).reshape(-1, 2) * self.sigma if len(idx) else np.zeros((0, 2))
+            r = self._reproj(A, B, i, idx).reshape(-1, 2) if len(idx) else np.zeros((0, 2))
             res_all.append(r)
-            out.flights.append(Flight(A[3], B[3], A[:3].copy(), self._v0(A, B, i), self.kap[i], float(A[4]), self.dx[i], self.dv[i],
+            r = r * self.sig[idx, None]
+            out.flights.append(Flight(A[3], B[3], A[:3].copy(), self._v0(A, B, i), self.kap[i], self._acc(A, B), self.dx[i], self.dv[i],
                                       float(np.sqrt((r**2).sum(1).mean())) if len(r) else 0.0, len(idx)))
         ra = np.concatenate(res_all)
-        out.rmse_px = float(np.sqrt((ra**2).sum(1).mean())) if len(ra) else 0.0
+        px = np.concatenate([r * self.sig[self._seg == i, None] for i, r in enumerate(res_all)])
+        out.rmse_px = float(np.sqrt((px**2).sum(1).mean())) if len(px) else 0.0
         # 觀測與模型不符時（未建模的誤差）等比例放大不確定度
-        cov = cov * max(1.0, float(np.minimum((ra / self.sigma) ** 2, 9.0).sum()) / max(1, 2 * len(ra) - 5 * self.n))
+        cov = cov * max(1.0, float(np.minimum(ra**2, 9.0).sum()) / max(1, 2 * len(ra) - _NV * self.n))
         for i, (_, kind, lab) in enumerate(self.ev):
             known = kind == "hit" and lab < len(dec.pids)
             ev = Event(kind, float(X[i, 3]), X[i, :3].copy(), player=dec.pids[lab] if known else None)
             if kind == "hit":
                 ev.side = NEAR if dec.lab_side[lab] == 0 else FAR
-            ev.pos_sd = np.sqrt(np.maximum(np.diag(cov)[5 * i:5 * i + 3], 0))
+            ev.pos_sd = np.sqrt(np.maximum(np.diag(cov)[_NV * i:_NV * i + 3], 0))
             if i > 0:
                 ev.v_in = self.v_in(X[i - 1], X[i], i - 1)
             if i < self.n - 1:
                 ev.v_out = self.v_out(X[i], X[i + 1], i)
-                C = cov[5 * i:5 * i + 10, 5 * i:5 * i + 10]
+                C = cov[_NV * i:_NV * (i + 2), _NV * i:_NV * (i + 2)]
                 ev.speed_sd = self._sd(lambda a, b: float(np.linalg.norm(self.v_out(a, b, i))), i, C)
                 if (X[i, 1] - NET_Y) * (X[i + 1, 1] - NET_Y) < 0:
                     ev.net_z, ev.net_x = self._net(X[i], X[i + 1], i)
@@ -827,9 +837,9 @@ class _Refiner:
 
     def _sd(self, fn, i, C):
         A, B = self.X[i], self.X[i + 1]
-        f0, gr = fn(A, B), np.zeros(10)
-        for j in range(10):
+        f0, gr = fn(A, B), np.zeros(2 * _NV)
+        for j in range(2 * _NV):
             A2, B2 = A.copy(), B.copy()
-            (A2 if j < 5 else B2)[j % 5] += _EPS[j % 5]
-            gr[j] = (fn(A2, B2) - f0) / _EPS[j % 5]
+            (A2 if j < _NV else B2)[j % _NV] += _EPS[j % _NV]
+            gr[j] = (fn(A2, B2) - f0) / _EPS[j % _NV]
         return float(np.sqrt(max(gr @ C @ gr, 0.0)))

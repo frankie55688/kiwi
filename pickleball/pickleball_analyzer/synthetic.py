@@ -1,7 +1,10 @@
 """合成匹克球比賽影片產生器（附標準答案），用於驗證整條分析管線。
 
-模擬內容：3D 相機、帶空氣阻力的拋物線球路、落地反彈、4 名球員移動、
-發球 / 接發 / 第三拍放小球 / 小球 (dink) / 截擊 / 致勝球 / 出界 / 廚房區截擊犯規。
+模擬內容：
+  球：二次空氣阻力、上/下旋升力、側旋偏移、每次不同的反彈、觸網、死球後的彈跳與滾動
+  回合：持球或拍球準備 → 發球 → 接發 → 第三拍（放小球 / 抽球）→ 小球、快攻、高吊、殺球
+  結束：致勝球、出底線、出邊線、掛網、廚房區截擊犯規；依雙打規則計分與換發球
+  球員：4 人依照來球移動，擊球點在身體前方或側面
 """
 from __future__ import annotations
 
@@ -69,19 +72,18 @@ class SynthCamera:
 
 # ---------------------------------------------------------------- 球路
 class Flight:
-    """一段飛行：重力 + 平方空氣阻力 (-k|v|v) + 旋轉造成的垂直升力 (lift·g)，數值積分。
+    """一段飛行：重力 + 平方空氣阻力 (-k|v|v) + 旋轉造成的垂直升力 (lift·g) 與側向力 (side·g)，數值積分。
 
-    分析端用的是「每段固定阻力率」的近似模型，兩邊刻意不同，
-    評估才會包含真實世界一定有的模型誤差。
+    側向力、每顆球的阻力差異與反彈的隨機性都是分析端不知道的，評估才會包含真實世界一定有的模型誤差。
     """
 
     DT = 1 / 400
 
-    def __init__(self, t0, t1, p0, v0, k: float = DRAG_K, lift: float = 0.0, horizon: float = 3.0):
+    def __init__(self, t0, t1, p0, v0, k: float = DRAG_K, lift: float = 0.0, side: float = 0.0, horizon: float = 3.0):
         self.t0, self.t1 = float(t0), float(t1)
         self.p0, self.v0 = np.asarray(p0, float).copy(), np.asarray(v0, float).copy()
-        self.k, self.lift = float(k), float(lift)
-        self._ts, self._ps, self._vs = _integrate(self.p0, self.v0, horizon, self.k, self.lift, self.DT)
+        self.k, self.lift, self.side = float(k), float(lift), float(side)
+        self._ts, self._ps, self._vs = _integrate(self.p0, self.v0, horizon, self.k, self.lift, self.side, self.DT)
 
     def _interp(self, arr, t):
         dt = np.clip(np.asarray(t, float) - self.t0, 0.0, self._ts[-1])
@@ -95,48 +97,83 @@ class Flight:
 
     def time_to_ground(self) -> float:
         """從 t0 起多久落地（z 由正轉負的時刻）。"""
-        z = self._ps[:, 2]
-        j = int(np.where((z[1:] <= 0) & (z[:-1] > 0))[0][0]) if np.any((z[1:] <= 0) & (z[:-1] > 0)) else len(z) - 2
+        return self.time_until(lambda p: p[:, 2])
+
+    def time_until(self, f) -> float:
+        """f(位置) 由正轉負的時刻（從 t0 起算）；沒有發生則回傳 inf。"""
+        z = f(self._ps)
+        j = np.where((z[1:] <= 0) & (z[:-1] > 0))[0]
+        if len(j) == 0:
+            return np.inf
+        j = int(j[0])
         return float(self._ts[j] + (self._ts[j + 1] - self._ts[j]) * z[j] / max(z[j] - z[j + 1], 1e-9))
 
 
-def _integrate(p0, v0, horizon, k, lift, dt):
+class Held:
+    """發球前拿在手上的球（跟著手小幅晃動）。"""
+
+    def __init__(self, t0, t1, p0, rng):
+        self.t0, self.t1, self.p0 = float(t0), float(t1), np.asarray(p0, float)
+        self.ph, self.w = rng.uniform(0, 6.28, 3), rng.uniform(1.5, 4.0, 3)
+
+    def pos(self, t):
+        dt = np.asarray(t, float) - self.t0
+        fade = np.clip((self.t1 - np.asarray(t, float)) / 0.3, 0, 1)
+        return self.p0 + np.stack([a * fade * np.sin(w * dt + ph) for a, w, ph in zip((0.12, 0.1, 0.18), self.w, self.ph)], -1)
+
+
+class Roll:
+    """死球後在地上滾動。"""
+
+    def __init__(self, t0, t1, p0, v0, mu=1.1):
+        self.t0, self.t1, self.mu = float(t0), float(t1), mu
+        self.p0, self.v0 = np.array([p0[0], p0[1], 0.12]), np.array([v0[0], v0[1], 0.0])
+
+    def pos(self, t):
+        dt = np.asarray(t, float) - self.t0
+        return self.p0 + ((1 - np.exp(-self.mu * dt)) / self.mu)[..., None] * self.v0
+
+
+def _integrate(p0, v0, horizon, k, lift, side, dt):
     """中點法積分（純 Python 浮點數，比逐步 numpy 快得多）。"""
     x, y, z = map(float, p0)
     vx, vy, vz = map(float, v0)
-    gz = -G_FTPS2 * (1.0 - lift)
+    gz, gs = -G_FTPS2 * (1.0 - lift), G_FTPS2 * side
     n = int(np.ceil(horizon / dt)) + 1
     ps, vs = np.empty((n, 3)), np.empty((n, 3))
     for i in range(n):
         ps[i] = (x, y, z)
         vs[i] = (vx, vy, vz)
-        sp = k * (vx * vx + vy * vy + vz * vz) ** 0.5
-        mx, my, mz = vx - 0.5 * dt * sp * vx, vy - 0.5 * dt * sp * vy, vz + 0.5 * dt * (gz - sp * vz)
+        h = max((vx * vx + vy * vy) ** 0.5, 1e-6)
+        sx, sy = gs * vy / h, -gs * vx / h  # 側旋：垂直於水平行進方向
+        sp = k * (h * h + vz * vz) ** 0.5
+        mx = vx + 0.5 * dt * (sx - sp * vx)
+        my = vy + 0.5 * dt * (sy - sp * vy)
+        mz = vz + 0.5 * dt * (gz - sp * vz)
         sm = k * (mx * mx + my * my + mz * mz) ** 0.5
         x, y, z = x + dt * mx, y + dt * my, z + dt * mz
-        vx, vy, vz = vx - dt * sm * mx, vy - dt * sm * my, vz + dt * (gz - sm * mz)
+        vx, vy, vz = vx + dt * (sx - sm * mx), vy + dt * (sy - sm * my), vz + dt * (gz - sm * mz)
     return np.arange(n) * dt, ps, vs
 
 
-def launch(p0, target_xy, T, k: float = DRAG_K, lift: float = 0.0):
-    """從 p0 出發、T 秒後落在 target_xy (z=0) 的初速度（打靶法）。"""
+def launch(p0, goal, T, k: float = DRAG_K, lift: float = 0.0, side: float = 0.0):
+    """從 p0 出發、T 秒後到達 goal 的初速度（打靶法）。goal 可為 (x, y)（落地）或 (x, y, z)。"""
     p0 = np.asarray(p0, float)
-    goal = np.array([target_xy[0], target_xy[1], 0.0])
+    goal = np.array([goal[0], goal[1], goal[2] if len(goal) > 2 else 0.0])
     v = (goal - p0) / T + np.array([0, 0, 0.5 * G_FTPS2 * T])
     for _ in range(12):
-        miss = goal - Flight(0.0, T, p0, v, k, lift, horizon=T).pos(T)
+        miss = goal - Flight(0.0, T, p0, v, k, lift, side, horizon=T).pos(T)
         v = v + 1.1 * miss / T
         if np.abs(miss).max() < 1e-3:
             break
     return v
 
 
-def _launch_over_net(t, p0, target, T, k, lift, margin):
+def _launch_over_net(t, p0, target, T, k, lift, side, margin):
     """打到 target；若會掛網就把球打高一點（拉長飛行時間），直到過網餘裕 >= margin (ft)。"""
     for _ in range(40):
-        fl = Flight(t, t + T, p0, launch(p0, target, T, k, lift), k, lift)
-        ts = np.linspace(t, t + T, 200)
-        ps = fl.pos(ts)
+        fl = Flight(t, t + T, p0, launch(p0, target, T, k, lift, side), k, lift, side)
+        ps = fl.pos(np.linspace(t, t + T, 200))
         j = int(np.argmin(np.abs(ps[:, 1] - NET_Y)))
         if (p0[1] - NET_Y) * (target[1] - NET_Y) >= 0 or ps[j, 2] >= NET_HEIGHT_POST + margin:
             break
@@ -144,13 +181,12 @@ def _launch_over_net(t, p0, target, T, k, lift, margin):
     return fl, T
 
 
-def bounce_flight(f: Flight, t_bounce: float, rng=None) -> Flight:
+def bounce_flight(f, t_bounce: float, rng=None) -> Flight:
     """落地反彈。官方規格：球從 78 吋落下反彈 30–34 吋 → 垂直恢復係數約 0.62–0.66。"""
-    p = f.pos(t_bounce)
-    v = f.vel(t_bounce)
+    p, v = f.pos(t_bounce), f.vel(t_bounce)
     p[2] = 0.0
-    e, fr = (0.64, 0.75) if rng is None else (rng.uniform(0.58, 0.71), rng.uniform(0.62, 0.88))
-    return Flight(t_bounce, np.inf, p, np.array([fr * v[0], fr * v[1], -e * v[2]]), f.k, 0.0)
+    e, fr, kick = (0.64, 0.75, 0.0) if rng is None else (rng.uniform(0.58, 0.71), rng.uniform(0.62, 0.88), rng.normal(0, 0.7))
+    return Flight(t_bounce, np.inf, p, np.array([fr * v[0] + kick, fr * v[1], -e * v[2]]), f.k)
 
 
 # ---------------------------------------------------------------- 比賽模擬
@@ -161,6 +197,7 @@ class Timeline:
     keys: dict = field(default_factory=lambda: {p: [] for p in (1, 2, 3, 4)})
     hits: list = field(default_factory=list)
     bounces: list = field(default_factory=list)
+    nets: list = field(default_factory=list)
     rallies: list = field(default_factory=list)
 
     def key(self, pid, t, xy):
@@ -170,9 +207,14 @@ class Timeline:
         ks.append((t, float(xy[0]), float(xy[1])))
 
     def player_pos(self, pid, t):
+        """兩個關鍵點之間平滑加減速。"""
         ks = self.keys[pid]
         ts = [k[0] for k in ks]
-        return np.array([np.interp(t, ts, [k[1] for k in ks]), np.interp(t, ts, [k[2] for k in ks])])
+        j = int(np.clip(np.searchsorted(ts, t, side="right") - 1, 0, len(ks) - 1))
+        a, b = ks[j], ks[min(j + 1, len(ks) - 1)]
+        u = float(np.clip((t - a[0]) / max(b[0] - a[0], 1e-6), 0, 1))
+        u = u * u * (3 - 2 * u)
+        return np.array([a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u])
 
     def ball(self, t):
         if not any(a <= t < b for a, b in self.visible):
@@ -187,179 +229,309 @@ def _toward_net(side):
     return -1.0 if side == NEAR else 1.0
 
 
-def _home(side, x_slot, at_kitchen):
-    y_off = NVZ_DEPTH + 1.0 if at_kitchen else NET_Y - 1.5
-    return np.array([x_slot, NET_Y + y_off if side == NEAR else NET_Y - y_off])
+def _at(side, x, dn):
+    """球場某一側、距網 dn ft 的位置。"""
+    return np.array([x, NET_Y - _toward_net(side) * dn])
+
+
+# 每種球：落點距網 (ft)、飛行時間 (s)、垂直升力、過網餘裕 (ft)
+SHOTS = {
+    "return": ((13, 20), (1.0, 1.5), (-0.1, 0.2), (0.5, 2.5)),
+    "drop": ((2.5, 6.5), (1.0, 1.35), (-0.1, 0.1), (0.3, 1.2)),
+    "drive": ((9, 19), (0.55, 0.8), (-0.3, -0.05), (0.15, 0.7)),
+    "dink": ((2, 6), (0.75, 1.15), (-0.1, 0.15), (0.15, 0.7)),
+    "speedup": ((10, 16), (0.36, 0.5), (-0.25, 0.0), (0.15, 0.5)),
+    "lob": ((15, 20.5), (1.7, 2.3), (-0.1, 0.1), (3.0, 6.0)),
+    "smash": ((9, 19), (0.32, 0.48), (-0.2, 0.0), (0.2, 1.5)),
+}
+ENDINGS = ["winner", "out", "kitchen_fault", "net", "winner", "out_wide", "net", "winner", "out"]
 
 
 def simulate_match(n_rallies: int = 4, seed: int = 7, shots_range: tuple[int, int] = (5, 9)) -> Timeline:
+    """模擬一場雙打。發球權與站位依照正式規則（得分才換邊發球、輸球先換第二發球員再換隊）。"""
     rng = np.random.default_rng(seed)
     tl = Timeline()
+    tl.k_ball = DRAG_K * rng.uniform(0.88, 1.12)  # 球、氣溫、風造成的阻力差異
     t = 0.5
-    # 劇本：每回合的結尾方式（廚房犯規的那回合會放在第 3 回合）
-    endings = ["winner", "out", "kitchen_fault", "winner", "out", "winner"]
-    serving_team = NEAR
+    score = {NEAR: 0, FAR: 0}
+    serving, server_no = (NEAR if rng.random() < 0.7 else FAR), 2
+    right = {NEAR: 2, FAR: 3}  # 目前站在（自己的）右半場的球員
+    server = right[serving]
+    order = list(rng.permutation(len(ENDINGS)))
+    if n_rallies >= 3:  # 前三回合一定有一次廚房犯規
+        order.remove(ENDINGS.index("kitchen_fault"))
+        order.insert(2, ENDINGS.index("kitchen_fault"))
     for r in range(n_rallies):
-        ending = endings[r % len(endings)]
-        n_shots = int(rng.integers(shots_range[0], shots_range[1]))
-        if ending == "kitchen_fault":
-            n_shots = max(n_shots, 7)
-        t = _simulate_rally(tl, t, serving_team, server_right=(r % 2 == 0), n_shots=n_shots,
-                            ending=ending, rng=rng)
-        winner = tl.rallies[-1]["winner"]
-        serving_team = winner  # 簡化：贏球方下一球發球
-        t += 1.8
+        sim = _Rally(tl, rng, serving, server, right, n_shots=int(rng.integers(*shots_range)),
+                     ending=ENDINGS[order[r % len(order)]])
+        t = sim.play(t) + float(rng.uniform(1.6, 2.6))
+        ra = tl.rallies[-1]
+        ra["score"] = [score[serving], score[_opp(serving)], server_no]
+        if ra["winner"] == serving:
+            score[serving] += 1
+            right[serving] = _partner(right[serving])
+        elif server_no == 1:
+            server_no, server = 2, _partner(server)
+        else:
+            serving, server_no = _opp(serving), 1
+            server = right[serving]
     return tl
 
 
-def _simulate_rally(tl: Timeline, t: float, serving: str, server_right: bool, n_shots: int,
-                    ending: str, rng) -> float:
-    receiving = FAR if serving == NEAR else NEAR
-    pids = {NEAR: (1, 2), FAR: (3, 4)}
-    # 預設站位
-    srv_x = 15.0 if server_right else 5.0
-    if serving == FAR:
-        srv_x = COURT_WIDTH - srv_x
-    pos = {}
-    for side in (NEAR, FAR):
-        a, b = pids[side]
-        base_y = COURT_LENGTH + 0.8 if side == NEAR else -0.8
-        kit_y = _home(side, 0, True)[1]
-        if side == serving:
-            pos[a], pos[b] = np.array([5.0, base_y]), np.array([15.0, base_y])
-        else:
-            # 接發者站在對角線底線，隊友站廚房線
-            ret_x = COURT_WIDTH - srv_x
-            ret_pid = a if ret_x < 10 else b
-            part = b if ret_pid == a else a
-            pos[ret_pid] = np.array([ret_x, base_y + (0.5 if side == NEAR else -0.5)])
-            pos[part] = np.array([COURT_WIDTH - ret_x, kit_y])
-    k_ball = DRAG_K * rng.uniform(0.88, 1.12)  # 球、氣溫、風造成的阻力差異
-    reach = lambda x: rng.uniform(0.6, 2.4) * (1.0 if x < 10 else -1.0)  # 擊球點在身體側面多遠
-    server = min(pids[serving], key=lambda p: abs(pos[p][0] - srv_x))
-    for p in (1, 2, 3, 4):
-        tl.key(p, t - 1.2, pos[p])
-        tl.key(p, t, pos[p])
+def _opp(side):
+    return FAR if side == NEAR else NEAR
 
-    rally_start = t
-    hitter, foot = server, pos[server].copy()
-    side = serving
-    bounced_needed = 0
-    kitchen_fault_shot = n_shots - 2 if ending == "kitchen_fault" else -1
-    visible_start = t
-    fault_by = None
-    for i in range(n_shots):
-        opp = FAR if side == NEAR else NEAR
-        tn = _toward_net(side)
-        last = i == n_shots - 1
-        # ---- 擊球點
-        lift = 0.0  # 正 = 下旋（飄），負 = 上旋（下墜）
+
+def _partner(p):
+    return {1: 2, 2: 1, 3: 4, 4: 3}[p]
+
+
+class _Rally:
+    """一個回合：逐拍決定打什麼、打到哪、誰去接、何時接。"""
+
+    def __init__(self, tl, rng, serving, server, right, n_shots, ending):
+        self.tl, self.rng, self.serving, self.server, self.right = tl, rng, serving, server, right
+        self.n = max(n_shots, 6) if ending == "kitchen_fault" else n_shots
+        self.ending, self.k = ending, tl.k_ball
+        self.pos = {}
+        for p, side in TEAM_OF.items():
+            on_right = right[side] == p
+            x = 15.0 if on_right == (side == NEAR) else 5.0
+            back = side == serving
+            self.pos[p] = _at(side, x, 22.0 + rng.uniform(0.4, 1.4) if back else 7.0 + rng.uniform(0.3, 1.2))
+        # 接發者在對角線底線後方
+        rx = COURT_WIDTH - self.pos[server][0]
+        self.returner = min([p for p in TEAM_OF if TEAM_OF[p] != serving], key=lambda p: abs(self.pos[p][0] - rx))
+        self.pos[self.returner] = _at(_opp(serving), rx, 22.0 + rng.uniform(1.0, 3.0))
+
+    def u(self, a, b):
+        return float(self.rng.uniform(a, b))
+
+    # ---- 發球前：持球、拍球
+    def _prepare(self, t):
+        tl, side, foot = self.tl, self.serving, self.pos[self.server]
+        for p in TEAM_OF:
+            tl.key(p, t, self.pos[p])
+        hand = np.array([foot[0] + self.u(0.5, 1.3) * (1 if self.rng.random() < 0.5 else -1),
+                         foot[1] + 0.7 * _toward_net(side), self.u(2.6, 3.4)])
+        self.visible_from = t if self.rng.random() < 0.6 else None  # 有時球被手或身體擋住，直到發球才看得到
+        t1 = t + self.u(0.5, 1.6)
+        tl.flights.append(Held(t, t1, hand, self.rng))
+        t = t1
+        for _ in range(int(self.rng.integers(0, 3))):  # 拍球
+            fl = Flight(t, t + 9, hand, [0, 0, -self.u(4, 9)], self.k)
+            tb = t + fl.time_to_ground()
+            fl.t1 = tb
+            up = Flight(tb, tb + 9, [*hand[:2], 0.0], [0, 0, np.sqrt(2 * G_FTPS2 * hand[2] * 1.12)], self.k)
+            back = tb + up.time_until(lambda p, h=hand: np.where(np.cumsum(p[:, 2] >= h[2]) > 0, -1.0, 1.0))
+            up.t1 = back
+            hold = back + self.u(0.15, 0.5)
+            tl.flights += [fl, up, Held(back, hold, hand, self.rng)]
+            t = hold
+        if self.rng.random() < 0.3:  # 落地發球 (drop serve)：放手讓球彈起再打
+            fl = Flight(t, t + 9, hand, [0, 0, 0], self.k)
+            tb = t + fl.time_to_ground()
+            fl.t1 = tb
+            up = bounce_flight(fl, tb, self.rng)
+            up.t1 = tb + up.v0[2] / G_FTPS2 * self.u(0.8, 1.2)
+            tl.flights += [fl, up]
+            t = up.t1
+            return t, up.pos(t)
+        toss = Flight(t, t + 0.16, hand, [0, 3.0 * _toward_net(side), -4.0], self.k)
+        tl.flights.append(toss)
+        return t + 0.16, toss.pos(t + 0.16)
+
+    # ---- 每一拍
+    def _kind(self, i, contact, side):
+        dn, z, r = abs(contact[1] - NET_Y), contact[2], self.rng.random()
         if i == 0:
-            contact = np.array([foot[0] + reach(foot[0]), foot[1] + 0.8 * tn, 1.8])
-        # ---- 目標落點與飛行時間
-        if i == 0:  # 發球：斜對角發球區
-            x0, x1 = (0.5, 9.5) if contact[0] > 10 else (10.5, 19.5)
-            depth = rng.uniform(3, 9)
-            target = np.array([rng.uniform(x0 + 1, x1 - 1), depth if opp == FAR else COURT_LENGTH - depth])
-            T = 1.15
-        elif i == 1:  # 接發：深球
-            depth = rng.uniform(3, 8)
-            target = np.array([rng.uniform(4, 16), depth if opp == FAR else COURT_LENGTH - depth])
-            T = 1.2
-        elif last and ending == "out":
-            target = np.array([rng.uniform(4, 16), -3.0 if opp == FAR else COURT_LENGTH + 3.0])
-            T = 0.75
-        elif last and ending == "winner":
-            target = np.array([rng.choice([1.5, 18.5]), 12.0 if opp == FAR else 32.0])
-            T = 0.6
-        elif i >= 4 and rng.random() < 0.22 and not (i + 1 == kitchen_fault_shot):
-            # speed-up：又平又快地打向對手（對方多半會截擊 → counter / block）
-            d = rng.uniform(10, 15)
-            target = np.array([rng.uniform(3, 17), NET_Y - d if opp == FAR else NET_Y + d])
-            T = float(rng.uniform(0.42, 0.55))
-            lift = float(rng.uniform(-0.25, 0.0))
-        else:  # 第三拍放小球 / dink：落在對方廚房
-            d = rng.uniform(2.0, 5.5)
-            target = np.array([rng.uniform(3, 17), NET_Y - d if opp == FAR else NET_Y + d])
-            T = float(rng.uniform(1.0, 1.3))
-            lift = float(rng.uniform(-0.08, 0.15))
-        fl, T = _launch_over_net(t, contact, target, T, k_ball, lift, margin=float(rng.uniform(0.15, 0.6)))
-        tl.flights.append(fl)
-        tl.hits.append({"t": t, "pid": hitter, "foot": foot.tolist(), "contact": contact.tolist(),
-                        "shot_index": i})
-        # 擊球後回到預設位置
-        partner = [p for p in pids[side] if p != hitter][0]
-        advance = i >= 1 or side == receiving
-        home = _home(side, 5.0 if foot[0] < 10 else 15.0, advance)
-        tl.key(hitter, t + 0.9, home)
-        tl.key(partner, t + 0.9, _home(side, COURT_WIDTH - home[0], advance))
+            return "serve"
+        if i == 1:
+            return "return"
+        if z > 5.8:
+            return "smash"
+        if dn > 13:
+            return "drop" if r < 0.5 else "drive" if r < 0.92 else "lob"
+        if z > 3.2:
+            return "speedup" if r < 0.5 else "dink" if r < 0.9 else "lob"
+        return "dink" if r < 0.7 else "speedup" if r < 0.9 else "lob"
 
-        # ---- 對方的處理方式
-        fast = T < 0.6 and not last
-        volley = (not last) and i >= 3 and (rng.random() < (0.8 if fast else 0.3) or i + 1 == kitchen_fault_shot)
-        if last:
-            fb = bounce_flight(fl, t + T, rng)
-            tl.flights.append(fb)
-            tl.bounces.append({"t": t + T, "xy": fb.p0[:2].tolist()})
-            # 第二次落地
-            t2 = fb.time_to_ground()
-            fb.t1 = t + T + t2
-            fb2 = bounce_flight(fb, t + T + t2, rng)
-            fb2.t1 = t + T + t2 + 0.5
-            tl.flights.append(fb2)
-            tl.bounces.append({"t": t + T + t2, "xy": fb2.p0[:2].tolist()})
-            end_t = fb2.t1
-            break
-        if volley:
-            # 在對方場地、球仍在空中時截擊
-            ts = np.linspace(t + 0.3 * T, t + 0.95 * T, 60)
-            ps = np.array([fl.pos(x) for x in ts])
-            want_fault = i + 1 == kitchen_fault_shot
-            line = NET_Y + (NVZ_DEPTH - 2.0 if want_fault else NVZ_DEPTH + 0.3) * (1 if opp == NEAR else -1)
-            k = int(np.argmin(np.abs(ps[:, 1] - line)))
-            tc = float(ts[k])
-            fl.t1 = tc
-            cpt = fl.pos(tc)
+    def _shoot(self, t, contact, kind, side, target=None):
+        opp, rng = _opp(side), self.rng
+        spin = float(np.clip(rng.normal(0, 0.035), -0.09, 0.09))
+        if kind == "serve":
+            x0 = 0.0 if self.pos[self.server][0] > 10 else 10.0
+            goal, T, lift, margin = _at(opp, x0 + self.u(1.2, 8.8), self.u(13, 20.5)), self.u(0.95, 1.25), self.u(-0.25, 0.05), self.u(0.5, 2.0)
         else:
-            fb = bounce_flight(fl, t + T, rng)
-            tl.flights.append(fb)
-            tl.bounces.append({"t": t + T, "xy": fb.p0[:2].tolist()})
-            tc = t + T + 1.0 * fb.v0[2] / G_FTPS2
-            fb.t1 = tc
-            cpt = fb.pos(tc)
-        # 接球者：對方離擊球點最近的球員
-        recv = min(pids[opp], key=lambda p: np.linalg.norm(tl.player_pos(p, t) - cpt[:2]))
-        otn = _toward_net(opp)
-        rfoot = np.array([cpt[0] - reach(cpt[0]), cpt[1] - rng.uniform(0.3, 1.6) * otn])
-        contact = cpt.copy()  # 下一拍就從球實際所在的位置擊出
-        if volley and i + 1 == kitchen_fault_shot:
-            fault_by = opp
-        tl.key(recv, tc - 0.05, rfoot)
-        tl.key(recv, tc, rfoot)
-        hitter, foot, side, t = recv, rfoot, opp, tc
-        if fault_by is not None:
-            # 犯規者把球打回去後，主審判定回合結束
-            tl.hits.append({"t": t, "pid": hitter, "foot": foot.tolist(), "contact": cpt.tolist(),
-                            "shot_index": i + 1})
-            f2, T2 = _launch_over_net(t, cpt, [10.0, 8.0 if side == NEAR else 36.0], 1.0, k_ball, 0.0, 0.4)
-            tl.flights.append(f2)
-            fb = bounce_flight(f2, t + T2, rng)
-            fb.t1 = t + T2 + 0.6
-            tl.flights.append(fb)
-            tl.bounces.append({"t": t + T2, "xy": fb.p0[:2].tolist()})
-            end_t = fb.t1
-            break
-    tl.visible.append((visible_start, end_t))
-    last_hit_side = TEAM_OF[tl.hits[-1]["pid"]]
-    if fault_by is not None:
-        winner, reason = (FAR if fault_by == NEAR else NEAR), "kitchen_fault"
-    elif ending == "out":
-        winner, reason = (FAR if last_hit_side == NEAR else NEAR), "out"
-    else:
-        winner, reason = last_hit_side, "winner"
-    tl.rallies.append({"t0": rally_start, "t1": end_t, "serving": serving, "winner": winner,
-                       "reason": reason})
-    return end_t
+            (d0, d1), (T0, T1), (l0, l1), (m0, m1) = SHOTS[kind]
+            goal, T, lift, margin = _at(opp, self.u(2, 18), self.u(d0, d1)), self.u(T0, T1), self.u(l0, l1), self.u(m0, m1)
+            dist = np.hypot(*(goal - contact[:2]))
+            T = max(T, dist / 78.0)  # 平均不超過約 53 mph
+        if target is not None:
+            goal = np.asarray(target, float)
+        return _launch_over_net(t, contact, goal, T, self.k, lift, spin, margin)
+
+    def _reply(self, fl, T, kind, side, i):
+        """對方怎麼接：回傳 (接球者, 接球時刻, 球的位置, 腳的位置, 反彈後的飛行 or None)，接不到則回傳 None。"""
+        opp, rng = _opp(side), self.rng
+        fault = self.ending == "kitchen_fault" and i == self.n - 2
+        p_volley = 0.0 if i <= 1 else 1.0 if fault else {"lob": 0.5, "drop": 0.15, "dink": 0.2}.get(kind, 0.8)
+        options = []
+        if rng.random() < p_volley:
+            ts = np.linspace(fl.t0 + 0.15 * T, fl.t0 + 0.97 * T, 80)
+            ps = fl.pos(ts)
+            dn = (ps[:, 1] - NET_Y) * -_toward_net(opp)
+            lo, hi = (2.8, 6.2) if fault else (6.2, 21.0)
+            ok = (dn > lo) & (dn < hi) & (ps[:, 2] > (6.0 if kind == "lob" else 1.2)) & (ps[:, 2] < 7.8)
+            for j in rng.permutation(np.where(ok)[0])[:8]:
+                options.append((float(ts[j]), None))
+        if not options and not fault:
+            fb = bounce_flight(fl, fl.t0 + T, rng)
+            apex = fb.v0[2] / G_FTPS2
+            for _ in range(6):
+                options.append((fl.t0 + T + max(0.1, apex * self.u(0.35, 1.45)), fb))
+        best = None
+        for tc, fb in options:
+            c = (fb or fl).pos(tc)
+            for p in [q for q in TEAM_OF if TEAM_OF[q] == opp]:
+                side_reach = self.u(0.5, 2.4) * (1 if self.pos[p][0] > c[0] else -1)
+                fwd = self.u(0.2, 1.7)
+                foot = np.array([c[0] + side_reach, c[1] - fwd * _toward_net(opp)])
+                dn = abs(foot[1] - NET_Y)
+                if fb is None and not fault and dn < 7.25:
+                    foot = _at(opp, foot[0], self.u(7.25, 7.9))
+                    if abs(foot[1] - c[1]) > 2.6:
+                        continue
+                if fault:
+                    foot = _at(opp, foot[0], min(dn, self.u(4.5, 6.6)))
+                foot = np.array([np.clip(foot[0], -7, 27), np.clip(foot[1], -13, 57)])
+                speed = np.linalg.norm(foot - self.pos[p]) / max(tc - fl.t0, 0.05)
+                if best is None or speed < best[0]:
+                    best = (speed, p, tc, c, foot, fb)
+        return best if best is not None and best[0] < 14.0 else None
+
+    def _move(self, t0, t1, fixed=None):
+        """其他人往理想站位移動（限速），接球者準時到位。"""
+        for p, side in TEAM_OF.items():
+            if fixed is not None and p == fixed[0]:
+                self.tl.key(p, max(t0 + 0.02, t1 - 0.06), fixed[1])
+                self.tl.key(p, t1 + 0.06, fixed[1])
+                self.pos[p] = fixed[1]
+                continue
+            q = self.pos[_partner(p)]
+            x = 14.6 if self.pos[p][0] > q[0] or (self.pos[p][0] == q[0] and p % 2 == 0) else 5.4
+            back = side == self.serving and self.shots < 3
+            home = _at(side, x + self.u(-0.6, 0.6), 21.5 if back else 7.6)
+            d, reach = home - self.pos[p], 11.0 * (t1 - t0)
+            self.pos[p] = self.pos[p] + d * min(1.0, reach / max(np.linalg.norm(d), 1e-6))
+            self.tl.key(p, t1, self.pos[p])
+
+    def _bounce_event(self, fl, tb, dead=False):
+        fl.t1 = tb
+        fb = bounce_flight(fl, tb, self.rng)
+        self.tl.flights.append(fb)
+        if not dead:
+            self.tl.bounces.append({"t": tb, "xy": fb.p0[:2].tolist()})
+        return fb
+
+    def _roll_out(self, fb):
+        """死球之後：再彈幾下，然後滾動、被撿走。"""
+        for _ in range(int(self.rng.integers(1, 4))):
+            tg = fb.time_to_ground()
+            if not np.isfinite(tg) or fb.v0[2] < 3.0:
+                break
+            fb = self._bounce_event(fb, fb.t0 + tg, dead=True)
+        tg = fb.time_to_ground()
+        t1 = fb.t0 + (tg if np.isfinite(tg) else 0.2)
+        fb.t1 = t1
+        end = t1 + self.u(0.0, 1.2)
+        self.tl.flights.append(Roll(t1, end, fb.pos(t1), fb.vel(t1) * 0.8))
+        return end
+
+    def play(self, t):
+        tl, rng = self.tl, self.rng
+        t_ready = t
+        t, contact = self._prepare(t)
+        for p in TEAM_OF:
+            tl.key(p, t, self.pos[p])
+        t_serve, hitter, foot, side = t, self.server, self.pos[self.server].copy(), self.serving
+        reason = winner = None
+        i = 0
+        while True:
+            self.shots = i + 1
+            last = i >= self.n - 1
+            tl.hits.append({"t": t, "pid": hitter, "foot": foot.tolist(), "contact": np.asarray(contact).tolist(), "shot_index": i})
+            opp = _opp(side)
+            if last and self.ending == "kitchen_fault" and i:  # 這一拍就是犯規的截擊
+                kind, reason, winner = "dink", "kitchen_fault", opp
+                fl, T = self._shoot(t, contact, kind, side)
+                tl.flights.append(fl)
+                self._move(t, t + T)
+                fb = self._bounce_event(fl, t + T)
+                end = t + T
+                roll = self._roll_out(fb)
+                break
+            kind = self._kind(i, contact, side)
+            if last and self.ending == "net" and i:
+                dn = abs(contact[1] - NET_Y)
+                goal = [contact[0] + self.u(-3, 3), NET_Y, self.u(0.7, 2.75)]
+                Tn = max(0.12, dn / self.u(26, 55))
+                fl = Flight(t, t + Tn, contact, launch(contact, goal, Tn, self.k, 0.0), self.k)
+                tl.flights.append(fl)
+                tn = t + Tn
+                v, p = fl.vel(tn), fl.pos(tn)
+                tl.nets.append({"t": tn, "xyz": p.tolist()})
+                drop = Flight(tn, tn + 9, p, [v[0] * self.u(0.05, 0.25), -v[1] * self.u(0.03, 0.14), min(v[2] * 0.3, 1.0)], self.k)
+                tl.flights.append(drop)
+                fb = self._bounce_event(drop, tn + drop.time_to_ground())
+                self._move(t, fb.t0)
+                reason, winner, end = "net", opp, fb.t0
+                roll = self._roll_out(fb)
+                break
+            if last and self.ending in ("out", "out_wide") and i:
+                over = self.u(0.35, 5.0) if self.ending == "out" else self.u(0.35, 3.0)
+                target = _at(opp, self.u(2, 18), 22.0 + over) if self.ending == "out" else \
+                    _at(opp, -over if rng.random() < 0.5 else COURT_WIDTH + over, self.u(6, 20))
+                fl, T = self._shoot(t, contact, "drive" if abs(contact[1] - NET_Y) > 12 else "speedup", side, target)
+                reason, winner = "out", opp
+            elif last and i:
+                kind = "smash" if contact[2] > 5.8 else "drive" if abs(contact[1] - NET_Y) > 12 else "speedup"
+                foes = [self.pos[p] for p in TEAM_OF if TEAM_OF[p] == opp]
+                spots = [_at(opp, self.u(0.5, 19.5), self.u(8, 21)) for _ in range(12)]
+                fl, T = self._shoot(t, contact, kind, side, max(spots, key=lambda q: min(np.linalg.norm(q - f) for f in foes)))
+                reason, winner = "winner", side
+            else:
+                for _ in range(12):
+                    fl, T = self._shoot(t, contact, kind, side)
+                    reply = self._reply(fl, T, kind, side, i)
+                    if reply is not None:
+                        break
+                else:  # 怎麼打對方都接不到 → 就當作致勝球
+                    reason, winner = "winner", side
+            tl.flights.append(fl)
+            if reason is not None:
+                self._move(t, t + T)
+                fb = self._bounce_event(fl, t + T)
+                t2 = t + T + fb.time_to_ground()
+                fb = self._bounce_event(fb, t2)
+                end = t + T if reason == "out" else t2
+                roll = self._roll_out(fb)
+                break
+            _, recv, tc, c, rfoot, fb = reply
+            if fb is not None:
+                fl.t1 = fb.t0
+                tl.flights.append(fb)
+                tl.bounces.append({"t": fb.t0, "xy": fb.p0[:2].tolist()})
+                fb.t1 = tc
+            else:
+                fl.t1 = tc
+            self._move(t, tc, (recv, rfoot))
+            t, contact, hitter, foot, side, i = tc, c, recv, rfoot, opp, i + 1
+        for p in TEAM_OF:
+            tl.key(p, roll + 0.8, self.pos[p])
+        tl.visible.append((t_serve if self.visible_from is None else self.visible_from, roll))
+        tl.rallies.append({"t0": t_serve, "t1": end, "serving": self.serving, "server": self.server, "winner": winner, "reason": reason})
+        return max(roll, t_ready)
 
 
 # ---------------------------------------------------------------- 繪製
@@ -402,7 +574,7 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
                  noise: float = 2.0, seed: int = 0) -> dict:
     cam = cam or SynthCamera()
     rng = np.random.default_rng(seed)
-    end_t = tl.rallies[-1]["t1"] + 1.0
+    end_t = max(b for _, b in tl.visible) + 0.5
     n = int(end_t * fps)
     static = _draw_static(cam)
     writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (cam.width, cam.height))
@@ -450,6 +622,7 @@ def render_video(tl: Timeline, path: str, cam: SynthCamera | None = None, fps: f
         "corners": cam.corners().tolist(),
         "hits": [{**h, "frame": fr(h["t"]), "team": TEAM_OF[h["pid"]]} for h in tl.hits],
         "bounces": [{**b, "frame": fr(b["t"])} for b in tl.bounces],
+        "nets": [{**b, "frame": fr(b["t"])} for b in tl.nets],
         "rallies": [{**r, "f0": fr(r["t0"]), "f1": fr(r["t1"])} for r in tl.rallies],
         "ball": ball_gt,
         "players": players_gt,
