@@ -28,7 +28,7 @@ class Found:
         if which == "longest":
             return max(self.rallies, key=lambda r: r["hits"])
         if not which.isdigit() or not 1 <= int(which) <= len(self.rallies):
-            raise ValueError(f"只找到 {len(self.rallies)} 個回合，--rally 請用 1 到 {len(self.rallies)}，或 longest。")
+            raise ValueError(f"只找到 {len(self.rallies)} 個回合，--rally 請用 1 到 {len(self.rallies)}，或 longest、all。")
         return self.rallies[int(which) - 1]
 
 

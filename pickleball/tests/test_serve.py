@@ -29,8 +29,12 @@ def web(tmp_path, monkeypatch):
             raise RuntimeError("找不到球場")
         with open(self.path(job.id, "shots.csv"), "w") as f:
             f.write("rally,n\n1,1\n")
-        self.set(job, state="done", progress=1.0, result={"rallies": 1, "shots": 3})
+        if job.parent and self.make:
+            with open(self.path(job.id, "replay.json"), "w") as f:
+                json.dump(self.make(job), f)
+        self.set(job, state="done", progress=1.0, ended=time.time(), result={"rallies": 1, "shots": 3})
 
+    monkeypatch.setattr(S.Jobs, "make", None, raising=False)  # 長影片裡的一段：假的分析結果
     monkeypatch.setattr(S.Jobs, "_run", run)
 
     class Handler(S.Handler):
@@ -220,8 +224,10 @@ def test_long_video_asks_which_rally(real, tmp_path):
     assert os.path.samefile(folder(job["id"], asked["file"]), folder(part["id"], part["file"]))  # 共用同一個檔案
     ended = settle(real, part["id"], "error", "done")  # 測試圖案裡沒有球場
     assert ended["state"] == "error" and "球場" in ended["message"], ended["message"]
+    again = json.loads(pick(span)[2])
+    assert again["id"] != part["id"] and [p["id"] for p in json.loads(real("GET", f"/api/jobs/{job['id']}")[2])["parts"]] == [again["id"]]  # 沒成功的重來一次，不會留兩筆
     real("POST", f"/api/jobs/{job['id']}/delete", b"{}", APP)
-    assert os.path.isfile(folder(part["id"], part["file"]))  # 刪掉長影片，選出來的那一段還能看
+    assert not os.path.exists(folder(job["id"])) and not os.path.exists(folder(again["id"])) and json.loads(real("GET", "/api/jobs")[2])["jobs"] == []  # 選出來的那些段一起刪
 
 
 def test_link_goes_to_the_worker(web, monkeypatch, tmp_path):
@@ -245,3 +251,133 @@ echo '{S.MARK}{{"choose": {{"file": "'$6'/video/a.mp4", "full": false, "length":
     wait(web, part["id"], "error", "choose", "done")
     args = (tmp_path / "args").read_text().split("\n")
     assert part["file"] == "" and args[3] == url and "--start=1.0" in args and "--end=9.0" in args and "--ask" not in args  # 小檔不夠清楚：重新下載那一段
+
+
+def long_job(web, spans, **values):
+    """一支已經找好回合的長影片。"""
+    jobs = web.handler.jobs
+    job = jobs.new(title="決賽", source="file", file="video.mp4")
+    with open(jobs.path(job.id, "video.mp4"), "wb") as f:
+        f.write(b"0123456789")
+    jobs.set(job, state="choose", length=spans[-1][1] + 5, rallies=[{"start": a, "end": b, "first": a + 1, "last": b - 1, "hits": n} for a, b, n in spans], **values)
+    return job
+
+
+@pytest.fixture(scope="module")
+def match3():
+    """模擬的三個回合，各自單獨分析。→ (每一段的結果, [(起, 迄, 拍數)])"""
+    from test_match import analysis
+
+    from pickleball_analyzer.synthetic import simulate_tracks
+
+    d = simulate_tracks(4021, n_rallies=3, foot_noise=0.0)
+    fps, n, same = d["fps"], len(d["traj"]), {1: 1, 2: 2, 3: 3, 4: 4}
+    cuts = [(max(0, int((r["t0"] - 1.2) * fps)), min(n, int((r["t1"] + 1.0) * fps))) for r in d["gt"]["rallies"]]
+    parts = [analysis(d, a, b, same) for a, b in cuts]
+    return parts, [(p["meta"]["source"]["start_s"], round(b / fps, 3), len(p["rallies"][0]["shots"])) for p, (_, b) in zip(parts, cuts)]
+
+
+@pytest.fixture
+def film(match3, monkeypatch):
+    parts, spans = match3
+    monkeypatch.setattr(S.Jobs, "make", lambda self, job: parts[min(range(3), key=lambda i: abs(spans[i][0] - job.start))])
+    return match3
+
+
+def test_whole_match_one_after_another(web, film, monkeypatch):
+    """分析全部：一個接一個；做好的隨時可以合起來看；自己點的先做；停下來之後做好的都還在。"""
+    parts, spans = film
+    order, run = [], S.Jobs._run
+    gate = threading.Semaphore(0)
+
+    def slowly(self, job):
+        order.append(job.start)
+        gate.acquire(timeout=20)
+        return run(self, job)
+
+    monkeypatch.setattr(S.Jobs, "_run", slowly)
+    job = long_job(web, spans)
+    get = lambda: json.loads(web("GET", f"/api/jobs/{job.id}")[2])
+    act = lambda what, body=b"{}": web("POST", f"/api/jobs/{job.id}/{what}", body, APP)
+
+    def until(ok):
+        for _ in range(500):
+            if ok(d := get()):
+                return d
+            time.sleep(0.02)
+        raise AssertionError(d)
+
+    assert web("GET", f"/r/{job.id}/")[0] == 404  # 還沒有東西可以看
+    status, _, body = act("all")
+    assert status == 200 and json.loads(body)["whole"]
+    until(lambda d: [p["state"] for p in d["parts"]] == ["running"])
+    assert act("pick", json.dumps({"start": spans[2][0], "end": spans[2][1]}).encode())[0] == 201  # 自己先想看第三個
+    gate.release()
+    d = until(lambda d: sorted(p["state"] for p in d["parts"]) == ["done", "running"])
+    assert [round(t, 2) for t in order] == [round(spans[0][0], 2), round(spans[2][0], 2)]
+    page = web("GET", f"/r/{job.id}/")[2].decode()
+    assert '"video": "video"' in page and f'"back": "/#{job.id}"' in page and '"have": 1' in page
+    gate.release()
+    until(lambda d: sum(p["state"] == "done" for p in d["parts"]) == 2 and any(p["state"] == "running" for p in d["parts"]))
+    assert json.loads(act("stop")[2])["whole"] is False  # 第二個做到一半：停下來
+    gate.release()
+    d = until(lambda d: all(p["state"] == "done" for p in d["parts"]))
+    assert len(d["parts"]) == 2
+    got = json.loads(web("GET", f"/r/{job.id}/replay.json")[2])
+    assert len(got["rallies"]) == 2 and got["meta"]["match"]["found"] == 3 and [p["order"] for p in got["meta"]["match"]["parts"]] == [0, 2]
+    act("all"), gate.release()
+    d = until(lambda d: not d["whole"])
+    assert [p["state"] for p in d["parts"]] == ["done"] * 3 and len(order) == 4  # 做過的不重做
+    got = json.loads(web("GET", f"/r/{job.id}/replay.json")[2])
+    assert [len(r["shots"]) for r in got["rallies"]] == [n for *_, n in spans]
+    for q, p, (a, *_) in zip(got["rallies"], parts, spans):  # 時間換成整支影片的
+        assert [s["t"] for s in q["shots"]] == pytest.approx([s["t"] + a for s in p["rallies"][0]["shots"]], abs=0.002)
+    rows = json.loads(web("GET", "/api/jobs")[2])["jobs"]
+    assert len(rows) == 2 and rows[-1]["id"] == job.id and len(rows[-1]["parts"]) == 3  # 清單上一支影片一筆，加上最後做完的那一段
+    assert web("GET", f"/r/{job.id}/shots.csv")[2].decode("utf-8-sig").count("\n") == 1 + sum(n for *_, n in spans)
+
+
+def test_whole_match_skips_failures_and_retries_them(web, film, monkeypatch):
+    """有一個回合分析不出來：跳過，繼續下一個；再按一次只重試失敗的。"""
+    _, spans = film
+    run, tries = S.Jobs._run, []
+
+    def flaky(self, job):
+        tries.append(round(job.start, 2))
+        if abs(job.start - spans[1][0]) < 0.1 and tries.count(round(job.start, 2)) == 1:
+            raise RuntimeError("找不到球場")
+        return run(self, job)
+
+    monkeypatch.setattr(S.Jobs, "_run", flaky)
+    job = long_job(web, spans)
+    get = lambda: json.loads(web("GET", f"/api/jobs/{job.id}")[2])
+
+    def finish():
+        web("POST", f"/api/jobs/{job.id}/all", b"{}", APP)
+        for _ in range(500):
+            if not (d := get())["whole"]:
+                return [p["state"] for p in d["parts"]]
+            time.sleep(0.02)
+
+    assert finish() == ["done", "error", "done"]
+    assert [bool(p["message"]) for p in get()["parts"]] == [False, True, False]  # 頁面要能說為什麼
+    assert finish() == ["done"] * 3 and len(tries) == 4
+    assert web("POST", f"/api/jobs/{upload(web)[1]['id']}/all", b"{}", APP)[0] == 400  # 不是長影片
+
+
+def test_whole_match_goes_on_after_a_restart(tmp_path, monkeypatch):
+    """整場分析到一半，服務被關掉：重開之後接著做。"""
+    seen = []
+    monkeypatch.setattr(S.Jobs, "_run", lambda self, job: (seen.append(job.start), self.set(job, state="done", result={"rallies": 1, "shots": 3})))
+    rally = lambda a: {"start": a, "end": a + 8, "first": a, "last": a + 7, "hits": 6}
+    for name, d in (("0101-000000-aaa", {"state": "choose", "whole": True, "length": 90, "rallies": [rally(5), rally(30), rally(60)]}),
+                    ("0101-000001-bbb", {"state": "done", "parent": "0101-000000-aaa", "start": 5, "end": 13, "result": {"rallies": 1, "shots": 6}}),
+                    ("0101-000002-ccc", {"state": "running", "parent": "0101-000000-aaa", "start": 30, "end": 38})):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "job.json").write_text(json.dumps({"id": name, "title": "t", "source": "file", **d}))
+    jobs = S.Jobs(str(tmp_path))
+    for _ in range(300):
+        if not jobs.jobs["0101-000000-aaa"].whole:
+            break
+        time.sleep(0.02)
+    assert seen == [30, 60] and [j.state for j in jobs.parts(jobs.jobs["0101-000000-aaa"])] == ["done"] * 3

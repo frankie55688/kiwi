@@ -66,6 +66,11 @@ input::placeholder{color:#64798f}
 #map .win{position:absolute;top:-2px;bottom:-2px;min-width:7px;border:2px solid #fff;border-radius:4px;pointer-events:none}
 #ends{display:flex;justify-content:space-between;font:600 14px/1.3 var(--num);color:var(--dim);padding-top:3px}
 .note{color:var(--mute);font-size:14px;margin-top:6px;text-wrap:pretty}
+.alt{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:50px;margin-top:10px;padding:0 16px;border-radius:9px;background:var(--raise);color:var(--ink);font-weight:600;font-size:16px;text-decoration:none;transition:background .15s}.alt:hover{background:#1a3050}.alt small{font-size:14px;font-weight:400;color:var(--mute)}.alt:disabled{opacity:.55;cursor:default}
+#picks .bad:not([aria-selected=true]) b{color:#ffb3a6}
+.sum{display:flex;align-items:center;gap:14px;margin-top:10px;padding:10px 10px 11px 14px;border-radius:9px;background:var(--raise)}.sum>div{flex:1;min-width:0}.sum p{font-size:15px;line-height:1.45;color:#c6d4e4}.sum b{font:600 21px/1 var(--num);color:var(--ink);margin:0 1px}.sum small{display:block;color:var(--mute);font-size:14px;line-height:1.45}
+.sum .pb{height:4px;margin:8px 0 0;background:rgba(160,200,255,.14)}.sum .pb i{background:var(--far)}
+.watch{flex:none;display:grid;place-items:center;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--ball);color:var(--ball);font-weight:600;font-size:16px;text-decoration:none;transition:background .15s}.watch:hover{background:rgba(232,255,60,.1)}
 .said{display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:14px;padding:4px 2px 0}.said b{color:var(--ink);font-weight:600}
 .span{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
 .span .in input{height:46px}
@@ -123,6 +128,7 @@ details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin
     <section class="box" id="now" aria-live="polite" hidden></section>
     <section class="box" id="choose" aria-label="選一個回合" hidden>
       <div class="row" style="align-items:start"><h2 id="whose"></h2><button class="x" id="shut" aria-label="關閉"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16"/></svg></button></div>
+      <div id="sum" class="sum" hidden><div><p role="status"></p><small></small><div class="pb"><i></i></div></div><a class="watch">看整場</a></div>
       <video id="look" playsinline controls preload="metadata"></video>
       <section id="hunt" aria-label="找到的回合" hidden>
         <div class="row"><p id="tally" role="status"></p><button id="order" hidden></button></div>
@@ -136,9 +142,10 @@ details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin
       <p class="note" id="hint"></p>
       <p class="bad" id="oops" role="alert" hidden></p>
       <button class="go" id="begin">分析這個回合</button>
+      <button class="alt" id="all" hidden></button>
     </section>
     <section class="box" id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
-    <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：先聽擊球聲列出每個回合，點一個就能分析。</li><li>每 10 秒的影片大約要算 1 分鐘。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>
+    <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：先聽擊球聲列出每個回合，選一個來分析，或是全部做完，合成一份比賽報告。</li><li>每 10 秒的影片大約要算 1 分鐘。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>
   </div>
 </main>
 <p class="foot wrap">影片和結果只存在這台電腦裡。請只分析你有權使用的影片。</p>
@@ -213,12 +220,15 @@ function upload(go) {
 
 // ---- 長影片：選一個回合
 let jobs = [], held = null, cells = 0; const seen = new Set(), still = (j, t, h) => `/r/${j.id}/at-${Math.round(1000 * Math.max(0, t))}.jpg?h=${h}`, look = $("#look");
+/** 打開的這支長影片，最新的樣子 */
+const row = () => held && jobs.find((j) => j.id === held.id), lost = (p) => ["error", "canceled"].includes(p.state), good = (p) => p.state === "done" && p.rallies > 0;
 /** 這個回合分析過了嗎 */
-const part = (r) => r && held && jobs.find((j) => j.parent === held.id && Math.abs(j.start - r.start) < 0.6 && !["error", "canceled"].includes(j.state));
+const part = (r) => r && row()?.parts.find((p) => Math.abs(p.start - r.start) < 0.6 && !lost(p));
 const picker = new Picker($("#choose"), {
   jump(t, play) { look.pause(); look.poster = still(held, t, 540); look.currentTime = t; if (play && !matchMedia("(prefers-reduced-motion:reduce)").matches) look.play().catch(() => {}); },
-  eta: (s) => about(s * pace + 15),
-  verb: (r) => ({ done: "觀看 3D 回放", running: "正在分析這個回合", queued: "已經在排隊了" })[part(r)?.state],
+  about, cost: (s) => s * pace + 15,
+  verb: (r) => ({ done: part(r)?.rallies ? "觀看 3D 回放" : null, running: "正在分析這個回合", queued: "已經在排隊了" })[part(r)?.state],
+  async all(on) { $("#oops").hidden = true; look.pause(); try { await api(`/api/jobs/${held.id}/${on ? "all" : "stop"}`, {}); if (on) swept.add(held.id); await refresh(); if (on) $("#now").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (x) { sorry(x); } },
   strip(from, to) {
     const run = ++cells, id = held, n = Math.max(6, Math.round($("#trim").clientWidth / 50)), c = $("#trim canvas"), k = c.width / n / c.height;
     for (let i = 0; i < n; i++) { const im = new Image(); im.onload = async () => { const w = Math.min(im.width, im.height * k), b = await createImageBitmap(im, (im.width - w) / 2, 0, w, im.height); if (run === cells) this.thumb(i, n, b); }; im.src = still(id, from + ((i + 0.5) * (to - from)) / n, 120); }
@@ -229,7 +239,7 @@ look.ontimeupdate = () => { picker.tick(look.currentTime); if (!look.paused && l
 async function hold(id, calm) {
   if (held?.id !== id) {
     let j; try { j = await api(`/api/jobs/${id}`); } catch (e) { return calm || fail(e); } if (j.state !== "choose") return;
-    held = j; seen.add(id); $("#choose").hidden = false; place(); $("#whose").textContent = j.title; $("#oops").hidden = true; look.src = `/r/${id}/video`; cells++;
+    held = j; seen.add(id); $("#choose").hidden = false; place(); $("#whose").textContent = j.title; $("#oops").hidden = true; $("#sum .watch").href = `/r/${id}/`; look.src = `/r/${id}/video`; cells++;
     picker.open(j.length); picker.heard({ at: 1, list: j.rallies, deaf: j.deaf }); if (!j.rallies.length) picker.jump(picker.a);
     if (j.at) { const i = j.rallies.findIndex((r) => r.last > j.at); if (i >= 0) picker.choose(i); }
     history.replaceState(null, "", `#${id}`); marks(); refresh();
@@ -238,14 +248,19 @@ async function hold(id, calm) {
 }
 function release() { held = null; look.pause(); look.removeAttribute("src"); look.load(); picker.close(); $("#choose").hidden = true; history.replaceState(null, "", location.pathname + location.search); place(); }
 $("#shut").onclick = () => { release(); refresh(); };
-/** 每個回合的狀態：分析過、分析中 */
-function marks() { if (!held) return; picker.marks(jobs.filter((j) => j.parent === held.id && !["error", "canceled"].includes(j.state)).map((j) => ({ start: j.start, busy: j.state !== "done", hits: j.result?.rallies === 1 && j.result.shots }))); picker.paint(); $("#begin").disabled = ["running", "queued"].includes(part(picker.list[picker.now])?.state); }
+const sorry = (x) => { $("#oops").hidden = false; $("#oops").textContent = x.message; };
+/** 每個回合的狀態：分析過、分析中、沒成功；整場做到哪裡 */
+function marks() {
+  const j = row(); if (!j) return; const run = jobs.find((q) => q.parent === j.id && q.state === "running");
+  picker.marks(j.parts.map((p) => ({ start: p.start, busy: ["queued", "running"].includes(p.state), bad: lost(p) ? p.message : p.state === "done" && !p.rallies ? "沒有找到完整的來回。" : "", hits: p.rallies === 1 && p.shots })));
+  picker.whole({ on: j.whole, part: run?.progress, watch: j.parts.filter(good).length > 1 }); picker.paint(); $("#begin").disabled = ["running", "queued"].includes(part(picker.list[picker.now])?.state);
+}
 $("#choose").addEventListener("click", () => setTimeout(marks)); $("#choose").addEventListener("keyup", marks); $("#choose").addEventListener("pointerup", () => setTimeout(marks));
 $("#begin").onclick = async () => {
-  const p = part(picker.list[picker.now]); if (p?.state === "done") return void (location.href = `/r/${p.id}/`);
+  const p = part(picker.list[picker.now]); if (p && good(p)) return void (location.href = `/r/${p.id}/`);
   $("#oops").hidden = true; look.pause();
   try { const j = await api(`/api/jobs/${held.id}/pick`, { start: +picker.a.toFixed(2), end: +picker.b.toFixed(2) }); watching.add(j.id); await refresh(); if (picker.now >= 0) picker.again(); marks(); $("#now").scrollIntoView({ behavior: "smooth", block: "start" }); }
-  catch (x) { $("#oops").hidden = false; $("#oops").textContent = x.message; }
+  catch (x) { sorry(x); }
 };
 /** 右邊有東西在忙的時候，紀錄和說明移到表單下面 */
 const wide = matchMedia("(min-width:900px)"); function place() { const to = wide.matches && !($("#now").hidden && $("#choose").hidden) ? $("#left") : $("#right"); if ($("#past").parentNode !== to) to.append($("#past"), $("#tips")); }
@@ -254,29 +269,39 @@ wide.addEventListener("change", place);
 // ---- 進度與紀錄
 const LISTEN = [["download", "下載小檔"], ["listen", "聽擊球聲"], ["choose", "選回合"]];
 const STEPS = [["download", "下載"], ["track", "球與球員"], ["pose", "動作骨架"], ["decode", "還原球路"], ["done", "完成"]], SAY = { listen: "正在聽擊球聲，找出每個回合", done: "正在整理結果", download: "正在下載影片", track: "正在找出球場線、球和球員", pose: "正在重建每位球員的動作", decode: "正在用物理和規則解出 3D 球路" };
-let shown = null, flip = 0, timer = 0, watching = new Set(), keep = "";
-const DONE = (j) => { const r = j.result || {}, c = []; if (r.rallies === 0) return "沒有找到完整的來回"; if (r.rallies > 1 || !j.parent) c.push(`<span class="n">${r.rallies}</span> 回合`); c.push(`<span class="n">${r.shots}</span> 拍`); if (r.top_mph) c.push(`最快 <span class="n">${Math.round(r.top_mph * 1.609)}</span> km/h`); return c.join("　"); };
+let shown = null, flip = 0, timer = 0, watching = new Set(), swept = new Set(), keep = ""; // swept：在這一頁看著它做整場分析的長影片
+/** 長影片做好了幾個回合 */
+const tally = (j) => { const ok = j.parts.filter(good), top = Math.max(0, ...ok.map((p) => p.top_mph || 0)); return { ok: ok.length, rallies: ok.reduce((n, p) => n + p.rallies, 0), shots: ok.reduce((n, p) => n + p.shots, 0), top, bad: j.parts.filter((p) => lost(p) || (p.state === "done" && !p.rallies)).length }; };
+const kmh = (mph) => Math.round(mph * 1.609);
+const DONE = (j) => { const r = j.result || {}, c = []; if (r.rallies === 0) return "沒有找到完整的來回"; if (r.rallies > 1 || !j.parent) c.push(`<span class="n">${r.rallies}</span> 回合`); c.push(`<span class="n">${r.shots}</span> 拍`); if (r.top_mph) c.push(`最快 <span class="n">${kmh(r.top_mph)}</span> km/h`); return c.join("　"); };
+
+const LONGDONE = (j) => { const t = tally(j); return `${j.whole ? "整場分析中，完成" : "已分析"} <span class="n">${t.ok}</span>${j.rallies ? ` / <span class="n">${j.rallies}</span>` : ""} 個回合${t.top ? `　最快 <span class="n">${kmh(t.top)}</span> km/h` : ""}`; };
 
 function running(j) {
-  const box = $("#now"), long = j.length > 0, steps = (long ? LISTEN : STEPS).filter(([k]) => k !== "download" || j.source === "link" && (j.stage === "download" || !j.file)), at = steps.findIndex(([k]) => k === j.stage), mode = `run${steps.length}`;
+  const up = j.parent && jobs.find((q) => q.id === j.parent), sweep = up?.whole ? up : null, box = $("#now"), long = j.length > 0, steps = (long ? LISTEN : STEPS).filter(([k]) => k !== "download" || j.source === "link" && (j.stage === "download" || !j.file)), at = steps.findIndex(([k]) => k === j.stage), mode = `run${steps.length}${sweep ? "all" : ""}`;
   if (shown !== j.id || box.dataset.s !== mode) {
     shown = j.id; box.dataset.s = mode; flip = 0; box.hidden = false;
-    box.innerHTML = `<div class="view"><img alt=""><img alt=""><div class="scan"></div><p></p></div><div class="pb"><i style="width:0"></i></div><div class="row"><div class="pr"><span class="n"></span><span></span></div><button class="lnk" data-do="cancel" data-id="${j.id}">取消</button></div><ol class="steps">${steps.map(([, n]) => `<li>${n}</li>`).join("")}</ol>`;
+    box.innerHTML = `<div class="view"><img alt=""><img alt=""><div class="scan"></div><p></p></div><div class="pb"><i style="width:0"></i></div><div class="row"><div class="pr"><span class="n"></span><span></span></div><button class="lnk" ${sweep ? `data-do="stop" data-id="${sweep.id}">停下來` : `data-do="cancel" data-id="${j.id}">取消`}</button></div><ol class="steps">${steps.map(([, n]) => `<li>${n}</li>`).join("")}</ol>${sweep ? '<p class="note" data-k="all"></p>' : ""}`;
   }
-  $(".view p", box).textContent = j.state === "queued" ? "排隊中，等前一支影片分析完" : long && j.stage === "download" ? `${j.length > 1 ? `${mmss(j.length)} 的長影片，` : ""}先下載一份小的來找回合` : SAY[j.stage] || (j.source === "link" ? "正在讀取影片資料" : "準備中"); $(".pb i", box).style.width = `${100 * j.progress}%`; $(".pr .n", box).textContent = `${Math.round(100 * j.progress)}%`;
+  if (sweep) { swept.add(sweep.id); const t = tally(sweep); $("[data-k=all]", box).innerHTML = `整場分析：完成 <span class="n">${t.ok}</span> / <span class="n">${sweep.rallies}</span> 個回合${t.bad ? `，${t.bad} 個沒有成功` : ""}。${held?.id === sweep.id ? "" : `<button class="lnk" data-do="hold" data-id="${sweep.id}">看清單</button>`}`; }
+  $(".view p", box).innerHTML = j.state === "queued" ? "排隊中，等前一支影片分析完" : long && j.stage === "download" ? `${j.length > 1 ? `${mmss(j.length)} 的長影片，` : ""}先下載一份小的來找回合` : (up ? `<span class="n">${mmss(j.start)}</span> 的回合：` : "") + (SAY[j.stage] || (j.source === "link" ? "正在讀取影片資料" : "準備中")); $(".pb i", box).style.width = `${100 * j.progress}%`; $(".pr .n", box).textContent = `${Math.round(100 * j.progress)}%`;
   const rest = j.progress > 0.06 && j.elapsed > 6 ? (j.elapsed / j.progress) * (1 - j.progress) : 0; $(".pr span:last-child", box).textContent = rest ? `大約還要 ${about(rest)}` : esc(j.title || "");
-  $(".steps", box).childNodes.forEach((li, i) => { li.className = i < at ? "ok" : i === at ? "on" : ""; }); document.title = `${Math.round(100 * j.progress)}% 分析中`;
-  if (j.previews) { // 輪流播放已經有的預覽圖
-    const im = box.querySelectorAll(".view img"), k = flip % j.previews, a = im[flip % 2], b = im[(flip + 1) % 2]; flip++; const src = `/r/${j.id}/preview${k}.jpg`;
+  $(".steps", box).childNodes.forEach((li, i) => { li.className = i < at ? "ok" : i === at ? "on" : ""; }); document.title = sweep ? `${tally(sweep).ok}/${sweep.rallies} 整場分析中` : `${Math.round(100 * j.progress)}% 分析中`;
+  if (j.previews || up) { // 輪流播放已經有的預覽圖；還沒有的時候，先放這一段影片的畫面
+    const im = box.querySelectorAll(".view img"), k = flip % (j.previews || 1), a = im[flip % 2], b = im[(flip + 1) % 2]; flip++; const src = j.previews ? `/r/${j.id}/preview${k}.jpg` : still(up, (j.start + j.end) / 2, 540);
     if (a.getAttribute("src") !== src) { a.onload = () => { a.classList.add("on"); b.classList.remove("on"); }; a.src = src; } else { a.classList.add("on"); b.classList.remove("on"); }
   }
 }
 function finished(j) {
-  const box = $("#now"), r = j.result || {}; shown = j.id; if (box.dataset.s === "end" + j.id) return; box.dataset.s = "end" + j.id; box.hidden = false; document.title = "分析完成";
+  const box = $("#now"), r = j.result || {}, up = j.parent && jobs.find((q) => q.id === j.parent), t = up && tally(up), key = `end${j.id}${t ? `,${t.ok}` : ""}`; shown = j.id; if (box.dataset.s === key) return; box.dataset.s = key; box.hidden = false; document.title = "分析完成";
   if (j.state !== "done") { box.innerHTML = `<h2>${j.state === "canceled" ? "已取消" : "這支影片沒有分析成功"}</h2><p class="bad" style="margin-top:0">${esc(j.message)}</p><button class="go" data-do="retry" data-id="${j.id}">再試一次</button>`; return; }
-  const cell = (v, u, n) => `<div><span class="n">${v}${u ? `<small>${u}</small>` : ""}</span><span>${n}</span></div>`;
+  const cell = (v, u, n) => `<div><span class="n">${v}${u ? `<small>${u}</small>` : ""}</span><span>${n}</span></div>`, more = `<button class="lnk" style="display:block;margin:6px auto 0" data-do="hold" data-id="${j.parent}">`;
+  if (up && swept.has(up.id) && t.ok > 1) { // 整場做完了（或停在這裡）
+    box.innerHTML = `<a class="view" style="display:block" href="/r/${up.id}/" aria-label="看整場的 3D 回放"><img class="on" alt="" src="${still(up, up.still, 540)}"><p><strong>${esc(up.title)}</strong></p></a>
+    <div class="stats">${cell(t.rallies, "", "回合")}${cell(t.shots, "", "總拍數")}${cell(t.top ? kmh(t.top) : "—", "km/h", "最快球速")}</div>${t.bad ? `<p class="note">有 ${t.bad} 個回合沒有分析成功，沒有算進去。</p>` : ""}<a class="go" href="/r/${up.id}/">看整場</a>${more}回合清單</button>`; return;
+  }
   box.innerHTML = `<a class="view" style="display:block" href="/r/${j.id}/" aria-label="觀看 3D 回放">${j.previews ? `<img class="on" alt="" src="/r/${j.id}/preview${j.previews - 1}.jpg">` : ""}<p><strong>${esc(j.title)}</strong></p></a>
-    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? Math.round(r.top_mph * 1.609) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}${j.parent && jobs.some((q) => q.id === j.parent) ? `<button class="lnk" style="display:block;margin:6px auto 0" data-do="hold" data-id="${j.parent}">分析另一個回合</button>` : ""}`;
+    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? kmh(r.top_mph) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}${t?.ok > 1 ? `<a class="alt" href="/r/${up.id}/">看整場<small>${t.ok} 個回合</small></a>` : ""}${up ? `${more}分析另一個回合</button>` : ""}`;
 }
 function when(t) { const d = new Date(t * 1000), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; }
 async function refresh() {
@@ -286,15 +311,15 @@ async function refresh() {
   const top = live.find((j) => j.state === "running") || live[0], last = !top && jobs.find((j) => watching.has(j.id) && j.state !== "choose");
   if (top) running(top); else if (last) finished(last); else { $("#now").hidden = true; $("#now").dataset.s = ""; shown = null; }
   if (held && !jobs.some((j) => j.id === held.id)) release(); const due = jobs.find((j) => j.state === "choose" && watching.has(j.id) && !seen.has(j.id)); if (due) document.title = "選一個回合", hold(due.id); marks(); place();
-  const rest = jobs.filter((j) => j !== top && j !== last && j.id !== held?.id), html = rest.map((j) => {
+  const rest = jobs.filter((j) => j !== top && j !== last && j.id !== held?.id && !(j.state === "done" && jobs.some((q) => q.id === j.parent))), html = rest.map((j) => { // 做好的回合收在長影片那一筆裡
     const ok = j.state === "done", wait = j.state === "queued" || j.state === "running", ask = j.state === "choose", tag = ok ? "a" : ask ? "button" : "div";
-    return `<div class="item ${ok || wait || ask ? "" : "er"}"><div class="im" ${ask ? `style="background-image:url('${still(j, j.still, 160)}')"` : j.previews ? `style="background-image:url(/r/${j.id}/preview${j.previews - 1}.jpg)"` : ""}></div><${tag} class="main" ${ok ? `href="/r/${j.id}/"` : ask ? `data-do="hold" data-id="${j.id}"` : ""}><strong>${esc(j.title || j.url)}</strong><small>${ok ? DONE(j) : ask ? (j.rallies ? `長影片，<span class="n">${j.rallies}</span> 個回合可以選` : "長影片，還沒選要分析哪一段") : wait ? "排隊中" : esc(j.message)}</small><small>${j.parent ? `影片 ${mmss(j.start)}，` : ""}${when(j.created)}</small></${tag}><button class="x" data-do="delete" data-id="${j.id}" aria-label="刪除"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></button></div>`;
+    return `<div class="item ${ok || wait || ask ? "" : "er"}"><div class="im" ${ask ? `style="background-image:url('${still(j, j.still, 160)}')"` : j.previews ? `style="background-image:url(/r/${j.id}/preview${j.previews - 1}.jpg)"` : ""}></div><${tag} class="main" ${ok ? `href="/r/${j.id}/"` : ask ? `data-do="hold" data-id="${j.id}"` : ""}><strong>${esc(j.title || j.url)}</strong><small>${ok ? DONE(j) : ask ? (j.parts.length ? LONGDONE(j) : j.rallies ? `長影片，<span class="n">${j.rallies}</span> 個回合可以選` : "長影片，還沒選要分析哪一段") : wait ? "排隊中" : esc(j.message)}</small><small>${j.parent ? `影片 ${mmss(j.start)}，` : ""}${when(j.created)}</small></${tag}><button class="x" data-do="delete" data-id="${j.id}" aria-label="刪除"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></button></div>`;
   }).join(""); if (html !== keep) { keep = html; $("#list").innerHTML = html; } $("#past").hidden = !rest.length; $("#tips").hidden = rest.length > 2;
   timer = setTimeout(refresh, document.hidden ? 5000 : live.length ? 1200 : 8000);
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-do]"); if (!b) return; const { do: act, id } = b.dataset; if (act === "hold") return void hold(id);
-  if (act === "delete" && !b.dataset.sure) { b.dataset.sure = 1; const was = b.innerHTML; b.textContent = "刪除？"; b.style.color = "#ffb3a6"; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.innerHTML = was; b.style.color = ""; } }, 3000); return; }
+  if (act === "delete" && !b.dataset.sure) { b.dataset.sure = 1; const was = b.innerHTML; b.textContent = jobs.find((j) => j.id === id)?.parts?.length ? "連同回合刪除？" : "刪除？"; b.style.color = "#ffb3a6"; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.innerHTML = was; b.style.color = ""; } }, 3000); return; }
   if (act === "delete") watching.delete(id), held?.id === id && release(); b.disabled = true; try { await api(`/api/jobs/${id}/${act}`, {}); } catch (x) { fail(x); } keep = ""; $("#now").dataset.s = ""; refresh();
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

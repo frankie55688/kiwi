@@ -263,4 +263,4 @@ def write_events_csv(result: dict, path: str):
             for s in r["shots"]:
                 d = {**s, "player": names.get(s["player"], s["player"]), "contact_x": s["contact"][0], "contact_y": s["contact"][1],
                      "contact_z": s["contact"][2], "landing_x": s["landing"] and s["landing"][0], "landing_y": s["landing"] and s["landing"][1]}
-                w.writerow([ri] + ["" if d[k] is None else d[k] for k in CSV_FIELDS])
+                w.writerow([ri] + ["" if d.get(k) is None else d[k] for k in CSV_FIELDS])

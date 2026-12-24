@@ -225,17 +225,19 @@ def identify(parts: list[dict]) -> list[dict]:
 
 
 # ---------------------------------------------------------------- 3. 合併
-def merge(results: list[dict], at: list[float] | None = None, order: list[int] | None = None, title: str = "", found: int | None = None) -> dict:
+def merge(results: list[dict], at: list[float] | None = None, order: list[int] | None = None, title: str = "", found: int | None = None, ids: list[str] | None = None) -> dict:
     """幾段分析結果 → 一份。
 
     at：每一段從整支影片的第幾秒開始（預設用各自的 meta.source.start_s；分段下載的影片要另外給）。
     order：每一段是影片裡找到的第幾個回合（用來判斷中間有沒有漏掉的回合）。found：影片裡總共找到幾個回合。
+    ids：每一段的代號，原樣寫進 meta.match.parts[k].id（合併後照時間排，沒有回合的段落會去掉）。
     """
     at = [r["meta"]["source"]["start_s"] for r in results] if at is None else list(at)
     order = [None] * len(results) if order is None else list(order)
     todo = sorted((k for k in range(len(results)) if results[k]["rallies"]), key=lambda k: at[k] + results[k]["rallies"][0]["start_t"])
     if not todo:
         return {**copy.deepcopy(results[0]), "meta": {**copy.deepcopy(results[0]["meta"]), "title": title or results[0]["meta"]["title"]}} if results else {}
+    ids = [ids[k] if ids else None for k in todo]
     parts, at, order = [copy.deepcopy(results[k]) for k in todo], [float(at[k]) for k in todo], [order[k] for k in todo]
     who = identify(parts)
     seen = [(_Seen(r, p), w["map"].get(p["id"])) for r, w in zip(parts, who) for p in r["players"]]
@@ -248,7 +250,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
     out = {"rallies": [], "ball": [], "player_tracks": {str(i): [] for i in sorted(teams)}}
     bodies, cams, cuts, shown, moves, info = {i: {"hand": {}, "scale": [], "parts": []} for i in teams}, [], [], [], [], []
     shaky, base = any(r["meta"].get("moves") for r in parts), parts[0]["meta"]
-    for r, w, t0, nth in zip(parts, who, at, order):
+    for r, w, t0, nth, tag in zip(parts, who, at, order, ids):
         m, name, own = r["meta"], w["map"], r["meta"]["fps"]
         if not r["rallies"]:
             continue
@@ -291,7 +293,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         out["ball"] += [{**b, "rally": b["rally"] + first, "t0": round(b["t0"] + t0, 4), "t1": round(b["t1"] + t0, 4)} for b in r["ball"]]
         src = m["source"]
         info.append({"at": round(t0, 3), "rallies": [first, len(r["rallies"])], "turned": w["turned"], "unsure": w["unsure"],
-                     **({} if nth is None else {"order": nth}), **({} if abs(src["start_s"] - t0) < 1e-3 else {"file_s": round(src["start_s"], 3)})})
+                     **({} if nth is None else {"order": nth}), **({} if tag is None else {"id": tag}), **({} if abs(src["start_s"] - t0) < 1e-3 else {"file_s": round(src["start_s"], 3)})})
     rallies = out["rallies"]
     _score(rallies, info)
     looks = {i: _Known([s for s, j in seen if j == i], [np.zeros(3)] * len(seen)).wear for i in teams}

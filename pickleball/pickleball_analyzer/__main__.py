@@ -4,6 +4,7 @@
   python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
   python -m pickleball_analyzer rallies VIDEO                             # 長影片：聽擊球聲，列出每個回合在哪裡
   python -m pickleball_analyzer analyze VIDEO --rally 3 -o out/           # 只分析第 3 個回合（longest = 最長的）
+  python -m pickleball_analyzer analyze VIDEO --rally all -o out/         # 整場：每個回合都分析，合併成一份（中斷了再執行一次會接著做）
   python -m pickleball_analyzer synth out.mp4 --gt out.json
   python -m pickleball_analyzer evaluate            # 合成影片 → 分析 → 與標準答案比對
   python -m pickleball_analyzer evaluate --matches 24   # 只評估 3D 重建，一次很多場
@@ -49,6 +50,8 @@ def cmd_analyze(a):
             if not a.progress:
                 print("找回合中…")
             clip, found = survey(a.video, a.out, start, **get, always=bool(a.rally), know=lambda title, n: note({"long": n, "title": title}))
+        if found and a.rally == "all":
+            return _whole(a, clip, found, get, court=court, detector=a.detector, names=names, focal=a.focal, fps=a.fps, annotate=a.annotate)
         if found and not a.rally:  # 給網頁服務：太長了，先問要哪一段
             return note({"choose": {"file": clip.path, "full": clip.full, "length": found.length, "rallies": found.rallies, "deaf": found.deaf, "at": found.at}})
         if found:
@@ -70,6 +73,53 @@ def cmd_analyze(a):
     except (RuntimeError, ValueError) as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
         sys.exit(str(e))
     _print_summary(res)
+
+
+def _whole(a, clip, found, get: dict, **how):
+    """整場：一個接一個分析每個回合，再合併成一份。做過的不重做，所以中斷了可以接著做。"""
+    from .fetch import Clip, FetchError
+    from .intake import take
+    from .match import merge
+    from .pipeline import analyze, write_events_csv
+    from .viewer import write_viewer
+
+    if not found.rallies:
+        found.pick("1")  # 說明為什麼沒有
+    size, n, title = os.path.getsize(clip.path) if clip.full else 0, len(found.rallies), a.title or clip.title or os.path.splitext(os.path.basename(clip.path))[0]
+    print(f"找到 {n} 個回合，一個接一個分析。")
+    results, at, order = [], [], []
+    for i, r in enumerate(found.rallies):
+        folder = os.path.join(a.out, "rallies", f"{i + 1:03d}")
+        start, end, note, path = max(0.0, r["start"]), min(r["end"], found.length), os.path.join(folder, "part.json"), os.path.join(folder, "replay.json")
+        key = {"video": a.video, "size": size, "start": start, "end": end}
+        try:
+            with open(note, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        if {k: old.get(k) for k in key} != key or not os.path.isfile(path):
+            print(f"\n第 {i + 1}/{n} 個回合，{_clock(r['first'])} 開始，約 {r['hits']} 拍")
+            try:
+                piece = Clip(clip.path, title, clip.url, 0.0, start, end) if clip.full else take(a.video, folder, start, end, **get)
+                analyze(piece.path, out_dir=folder, start=piece.start, end=piece.end, title=title, **how)
+            except (FetchError, RuntimeError, ValueError) as e:
+                print(f"  跳過這個回合：{e}")
+                continue
+            old = {**key, "cut": piece.start}
+            with open(note, "w", encoding="utf-8") as f:
+                json.dump(old, f, ensure_ascii=False)
+        with open(path, encoding="utf-8") as f:
+            res = json.load(f)
+        results.append(res), at.append(start + res["meta"]["source"]["start_s"] - old["cut"]), order.append(i)
+    if not any(r["rallies"] for r in results):
+        sys.exit("每個回合都沒有分析成功。請確認畫面看得到整個球場。")
+    res = merge(results, at, order, title, n)
+    with open(os.path.join(a.out, "replay.json"), "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, separators=(",", ":"))
+    write_events_csv(res, os.path.join(a.out, "shots.csv"))
+    write_viewer(res, os.path.join(a.out, "viewer.html"))
+    _print_summary(res)
+    print(f"\n整場的 3D 回放：{os.path.join(a.out, 'viewer.html')}")
 
 
 def _clock(s: float) -> str:
@@ -95,7 +145,7 @@ def cmd_rallies(a):
     for i, r in enumerate(found.rallies, 1):
         print(f"  {i:3d}   {_clock(r['first']):>6} – {_clock(r['last'])}   約 {r['hits']} 拍")
     if found.rallies:
-        print(f"\n分析其中一個：python -m pickleball_analyzer analyze {a.video if ' ' not in a.video else repr(a.video)} --rally 1 -o out/")
+        print(f"\n分析其中一個：python -m pickleball_analyzer analyze {a.video if ' ' not in a.video else repr(a.video)} --rally 1 -o out/（全部：--rally all）")
 
 
 def _teller(folder: str) -> tuple[dict, object]:
@@ -182,7 +232,7 @@ def main(argv=None):
     s.add_argument("video", help="影片檔或影片連結")
     s.add_argument("--start", help="只分析一段：起點（例 1:20）")
     s.add_argument("--end", help="終點（例 1:50）")
-    s.add_argument("--rally", metavar="N", help="長影片：先聽擊球聲找出每個回合，只分析第 N 個；longest = 最長的那個")
+    s.add_argument("--rally", metavar="N", help="長影片：先聽擊球聲找出每個回合，只分析第 N 個；longest = 最長的那個；all = 全部，合併成一場")
     s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
     s.add_argument("--corners", help="球場四角影像座標：遠左;遠右;近右;近左，例如 \"493,265;787,265;1018,681;262,681\"；預設自動找")
     s.add_argument("-o", "--out", default="out")

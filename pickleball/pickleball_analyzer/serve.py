@@ -4,6 +4,7 @@
   python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能開（掃終端機裡的 QR code）
 
 長影片（整場比賽）先聽擊球聲列出每個回合，在網頁上點一個，才分析（貼連結的話也才下載）那一段。
+按「分析全部」就一個接一個做完，做好的回合隨時可以合起來看成一場比賽（/r/<長影片>/）。
 
 只用標準函式庫。每支影片在獨立的行程裡分析：可以隨時取消，出錯也不會影響網頁。結果都留在自己的電腦上。
 """
@@ -63,6 +64,8 @@ class Job:
     deaf: str = ""  # 為什麼聽不到："silent" | "ffmpeg"
     at: float | None = None  # 連結指定從第幾秒開始
     full: bool = True  # file 就是最好的畫質；False：只是找回合用的小檔
+    whole: bool = False  # 整場分析中：沒有別的事，就接著分析這支長影片的下一個回合
+    made: str = ""  # 合併好的那一份（replay.json）是由哪幾段做成的
 
 
 class Jobs:
@@ -71,16 +74,20 @@ class Jobs:
     def __init__(self, root: str, cookies: str | None = None):
         self.root, self.cookies = os.path.abspath(root), cookies
         os.makedirs(self.root, exist_ok=True)
-        self.lock, self.todo, self.jobs, self.process = threading.RLock(), queue.Queue(), {}, {}
+        self.lock, self.todo, self.jobs, self.process, self.joining = threading.RLock(), queue.Queue(), {}, {}, threading.Lock()
         for name in sorted(os.listdir(self.root)):
             try:
                 with open(self.path(name, "job.json"), encoding="utf-8") as f:
                     job = Job(**json.load(f))
             except (OSError, ValueError, TypeError):
                 continue
-            if job.state in ("queued", "running"):
-                job.state, job.message = "error", "上次分析到一半時服務被關掉了，請再試一次。"
             self.jobs[job.id] = job
+        for job in self.jobs.values():
+            if job.state in ("queued", "running"):
+                if job.parent in self.jobs and self.jobs[job.parent].whole:  # 整場分析到一半：從這個回合接著做
+                    self.start(job)
+                else:
+                    job.state, job.message = "error", "上次分析到一半時服務被關掉了，請再試一次。"
         threading.Thread(target=self._work, daemon=True).start()
 
     def path(self, job_id: str, *parts: str) -> str:
@@ -113,33 +120,88 @@ class Jobs:
         self.todo.put(job.id)
 
     def pick(self, job: Job, start: float, end: float) -> Job:
-        """分析長影片裡的一段。同一段已經有了，就不再算一次。"""
+        """分析長影片裡的一段。同一段已經有了，就不再算一次。整場分析中也可以插隊：這一段會是下一個。"""
         with self.lock:
-            for j in self.jobs.values():
-                if j.parent == job.id and abs(j.start - start) < 0.5 and abs(j.end - end) < 0.5 and j.state not in ("error", "canceled"):
-                    return j
-        part = self.new(title=job.title, source=job.source, url=job.url, start=start, end=end, parent=job.id)
-        if job.full and job.file:  # 手上的檔案就能分析：共用同一個檔案，不佔兩倍空間
-            here, name = self.path(job.id, job.file), "video" + os.path.splitext(job.file)[1]
-            try:
-                os.link(here, self.path(part.id, name))
-            except OSError:  # 有些檔案系統不支援
-                shutil.copy2(here, self.path(part.id, name))
-            self.set(part, file=name)
+            for j in self.parts(job):
+                if abs(j.start - start) < 0.5 and abs(j.end - end) < 0.5:
+                    if j.state not in ("error", "canceled"):
+                        return j
+                    self.remove(j)  # 上次沒成功：重來
+        file = os.path.join("..", job.id, job.file) if job.full and job.file else ""  # 手上的檔案就能分析：共用同一個檔案，不佔兩倍空間
+        part = self.new(title=job.title, source=job.source, url=job.url, file=file, start=start, end=end, parent=job.id)
         self.start(part)
         return part
+
+    # ---------------------------------------------------------------- 整場分析
+    def parts(self, job: Job) -> list[Job]:
+        """從這支長影片裡選出來的每一段，照時間排。"""
+        with self.lock:
+            return sorted((j for j in self.jobs.values() if j.parent == job.id), key=lambda j: j.start)
+
+    def sweep(self, job: Job, on: bool):
+        """整場分析：一個接一個，把還沒分析的回合都做完；或者停下來（做好的都留著）。"""
+        with self.lock:
+            self.set(job, whole=on)
+            for j in self.parts(job):
+                if j.state in (("error", "canceled") if on else ("queued", "running")):  # 失敗過的再給一次機會
+                    self.remove(j)
+        self.todo.put("")  # 背景執行緒可能正閒著
+
+    def _more(self):
+        """排隊的都做完了：有在整場分析的話，換下一個還沒做的回合。"""
+        with self.lock:
+            for job in sorted((j for j in self.jobs.values() if j.whole), key=lambda j: j.created):
+                tried = [j.start for j in self.parts(job)]
+                r = next((r for r in job.rallies or [] if all(abs(max(0.0, r["start"]) - t) >= 0.6 for t in tried)), None)
+                if r:
+                    return self.pick(job, max(0.0, r["start"]), min(r["end"], job.length))
+                self.set(job, whole=False)
+
+    def joined(self, job: Job) -> tuple[dict, list[Job]] | None:
+        """這支長影片裡分析好的回合合併成一場：(結果, 每一段是哪個工作)。有新的回合才重做，不然用上次存好的。"""
+        from . import match
+        from .pipeline import write_events_csv
+
+        done = [j for j in self.parts(job) if j.state == "done" and j.result and j.result.get("rallies")]
+        if not done:
+            return None
+        with self.joining:
+            path, key = self.path(job.id, "replay.json"), " ".join(j.id for j in done)
+            if job.made == key and os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    result = json.load(f)
+            else:
+                results = []
+                for j in done:
+                    with open(self.path(j.id, "replay.json"), encoding="utf-8") as f:
+                        results.append(json.load(f))
+                at = [j.start + r["meta"]["source"]["start_s"] - (j.cut or [j.start])[0] for j, r in zip(done, results)]
+                nth = [next((i for i, r in enumerate(job.rallies or []) if abs(max(0.0, r["start"]) - j.start) < 0.6), None) for j in done]
+                result = match.merge(results, at, nth, job.title, len(job.rallies or []) or None, [j.id for j in done])
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
+                os.replace(path + ".tmp", path)
+                write_events_csv(result, self.path(job.id, "shots.csv"))
+                self.set(job, made=key)
+        return result, [self.jobs.get(p["id"]) for p in result["meta"]["match"]["parts"]]
 
     def view(self, job: Job) -> dict:
         with self.lock:
             d = asdict(job)
+            if job.rallies is not None:  # 長影片：每一段做到哪裡
+                d["parts"] = [{"id": j.id, "start": j.start, "state": j.state, "message": j.message, **{k: (j.result or {}).get(k) for k in ("rallies", "shots", "top_mph")}} for j in self.parts(job)]
         d["position"] = sum(1 for j in self.jobs.values() if j.state == "queued" and j.created < job.created) if job.state == "queued" else 0
         d["elapsed"] = round((job.ended or time.time()) - job.began, 1) if job.began else 0.0
         return d
 
     def listing(self) -> list[dict]:
+        """清單：每支影片一筆。長影片裡選出來的那些段收在它的 parts 裡，另外只列正在忙的和剛做完的。"""
         with self.lock:
             jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
-        out = [self.view(j) for j in jobs[:100]]
+            under = [j for j in jobs if j.parent in self.jobs]
+            fresh = {j.parent: j.id for j in sorted(under, key=lambda j: j.ended or 0.0) if j.ended}  # 每支長影片最後做完的那一段
+            jobs = [j for j in jobs if j.parent not in self.jobs][:100] + [j for j in under if j.state in ("queued", "running") or j.id in fresh.values()]
+        out = [self.view(j) for j in sorted(jobs, key=lambda j: -j.created)]
         for d in out:  # 清單會一直重新整理：回合只說有幾個，要看再問那一筆
             long = max(d["rallies"] or [], key=lambda r: r["hits"], default=None)
             d["still"] = (long["first"] + long["last"]) / 2 if long else d["length"] / 2  # 代表圖用第幾秒的畫面
@@ -156,14 +218,19 @@ class Jobs:
             _stop(p)
 
     def remove(self, job: Job):
-        self.cancel(job)
+        """刪掉。長影片連同從裡面選出來的每一段一起。"""
         with self.lock:
+            for j in self.parts(job):
+                self.remove(j)
+            self.cancel(job)
             self.jobs.pop(job.id, None)
         shutil.rmtree(self.path(job.id), ignore_errors=True)
 
     # ---------------------------------------------------------------- 背景執行緒
     def _work(self):
         while True:
+            if self.todo.empty():  # 自己點的先做
+                self._more()
             job = self.jobs.get(self.todo.get())
             if job is None or job.state != "queued":
                 continue
@@ -390,6 +457,8 @@ class Handler(BaseHTTPRequestHandler):
             if m := re.fullmatch(r"at-(\d+)\.jpg", name):
                 return self._still(job, int(m[1]) / 1000, parse_qs(url.query).get("h", ["160"])[0])
             if name in ("replay.json", "shots.csv"):
+                if job.rallies is not None:
+                    self.jobs.joined(job)
                 return self._file(self.jobs.path(job.id, name), download=f"{job.id}-{name}")
             if re.fullmatch(r"preview\d+\.jpg", name):
                 return self._file(self.jobs.path(job.id, name))
@@ -411,12 +480,21 @@ class Handler(BaseHTTPRequestHandler):
     def _replay(self, job: Job):
         from .viewer import render_viewer
 
+        more, back = None, "/"
         try:
-            with open(self.jobs.path(job.id, "replay.json"), encoding="utf-8") as f:
-                result = json.load(f)
+            if job.rallies is not None:  # 長影片：分析好的回合合起來看
+                result, parts = self.jobs.joined(job) or (None, [])
+                if not parts:
+                    return self._error(404, "這支影片的回合都還沒有分析好")
+                video = "video" if job.full else [f"/r/{j.id}/video" if j else None for j in parts]  # 貼連結的：每一段是各自下載的檔案
+                back, more = f"/#{job.id}", {"url": f"/api/jobs/{job.id}", "have": len(parts)}
+            else:
+                with open(self.jobs.path(job.id, "replay.json"), encoding="utf-8") as f:
+                    result = json.load(f)
+                video, back = "video" if job.file else None, f"/#{job.parent}" if job.parent in self.jobs.jobs else "/"
         except OSError:
             return self._error(404, "這支影片還沒有分析完")
-        self._send(200, render_viewer(result, video="video" if job.file else None, back=f"/#{job.parent}" if job.parent in self.jobs.jobs else "/").encode(), "text/html; charset=utf-8")
+        self._send(200, render_viewer(result, video=video, back=back, more=more).encode(), "text/html; charset=utf-8")
 
     def do_POST(self):
         url = urlparse(self.path)
@@ -446,7 +524,7 @@ class Handler(BaseHTTPRequestHandler):
             job = self.jobs.new(title="", source="link", url=link, start=start, end=end)
             self.jobs.start(job)
             return self._json(self.jobs.view(job), 201)
-        if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry|pick)", path):
+        if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry|pick|all|stop)", path):
             job = self.jobs.jobs.get(m[1])
             if job is None:
                 return self._error(404, "這筆紀錄已經不在了")
@@ -458,6 +536,11 @@ class Handler(BaseHTTPRequestHandler):
                 if job.state != "choose" or start is None or end is None or start >= job.length:
                     return self._error(400, "請先選一段要分析的範圍")
                 return self._json(self.jobs.view(self.jobs.pick(job, start, min(end, job.length))), 201)
+            if m[2] in ("all", "stop"):
+                if job.state != "choose" or not job.rallies:
+                    return self._error(400, "這支影片沒有找到可以分析的回合")
+                self.jobs.sweep(job, m[2] == "all")
+                return self._json(self.jobs.view(job))
             if m[2] == "retry" and job.state in ("error", "canceled"):
                 self.jobs.start(job)
             elif m[2] != "retry":

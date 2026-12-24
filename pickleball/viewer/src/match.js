@@ -57,7 +57,7 @@ export class Match {
     return `<div class="mt"><div class="sc">${team("near")}${team("far")}</div>
       <div class="seg" role="img" aria-label="${TEAM.near}拿下 ${w.near} 個回合，${TEAM.far}拿下 ${w.far} 個${none ? `，${none} 個沒拍到結果` : ""}">${[["near", w.near], ["", none], ["far", w.far]].filter((q) => q[1]).map(([k, n]) => `<i style="flex:${n};background:${k ? `var(--${k})` : "#3b4d64"}"></i>`).join("")}</div>
       <p class="nt">上面是各拿下幾個回合，不是正式比分：匹克球只有發球方贏的回合才得分。${all.length} 個回合共 ${R.shots.length} 拍，真正在打的時間 ${lasting(m.played_s ?? sum(all.map((r) => r.end_t - r.start_t)))}。${none ? `有 ${none} 個回合沒拍到結果，沒有算進去。` : ""}</p>
-      ${m.found > all.length ? `<p class="nt">影片裡聽到 ${m.found} 個回合，這裡是已經分析好的 ${all.length} 個。</p>` : ""}${this.doubt()}
+      <div class="new" role="status">${this.news()}</div>${m.found > all.length ? `<p class="nt">影片裡聽到 ${m.found} 個回合，這裡是已經分析好的 ${all.length} 個。</p>` : ""}${this.doubt()}
       <button class="btn wide" data-a="montage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.200v13.600c0 .7.8 1.100 1.400.7l10-6.800c.5-.3.500-1.100 0-1.400l-10-6.800c-.6-.4-1.400 0-1.400.7z"/></svg>把精華做成影片</button>
       <h3>比賽走勢</h3><p class="ro" aria-live="off"></p><div class="ch" tabindex="0" role="slider" aria-label="比賽走勢：每個回合之後誰領先" aria-valuemin="1" aria-valuemax="${all.length}"></div>
       <div class="lg"><span><i style="background:var(--near)"></i>${TEAM.near}領先（往上）</span><span><i style="background:var(--far)"></i>${TEAM.far}領先（往下）</span></div>
@@ -65,6 +65,10 @@ export class Match {
       <h3>兩隊比較</h3>${this.versus()}
       <h3>每個回合</h3><div class="ls">${all.map((r) => this.row(r)).join("")}</div></div>`;
   }
+
+  /** 打開這一頁之後又分析好幾個回合 */
+  news() { return this.more ? `<button class="btn wide" data-a="more">又分析好 ${this.more} 個回合，按這裡加進來</button>` : ""; }
+  grown(n) { if (n === this.more) return; this.more = n; const e = this.ui.pane.querySelector(".new"), t = this.ui.root.querySelector("[data-tab=match]"); if (e && this.ui.tab === "match") e.innerHTML = this.news(); t.innerHTML = `整場${n ? `<i class="n">+${n}</i>` : ""}`; }
 
   /** 沒有把握的地方要講清楚 */
   doubt() {

@@ -138,3 +138,38 @@ def test_no_guessing_across_a_missing_rally(game):
     joined, apart = match.merge([a, b], order=[4, 5]), match.merge([a, b], order=[4, 7])
     assert joined["rallies"][0]["winner"] and joined["rallies"][0]["inferred"]
     assert apart["rallies"][0]["winner"] is None and "inferred" not in apart["rallies"][0]
+
+
+def test_command_line_does_every_rally_and_resumes(game, tmp_path, monkeypatch, capsys):
+    """analyze --rally all：每個回合一份，再合併；失敗的跳過；再執行一次只做還沒做好的。"""
+    from pickleball_analyzer import __main__ as cli
+    from pickleball_analyzer import intake, pipeline
+    from pickleball_analyzer.fetch import Clip
+
+    _, parts, _ = game
+    film = tmp_path / "game.mp4"
+    film.write_bytes(b"0123456789")
+    spans = [(p["meta"]["source"]["start_s"], p["meta"]["source"]["start_s"] + p["meta"]["frames"] / p["meta"]["fps"]) for p in parts]
+    found = intake.Found(Clip(str(film), "", str(film), 0.0), spans[-1][1], [{"start": a, "end": b, "first": a + 1, "last": b - 1, "hits": 6} for a, b in spans])
+    monkeypatch.setattr(intake, "survey", lambda *a, **k: (found.clip, found))
+    made, broken = [], {2}
+
+    def fake(path, out_dir, start, end, title, **_):
+        k = min(range(4), key=lambda i: abs(spans[i][0] - start))
+        made.append(k)
+        if k in broken:
+            raise RuntimeError("找不到球場")
+        (tmp_path / "out" / "rallies" / f"{k + 1:03d}").mkdir(parents=True, exist_ok=True)
+        with open(f"{out_dir}/replay.json", "w") as f:
+            json.dump(parts[k], f)
+
+    monkeypatch.setattr(pipeline, "analyze", fake)
+    run = lambda: (made.clear(), cli.main(["analyze", str(film), "--rally", "all", "-o", str(tmp_path / "out")]), json.loads((tmp_path / "out" / "replay.json").read_text()))[-1]
+    r = run()
+    assert made == [0, 1, 2, 3] and "找不到球場" in capsys.readouterr().out
+    assert len(r["rallies"]) == 3 and [p["order"] for p in r["meta"]["match"]["parts"]] == [0, 1, 3] and r["meta"]["match"]["found"] == 4 and r["meta"]["title"] == "game"
+    broken.clear()
+    r = run()
+    assert made == [2] and len(r["rallies"]) == 4 and (tmp_path / "out" / "viewer.html").stat().st_size > 500_000
+    film.write_bytes(b"another film")
+    assert run() and made == [0, 1, 2, 3]  # 換了影片：全部重做

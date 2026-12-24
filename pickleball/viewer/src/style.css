@@ -87,6 +87,7 @@ button,input{font:inherit;color:inherit}button{background:none;border:0;padding:
 .seg{display:flex;gap:2px;height:8px;margin:14px 0 10px}.seg i{border-radius:2px}.seg i:first-child{border-radius:4px 2px 2px 4px}.seg i:last-child{border-radius:2px 4px 4px 2px}
 .nt{margin-bottom:6px;color:var(--mute);font-size:13px;line-height:1.6;text-wrap:pretty}.nt.warn{color:#ecd9a6}
 .btn.wide{justify-content:center;gap:8px;width:100%;margin-top:8px}.btn.wide svg{width:20px;height:20px;fill:var(--ball)}
+.new .btn{margin:0 0 8px;background:rgba(232,255,60,.12);color:var(--ball)}.tabs i{margin-left:5px;padding:1px 6px 0;border-radius:9px;background:var(--ball);color:#141b00;font-style:normal;font-size:13px;font-weight:700}
 .ro{min-height:24px;color:#c4d2e2;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ro b{color:var(--ink)}.ro i,.lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
 .ch{height:200px;touch-action:pan-y;cursor:pointer;border-radius:6px}.ch svg{display:block}.ch text{fill:var(--mute);font-size:12px}.ch text.n{fill:var(--ink);font-size:15px}
 .lg{display:flex;flex-wrap:wrap;gap:2px 18px;margin-top:4px;color:var(--mute);font-size:13px}
