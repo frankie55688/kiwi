@@ -1,10 +1,10 @@
 // AI 教練：把這一場的數字排成文字交給 Claude，請它用中文講評。只送數字，不送影片、檔名或任何名字。
 // 講評裡的「第 12 拍」會變成按鈕，按下去影片就倒回那一拍。
 
-import { TYPE, tactics } from "./tactics.js";
+import { TEAM, TYPE, tactics } from "./tactics.js";
 
 const WHY = { winner: "致勝球", ace: "發球直接得分", net: "失誤：沒過網", out: "失誤：出界", serve_fault: "發球失誤", two_bounce_fault: "違反兩跳規則", kitchen_fault: "廚房區犯規", unknown: "結果沒拍到" };
-const MOST = 240, call = (r) => (r.meta.match ? { near: "橘隊", far: "綠隊" } : { near: "近端", far: "遠端" }); // 最多列幾拍，再多就只列回合結果；整場的隊伍不會因為換場地就變，另外取名字
+const MOST = 240; // 最多列幾拍，再多就只列回合結果
 const kmh = (v) => Math.round(v * 1.609), cm = (ft) => Math.round(ft * 30.48), m = (ft) => (ft * 0.3048).toFixed(1), sd = (v) => (v > 0 ? `±${Math.max(1, Math.round(v))}` : "");
 
 /** 球員 id 在時刻 t 的位置（呎）；沒看到就 null */
@@ -30,7 +30,7 @@ function plan(q) {
 
 /** 整場的數字 → 給模型看的文字 */
 export function sheet(r) {
-  const TEAM = call(r), ids = r.players.map((p) => +p.id), team = Object.fromEntries(r.players.map((p) => [+p.id, p.team])), out = []; let left = MOST;
+  const ids = r.players.map((p) => +p.id), team = Object.fromEntries(r.players.map((p) => [+p.id, p.team])), out = []; let left = MOST;
   out.push("【球員】"); for (const id of ids) {
     const s = r.player_stats?.[id]; if (!s?.shots) { out.push(`球員 ${id}（${TEAM[team[id]]}）：沒有擊球`); continue; }
     const kinds = Object.entries(s.shot_types).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${TYPE[k] || k} ${n}`).join("、"), bits = [`${s.shots} 拍（${kinds}）`];
@@ -59,7 +59,7 @@ export function sheet(r) {
 
 /** 第一次講評的請求。who：講給哪位球員聽（0 = 全部人） */
 export function brief(r, who = 0) {
-  const TEAM = call(r), many = r.rallies.length > 1, cite = many ? "「第 2 回合第 12 拍」" : "「第 12 拍」", mine = r.players.find((p) => +p.id === who);
+  const many = r.rallies.length > 1, cite = many ? "「第 2 回合第 12 拍」" : "「第 12 拍」", mine = r.players.find((p) => +p.id === who);
   return `你是匹克球教練，要講評${r.meta.match ? "一場" : "一段"}雙打。下面的數字是程式從影片算出來的；你看不到影片。
 
 用台灣的繁體中文，口語、直接、像在場邊跟球友說話。不要開場白，不要客套，不要誇張。${mine ? `
@@ -79,7 +79,7 @@ export function brief(r, who = 0) {
 - 「±」是誤差，差距比誤差小就不要比較。球種是程式判斷的，偶爾會錯。樣本很少時，不要說成這個人的習慣。
 - 除了上面的標題和「- 」，不要用粗體、表格、表情符號或其他標記。
 
-欄位說明：「戰術」是程式照規則整理的：掉球是從後場輕輕放進對方廚房區，抽球是從後場平平打快，丁克是在網前輕輕放進對方廚房區，先打破是丁克對打時第一個改打快球的人。球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。${r.meta.match ? "橘隊、綠隊和球員編號整場都是同一批人，中間換過場地也一樣。拿下幾個回合不等於比分：只有發球方贏的回合才得分。" : "近端是靠近鏡頭的一隊。"}
+欄位說明：「戰術」是程式照規則整理的：掉球是從後場輕輕放進對方廚房區，抽球是從後場平平打快，丁克是在網前輕輕放進對方廚房區，先打破是丁克對打時第一個改打快球的人。球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。${r.meta.match ? "橘隊、綠隊和球員編號整場都是同一批人，中間換過場地也一樣。拿下幾個回合不等於比分：只有發球方贏的回合才得分。" : "橘隊是靠近鏡頭的一隊，綠隊在對面。"}
 
 ${sheet(r)}`;
 }

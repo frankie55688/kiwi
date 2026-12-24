@@ -5,6 +5,7 @@ import { Corners } from "./corners.js";
 import { Picker } from "./picker.js";
 import { Store } from "./store.js";
 import { brief, follow, write } from "./coach.js";
+import { TEAM, TYPE, ending, tactics } from "./tactics.js";
 
 const $ = (s, e = document) => e.querySelector(s), body = document.body, still = matchMedia("(prefers-reduced-motion:reduce)").matches;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -293,10 +294,13 @@ function finish() {
   const { run, book: b, whole, own } = result, { sum } = run, one = sum.rallies === 1, w = sum.winners[0], more = own && picker.n > 45, rest = b ? Math.max(0, b.book.found - b.parts.length) : 0; view("done"); $("#poster").disabled = !result.big;
   $("#told").textContent = result.fresh ? fresh(result) : whole && !own && rest ? `還有 ${rest} 個回合沒分析。想接著做，再選一次這支影片就好。` : ""; $("#redo").hidden = !own || whole; $("#film").textContent = whole ? "精華影片" : "存成影片";
   $("#whole").hidden = !b || whole || b.parts.length < 2; $("#whole").textContent = b ? `看整場（${b.parts.length} 個回合）` : ""; $("#again").hidden = !more; $("#again").textContent = picker.list.length > 1 ? "回合清單" : "分析另一段"; $("#fresh").textContent = more ? "換一支影片" : "分析另一支影片";
-  $("#score").textContent = one ? (w ? `${sum.shots} 拍來回，${w === "near" ? "近端" : "遠端"}拿下這一分` : `${sum.shots} 拍來回`) : `${sum.rallies} 個回合，共 ${sum.shots} 拍`;
-  const cell = (v, u, n) => `<div><b>${v}${u ? `<small>${u}</small>` : ""}</b><span>${n}</span></div>`, r = JSON.parse(result.text), q = r.rallies.flatMap((x) => x.shots), net = q.map((s) => s.net_clearance_in).filter((x) => x != null && x >= 0);
+  $("#score").textContent = one ? `${sum.shots} 拍來回` : `${sum.rallies} 個回合，共 ${sum.shots} 拍`;
+  const cell = (v, u, n) => `<div><b>${v}${u ? `<small>${u}</small>` : ""}</b><span>${n}</span></div>`, r = JSON.parse(result.text), list = r.rallies.map(tactics), dinks = list.reduce((n, t) => n + t.dinks, 0), long = Math.max(0, ...list.flatMap((t) => t.exchanges.map((x) => x.count))), won = (k) => r.rallies.filter((x) => x.winner === k).length, none = r.rallies.length - won("near") - won("far"), e = list[0].end;
+  const how = e && `${e.player ?? "?"} 號${TYPE[e.type] || e.type}${e.kind === "winner" ? (e.how === "ace" ? "直接得分" : "致勝") : `${ending(e.how, r.rallies[0])}（${e.forced ? "受迫" : "非受迫"}失誤）`}`, chip = (k) => `<i style="background:var(--${k})"></i>`;
+  $("#verdict").innerHTML = !one ? `${chip("near")}${TEAM.near} ${won("near")}，${chip("far")}${TEAM.far} ${won("far")}${none ? `，${none} 個沒拍到結果` : ""}` : w ? `${chip(w)}${TEAM[w]}拿下${how ? `：${how}` : ""}` : "沒拍到怎麼結束的";
   const ear = r.meta.sound; $("#heard").hidden = !ear; if (ear) $("#heard span").textContent = (ear.heard === ear.of ? `用錄音核對過，${ear.of} 拍都聽得到擊球聲。` : `用錄音核對過，${ear.of} 拍裡聽得到 ${ear.heard} 拍的擊球聲。`) + (ear.rest ? `另外 ${ear.rest} 拍所在的回合太短或太吵，沒辦法核對。` : "");
-  $("#stats").innerHTML = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速") + (whole ? cell(["near", "far"].map((t) => r.rallies.filter((x) => x.winner === t).length).join(":"), "", "橘隊：綠隊") : cell(net.length ? Math.round(Math.min(...net) * 2.54) : "—", "cm", "最低過網")) + cell(one ? r.rallies[0].duration_s?.toFixed(0) ?? Math.round(r.rallies[0].end_t - r.rallies[0].start_t) : Math.max(...r.rallies.map((x) => x.shots.length)), one ? "秒" : "拍", one ? "這一回合" : "最長來回"); coach(r);
+  const net = Math.min(...r.rallies.flatMap((x) => x.shots.map((s) => s.net_clearance_in)).filter((x) => x != null && x >= 0)), fast = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速");
+  $("#stats").innerHTML = dinks ? cell(dinks, "拍", "丁克") + cell(long || "—", long ? "拍" : "", "最長丁克對打") + fast : fast + cell(Number.isFinite(net) ? Math.round(net * 2.54) : "—", "cm", "最低過網") + (one ? cell(Math.round(r.rallies[0].end_t - r.rallies[0].start_t), "秒", "這一回合") : cell(Math.max(...r.rallies.map((x) => x.shots.length)), "拍", "最長來回")); coach(r);
 }
 $("#open").onclick = enlarge; $("#again").onclick = next;
 

@@ -15,7 +15,7 @@ import { THIRD } from "./record.js";
 import { Films } from "./films.js";
 import { caption, tactics, third } from "../../pickleball_analyzer/web/tactics.js";
 import { css, homography } from "./warp.js";
-import { REASON, TYPE, WHY, dist, num, pmDist, pmSmall, small, speed, pm, teams, unit } from "./labels.js";
+import { REASON, TYPE, WHY, dist, num, pmDist, pmSmall, small, speed, pm, unit } from "./labels.js";
 
 const COLORS = { near: "#ff6b57", far: "#21c7b7" }, V3 = THREE.Vector3;
 const RATES = [1, 0.5, 0.25];
@@ -24,7 +24,7 @@ export async function start(data, opts = {}) {
   const root = document.getElementById("app"), R = new Replay(data), reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!R.rallies.length) { root.innerHTML = '<p style="padding:24px">這支影片裡沒有找到完整的來回。請確認畫面看得到整個球場，而且球有在打。</p>'; return null; }
   if (document.fonts && document.fonts.load) await Promise.race([Promise.all(["700 40px 'Barlow Condensed'", "600 40px 'Barlow Condensed'"].map((f) => document.fonts.load(f))), new Promise((r) => setTimeout(r, 1500))]).catch(() => 0);
-  teams(R.match); const films = new Films(R, opts, opts.embed ? (k) => parent.postMessage({ need: "clip", k }, "*") : null), eye = () => Math.max(0, dir.eye ?? R.cameraAt(S.t)); let src = films.source(R.rallies[0]); // films：每個回合的實際影片；src：這一回合在那支影片的哪裡
+  const films = new Films(R, opts, opts.embed ? (k) => parent.postMessage({ need: "clip", k }, "*") : null), eye = () => Math.max(0, dir.eye ?? R.cameraAt(S.t)); let src = films.source(R.rallies[0]); // films：每個回合的實際影片；src：這一回合在那支影片的哪裡
   const S = { t: R.rallies[0].start_t, r: null, play: false, rate: 1, hold: null, done: new Set(), shot: undefined, ended: 0, wait: 0, wipe: 0.5, video: false, ar: null, seen: null, count: 0, paths: false, resume: false, stop: false, bones: true, deep: false, full: false, view: "film", cam: "auto" }; // ar：在原影片上疊圖（主要的看法）；stop：精彩球要不要定格；bones：畫不畫骨架；deep：定格時打開成 3D；full：看完整的畫面，不推近；view：想看實際影片（film）還是 3D 動畫（3d）；cam：3D 動畫用哪個鏡頭
   const act = {
     play: () => (S.play ? pause() : play()), prev: () => step(-1), next: () => step(1), rate: () => { S.rate = RATES[(RATES.indexOf(S.rate) + 1) % 3]; ui.text("rate", S.rate === 1 ? "1×" : S.rate === 0.5 ? "½×" : "¼×"); },

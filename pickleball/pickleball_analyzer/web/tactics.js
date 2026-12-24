@@ -3,6 +3,8 @@
 
 export const TYPE = { serve: "發球", return: "接發球", drop: "掉球", drive: "抽球", dink: "丁克", "speed-up": "加速", counter: "反擊", block: "擋球", reset: "重置", volley: "截擊", lob: "高吊球", smash: "扣殺", groundstroke: "落地球" };
 export const HOW = { winner: "致勝球", ace: "發球得分", net: "掛網", out: "出界", serve_fault: "發球失誤", two_bounce_fault: "違反兩跳規則", kitchen_fault: "踩進廚房", unknown: "結果沒拍到" };
+/** 兩隊的叫法，跟畫面上塗的顏色一樣。整場比賽中間會換場地，所以不叫近端、遠端 */
+export const TEAM = { near: "橘隊", far: "綠隊" };
 /** 回合怎麼結束的；"net" 包含球根本沒碰到網子就先落在自己這邊 */
 export const ending = (reason, r) => (reason === "net" && r && !(r.nets || []).length ? "沒過網" : HOW[reason] || reason);
 

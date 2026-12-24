@@ -1,8 +1,5 @@
 import { FT, MPH } from "./replay.js";
-export { HOW as REASON, TYPE, ending } from "../../pickleball_analyzer/web/tactics.js";
-export const TEAM = { near: "近端", far: "遠端" };
-/** 整場比賽：兩隊會換場地，所以不叫近端、遠端 */
-export const teams = (match) => Object.assign(TEAM, match ? { near: "橘隊", far: "綠隊" } : { near: "近端", far: "遠端" });
+export { HOW as REASON, TEAM, TYPE, ending } from "../../pickleball_analyzer/web/tactics.js";
 export const WHY = { fastest: "全場最快", rally: "本回合最快", rest: "除發球外最快", broke: "先打破丁克", third: "第三拍", tight: "驚險過網", hands: "快手反應" };
 
 /** 單位：metric = 公制（預設）；否則英制 */

@@ -107,6 +107,7 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
 
 /* 結果 */
 [data-for=place],[data-for=done],[data-for=fail]{padding-top:16px}
+#verdict{margin-top:6px;color:#d5e0ec;font-size:16.5px;font-weight:600;line-height:1.5;text-wrap:pretty}#verdict i{display:inline-block;width:12px;height:12px;margin-right:7px;border-radius:3px;vertical-align:-1px}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:12px 0 18px}
 .stats div{padding:0 0 0 14px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border-left:0}
 .stats b{display:block;font:700 42px/1.05 var(--num);font-variant-numeric:tabular-nums}.stats b small{font-size:18px;font-weight:600;color:var(--mute);margin-left:3px}.stats span{color:var(--mute);font-size:14px}
@@ -135,10 +136,10 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
 @media (min-width:860px){
   #app{display:grid;grid-template-columns:minmax(0,1fr) 420px;height:100svh}
   #stage{height:100svh!important}#panel{overflow-y:auto;padding:0 28px 32px;background:var(--panel);border-left:1px solid var(--line)}
-  [data-for=home]{margin-top:0!important;padding-top:clamp(28px,9vh,96px)}h1{font-size:52px}[data-view=home] #stage:after{display:none}
+  [data-for=home]{margin-top:0!important;padding-top:clamp(28px,9vh,96px)}h1{font-size:47px}[data-view=home] #stage:after{display:none}
   [data-for=clip],[data-for=run],[data-for=place],[data-for=done],[data-for=fail]{padding-top:32px}
   #mark{left:24px;top:22px;font-size:23px}#cap{right:20px;top:20px}#step,.title{font-size:32px}
   #picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));max-height:min(38svh,340px);overflow:hidden auto;margin:0 0 12px;padding:2px;scrollbar-width:thin;scrollbar-color:var(--dim) transparent}#picks::-webkit-scrollbar{display:block;width:8px}
 }
-@media (min-width:1280px){#app{grid-template-columns:minmax(0,1fr) 460px}}
+@media (min-width:1280px){#app{grid-template-columns:minmax(0,1fr) 460px}h1{font-size:54px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
