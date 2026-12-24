@@ -3,7 +3,7 @@
 
 const TYPE = { serve: "發球", return: "接發球", drop: "吊球", drive: "抽球", dink: "網前小球", "speed-up": "加速", counter: "反擊", block: "擋球", reset: "化解", volley: "截擊", lob: "高吊球", smash: "扣殺", groundstroke: "落地球" };
 const WHY = { winner: "致勝球", ace: "發球直接得分", net: "失誤：沒過網", out: "失誤：出界", serve_fault: "發球失誤", two_bounce_fault: "違反兩跳規則", kitchen_fault: "廚房區犯規", unknown: "結果沒拍到" };
-const TEAM = { near: "近端", far: "遠端" }, MOST = 240; // 最多列幾拍，再多就只列回合結果
+const MOST = 240, call = (r) => (r.meta.match ? { near: "橘隊", far: "綠隊" } : { near: "近端", far: "遠端" }); // 最多列幾拍，再多就只列回合結果；整場的隊伍不會因為換場地就變，另外取名字
 const kmh = (v) => Math.round(v * 1.609), cm = (ft) => Math.round(ft * 30.48), m = (ft) => (ft * 0.3048).toFixed(1), sd = (v) => (v > 0 ? `±${Math.max(1, Math.round(v))}` : "");
 
 /** 球員 id 在時刻 t 的位置（呎）；沒看到就 null */
@@ -21,12 +21,17 @@ function where(s) {
 
 /** 整場的數字 → 給模型看的文字 */
 export function sheet(r) {
-  const ids = r.players.map((p) => +p.id), team = Object.fromEntries(r.players.map((p) => [+p.id, p.team])), out = []; let left = MOST;
+  const TEAM = call(r), ids = r.players.map((p) => +p.id), team = Object.fromEntries(r.players.map((p) => [+p.id, p.team])), out = []; let left = MOST;
   out.push("【球員】"); for (const id of ids) {
     const s = r.player_stats?.[id]; if (!s?.shots) { out.push(`球員 ${id}（${TEAM[team[id]]}）：沒有擊球`); continue; }
     const kinds = Object.entries(s.shot_types).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${TYPE[k] || k} ${n}`).join("、"), bits = [`${s.shots} 拍（${kinds}）`];
     if (s.avg_net_clearance_in != null) bits.push(`平均過網 ${Math.round(s.avg_net_clearance_in * 2.54)} 公分`); if (s.kitchen_time_pct != null) bits.push(`站在網前的時間 ${Math.round(s.kitchen_time_pct)}%`); if (s.distance_ft) bits.push(`移動 ${Math.round(s.distance_ft * 0.3048)} 公尺`);
     if (s.winners) bits.push(`致勝球 ${s.winners}`); if (s.errors) bits.push(`失誤 ${s.errors}`); out.push(`球員 ${id}（${TEAM[team[id]]}）：${bits.join("，")}`);
+  }
+  if (r.meta.match) {
+    const won = (k) => r.rallies.filter((q) => q.winner === k).length, none = r.rallies.filter((q) => !q.winner).length, { parts, found } = r.meta.match, vague = (k) => parts.filter((p) => p.unsure.includes(k)).flatMap((p) => Array.from({ length: p.rallies[1] }, (_, i) => p.rallies[0] + i + 1)).join("、");
+    out.push("", `【整場】${r.rallies.length} 個回合，${TEAM.near}拿下 ${won("near")}，${TEAM.far}拿下 ${won("far")}${none ? `，${none} 個沒拍到結果` : ""}。${found > r.rallies.length ? `影片裡總共有大約 ${found} 個回合，其他的還沒分析。` : ""}`);
+    for (const k of ["near", "far"]) if (vague(k)) out.push(`第 ${vague(k)} 回合：分不清楚${TEAM[k]}的兩個人，那幾個回合裡這一隊的球員編號可能對調。`);
   }
   r.rallies.forEach((q, i) => {
     const last = q.shots.find((s) => s.n === q.decided_by), end = q.winner ? `${TEAM[q.winner]}得分，${WHY[q.reason] || q.reason}${last ? `（第 ${last.n} 拍，球員 ${last.player ?? "不明"}）` : ""}` : "結果不明";
@@ -45,15 +50,15 @@ export function sheet(r) {
 
 /** 第一次講評的請求。who：講給哪位球員聽（0 = 全部人） */
 export function brief(r, who = 0) {
-  const many = r.rallies.length > 1, cite = many ? "「第 2 回合第 12 拍」" : "「第 12 拍」", mine = r.players.find((p) => +p.id === who);
-  return `你是匹克球教練，要講評一段雙打。下面的數字是程式從影片算出來的；你看不到影片。
+  const TEAM = call(r), many = r.rallies.length > 1, cite = many ? "「第 2 回合第 12 拍」" : "「第 12 拍」", mine = r.players.find((p) => +p.id === who);
+  return `你是匹克球教練，要講評${r.meta.match ? "一場" : "一段"}雙打。下面的數字是程式從影片算出來的；你看不到影片。
 
 用台灣的繁體中文，口語、直接、像在場邊跟球友說話。不要開場白，不要客套，不要誇張。${mine ? `
 這次是講給球員 ${who}（${TEAM[mine.team]}）聽：用「你」稱呼球員 ${who}，重點放在這個人的球和站位，再講搭檔和對手怎麼影響。` : ""}
 
-照這個格式寫，總共 250 到 400 字：
-## ${many ? "這幾分怎麼打的" : "這一分怎麼打的"}
-兩到四句，講清楚${many ? "雙方的打法和主要的差別" : "怎麼從僵持走到結束"}。
+照這個格式寫，總共 ${r.rallies.length > 6 ? "350 到 550" : "250 到 400"} 字：
+## ${r.rallies.length > 6 ? "這場怎麼打的" : many ? "這幾分怎麼打的" : "這一分怎麼打的"}
+兩到四句，講清楚${many ? "雙方的打法、分數主要是怎麼來的" : "怎麼從僵持走到結束"}。
 ## 關鍵的一拍
 挑一到兩拍，說明它好在哪裡或壞在哪裡，用數字佐證。
 ## 下次可以練
@@ -65,7 +70,7 @@ export function brief(r, who = 0) {
 - 「±」是誤差，差距比誤差小就不要比較。球種是程式判斷的，偶爾會錯。樣本很少時，不要說成這個人的習慣。
 - 除了上面的標題和「- 」，不要用粗體、表格、表情符號或其他標記。
 
-欄位說明：球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。近端是靠近鏡頭的一隊。
+欄位說明：球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。${r.meta.match ? "橘隊、綠隊和球員編號整場都是同一批人，中間換過場地也一樣。拿下幾個回合不等於比分：只有發球方贏的回合才得分。" : "近端是靠近鏡頭的一隊。"}
 
 ${sheet(r)}`;
 }

@@ -295,7 +295,7 @@ export async function start(data, opts = {}) {
   ui.camera("auto"); ui.playing(false); setTimeout(() => { if (dir.mode === "auto" && !dir.free) ui.tag.style.opacity = 0; }, 2600); frame(0); ui.boot.style.opacity = 0; setTimeout(() => ui.boot.remove(), 500);
   if (opts.embed) { // 嵌在別的網頁裡（瀏覽器版）：hero = 只留 3D 畫面，bare = 連下方的數字卡也不要
     const hero = (on) => { S.hero = on; document.body.classList.toggle("hero", on); layout(); };
-    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.grown != null) ui.match?.grown(d.grown); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.spot) spot(...d.spot); if (d.intro) intro(); if (d.film) pause(), studio.open(true); if (d.saved) studio.saved(d.saved); if (d.file) S.file = d.file, S.given?.(); });
+    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.grown != null) ui.match?.grown(d.grown); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.spot) spot(...d.spot); if (d.intro) intro(); if (d.film) pause(), studio.open(true, d.film === "best"); if (d.saved) studio.saved(d.saved); if (d.file) S.file = d.file, S.given?.(); });
     if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); if (!opts.intro) requestAnimationFrame(ready);
   }
   const at = opts.at ?? +(location.hash.match(/^#t=([\d.]+)$/)?.[1] ?? NaN); // 換成新的一份之後，接著看剛才那一刻

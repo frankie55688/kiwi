@@ -26,11 +26,11 @@ export function section(bytes) {
   throw new Error("模型檔不完整");
 }
 
+const weights = {}; // 整場分析時兩個模型會輪流用很多次，不要每次都重新下載
 async function load(name) {
   await (ready ??= loadLiteRt("./"));
-  const r = await fetch(`./${name}.wasm`);
-  if (!r.ok) throw new Error(`下載模型失敗（${r.status}）`);
-  const net = await loadAndCompile(section(new Uint8Array(await r.arrayBuffer())), { accelerator: "wasm" });
+  if (!weights[name]) { const r = await fetch(`./${name}.wasm`); if (!r.ok) throw new Error(`下載模型失敗（${r.status}）`); weights[name] = section(new Uint8Array(await r.arrayBuffer())); }
+  const net = await loadAndCompile(weights[name], { accelerator: "wasm" });
   return { net, shape: [1, SIDE[name], SIDE[name], 3] };
 }
 
@@ -67,7 +67,7 @@ function people(k, box, score, classes) {
 }
 
 async function infer(name, bytes, count) {
-  if (name === "pose" && models.person) (await models.person).net.delete(), (models.person = null); // 找人的工作已經做完，把記憶體讓出來
+  const other = name === "pose" ? "person" : "pose"; if (models[other]) (await models[other]).net.delete(), (models[other] = null); // 兩個模型不會同時用到：另一個先讓出記憶體
   const { net, shape } = await (models[name] ??= load(name)), size = shape[1] ** 2 * 3, rows = [];
   const x = name === "pose" ? new Float32Array(size) : new Uint8Array(size), k = name === "pose" ? 1 / 255 : 1;
   for (let i = 0; i < count; i++) {

@@ -17,7 +17,7 @@ export class Crew {
     this.eng.postMessage({ ports }, ports);
   }
 
-  say(d) { if (d.kind === "decode") return void this.decode(d.mp4); if (d.kind === "ready") this.ready = true; if (d.kind === "failed" && d.stage === "boot") this.broken = d; this.hear(d); }
+  say(d) { if (d.kind === "decode") return void this.decode(d.mp4); if (d.kind === "merged") return void this.joined?.(d); if (d.kind === "ready") this.ready = true; if (d.kind === "failed" && d.stage === "boot") this.broken = d, this.joined?.(d); this.hear(d); }
   /** 分析程式沒辦法自己解碼聲音的時候，在這裡解（16 kHz、單聲道） */
   async decode(mp4) {
     try {
@@ -34,6 +34,8 @@ export class Crew {
   scout(file) { this.eng.postMessage({ scout: file }); }
   /** 開始分析；之後的事件都交給 hear */
   run(file, options, hear) { this.hear = hear; if (this.broken) return hear(this.broken); if (this.ready) hear({ kind: "ready" }); this.eng.postMessage({ file, options }); }
+  /** 把每個回合的結果（JSON 文字）合併成一場 → JSON 文字 */
+  merge(texts, options) { return new Promise((ok, no) => { this.joined = (d) => { this.joined = null; d.text ? ok(d.text) : no(new Error(d.why)); }; if (this.broken) this.joined(this.broken); else this.eng.postMessage({ merge: { texts, options } }); }); }
   drawn() { this.eng.postMessage({ drawn: 1 }); }
   /** 回答分析程式的問題（球場的四個角） */
   reply(answer) { this.eng.postMessage({ reply: answer }); }

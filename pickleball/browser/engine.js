@@ -99,6 +99,10 @@ async function scout(file) {
     }
   } catch (e) { if (!stale()) tell("rallies", { deaf: true, at: 1, list: [], detail: String(e?.stack || e) }); }
 }
+// 每個回合各自的結果 → 一場比賽
+async function merge({ texts, options }) {
+  try { await started; tell("merged", { text: py.pyimport("browser").merge(texts, JSON.stringify(options)) }); } catch (e) { tell("merged", { why: why(e) }); }
+}
 self.onmessage = async ({ data }) => {
   if (data.drawn) { if (film) film.busy = false; return; } // 主執行緒畫完了，可以拍下一張
   if (data.decoded) return decoded?.(data.decoded);
@@ -106,6 +110,7 @@ self.onmessage = async ({ data }) => {
   if (data.open) return void load(data.open).catch?.((e) => tell("failed", { stage: "open", why: why(e), detail: String(e?.stack || e) }));
   if (data.peek) return peek(data.peek);
   if (data.scout) return scout(data.scout);
+  if (data.merge) return merge(data.merge);
   if (data.ports) { data.ports.forEach(join); started = boot(); started.then(() => tell("ready"), (e) => tell("failed", { stage: "boot", why: why(e), detail: String(e?.stack || e) })); return; }
   try {
     asked = {}; const old = film; await load(data.file); if (film === old) tell("opened", film.meta);

@@ -23,7 +23,7 @@ import numpy as np
 
 import _host
 import fast
-from pickleball_analyzer import events, pipeline, pose, rallies, sound, video, view, vision
+from pickleball_analyzer import events, match, pipeline, pose, rallies, sound, video, view, vision
 from pickleball_analyzer.court import COURT_CORNERS, COURT_LENGTH, COURT_WIDTH, NET_Y
 from pickleball_analyzer.finder import Hint, NoCourt
 from pickleball_analyzer.players import person_boxes, tiles
@@ -204,12 +204,23 @@ async def _place(clean: np.ndarray, corners):
             return cal
 
 
+def _again(clean: np.ndarray, home: dict):
+    """同一支影片的別的回合已經放好球場了：從那個位置重新對齊白線。→ 校正；相機動過、對不上就是 None。"""
+    (w, h), (a, b) = clean.shape[1::-1], home["size"]
+    if abs(w / h - a / b) > 0.01 * w / h:
+        return None
+    cal = Hint(clean).seat(np.array(home["corners"], float) * w / a, home["support"] > 0)
+    return cal if cal is not None and cal.support >= 0.7 * home["support"] else None
+
+
 def _skeleton(q, M) -> list:
     return np.round(pose.to_image(q[0], M)[pose.PREVIEW], 1).tolist()
 
 
-async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0, ask: bool = False) -> dict:
-    """ask：球場找到了也要請使用者確認（自動找的不對時用）。"""
+async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0, ask: bool = False,
+                  home: dict | None = None, quiet: bool = False) -> dict:
+    """ask：球場找到了也要請使用者確認（自動找的不對時用）。
+    home：同一支影片的別的回合放好的球場 {"corners", "support", "size", "hand"：是使用者指的}。quiet：找不到球場就算了，不要停下來問。"""
     began = time.time()
     clock = lambda: round(time.time() - began, 1)
     film = Film(meta)
@@ -240,17 +251,28 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     try:
         scene = view.find_views(samples)
         main = scene.views[0]
-        clean, corners, sure = main.clean, main.cal.court.to_image(COURT_CORNERS), main.cal.reliable and not ask
+        clean, corners, sure = main.clean, main.cal.court.to_image(COURT_CORNERS), main.cal.reliable
     except NoCourt as e:
         clean, corners, sure = e.clean, e.guess, False
-    if not sure:
-        scene = view.find_views(samples, fixed=(clean, await _place(clean, corners)))
+    # 使用者指過的比自動找的可信；自動找不到的時候，也先從別的回合的位置找找看
+    cal, hand = _again(clean, home) if home and not ask and (home["hand"] or not sure) else None, False
+    if cal is not None:
+        hand = home["hand"]
+    elif ask or not sure:
+        if quiet:
+            raise RuntimeError("這個回合的畫面看不到整個球場。")
+        if home and home["hand"]:  # 上次指的位置要修正：從那裡開始調
+            corners = np.array(home["corners"], float) * clean.shape[1] / home["size"][0]
+        cal, hand = await _place(clean, corners), True
+    if cal is not None:
+        scene = view.find_views(samples, fixed=(clean, cal))
     del samples, clean
     courts = [v.cal.court for v in scene.views]
     for k, v in enumerate(scene.views):
         _still(v.samples[0] if v.samples else v.clean)
         _still(v.clean)  # 把每個人都抹掉的球場
-        tell("court", view=k, count=len(courts), support=round(v.cal.support, 3), share=round(v.share, 2), eye=np.round(v.cal.camera.center, 1).tolist(), **_outline(v.cal), took=clock())
+        tell("court", view=k, count=len(courts), support=round(v.cal.support, 3), share=round(v.share, 2), eye=np.round(v.cal.camera.center, 1).tolist(),
+             corners=np.round(v.cal.court.to_image(COURT_CORNERS), 1).tolist(), size=info.size, hand=hand and k == 0, **_outline(v.cal), took=clock())
         v.samples = []  # 用完了，記憶體留給後面
     # 3. 球的顏色
     ball_px = [vision._ball_px(c, info.size)[0] for c in courts]
@@ -363,6 +385,11 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     result["meta"]["processing_s"] = clock()
     tell("done", took=clock(), heard=result["meta"]["sound"])
     return result
+
+
+def merge(texts, options: str) -> str:
+    """整場比賽：每個回合的分析結果（JSON 文字，JavaScript 的陣列）合併成一份。options：order、found、ids，見 match.merge()。"""
+    return json.dumps(match.merge([json.loads(t) for t in texts], **json.loads(options)), ensure_ascii=False, separators=(",", ":"))
 
 
 async def main(meta: str, options: str) -> str:

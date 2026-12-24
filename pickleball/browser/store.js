@@ -18,19 +18,22 @@ export class Store {
   list() { return [...this.runs.values()].sort((a, b) => b.made - a.made); }
 
   /** run：清單上要顯示的東西；text：完整結果（JSON 文字）；big：光繪照片 */
-  async add(run, text, big) {
-    this.runs.set(run.id, run); this.data.set(run.id, [text, big]);
-    if (this.db) try { await wait(this.box("data", "readwrite").put([text, big], run.id)); await wait(this.box("runs", "readwrite").put(run)); this.data.delete(run.id); } catch { /* 空間不夠：這次先留在記憶體 */ }
-  }
+  async add(run, text, big) { this.runs.set(run.id, run); await this.save(run.id, [text, big]); await this.put(run); }
 
-  /** 只更新清單上的那一筆（例如多了教練的講評） */
-  async put(run) { if (!this.runs.has(run.id)) return; this.runs.set(run.id, run); if (this.db && !this.data.has(run.id)) try { await wait(this.box("runs", "readwrite").put(run)); } catch { /* 下次打開就沒有這段講評，可以再問一次 */ } }
+  /** 存一份大的資料。長影片的每個回合各存一份，名字是「紀錄的 id/回合的 id」 */
+  async save(key, value) { this.data.set(key, value); if (this.db) try { await wait(this.box("data", "readwrite").put(value, key)); this.data.delete(key); } catch { /* 空間不夠：這次先留在記憶體 */ } }
 
-  async read(id) { return this.data.get(id) ?? (this.db ? wait(this.box("data").get(id)) : null) ?? []; }
+  /** 只更新清單上的那一筆（例如多了教練的講評、多了一個回合） */
+  async put(run) { if (!this.runs.has(run.id)) return; if (this.db && !this.data.has(run.id)) try { await wait(this.box("runs", "readwrite").put(run)); } catch { /* 下次打開就沒有這次的更新 */ } }
 
+  async read(key) { return this.data.get(key) ?? (this.db ? await wait(this.box("data").get(key)) : null) ?? []; }
+
+  async drop(key) { this.data.delete(key); if (this.db) try { await wait(this.box("data", "readwrite").delete(key)); } catch { /* 刪掉整筆的時候會再清一次 */ } }
+
+  /** 連同裡面的每個回合一起刪掉 */
   async remove(id) {
-    this.runs.delete(id); this.data.delete(id);
-    if (this.db) try { await wait(this.box("runs", "readwrite").delete(id)); await wait(this.box("data", "readwrite").delete(id)); } catch { /* 下次再清 */ }
+    this.runs.delete(id); for (const k of [...this.data.keys()]) if (k === id || k.startsWith(`${id}/`)) this.data.delete(k);
+    if (this.db) try { await wait(this.box("runs", "readwrite").delete(id)); await wait(this.box("data", "readwrite").delete(id)); await wait(this.box("data", "readwrite").delete(IDBKeyRange.bound(`${id}/`, `${id}/\uffff`))); } catch { /* 下次再清 */ }
   }
 
   /** 正在分析到哪裡。網頁如果中途被系統關掉，這個記號會留著，下次打開就知道 */

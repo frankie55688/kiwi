@@ -51,7 +51,7 @@ export class Picker {
     box.hidden = n < 2 || !(on || did); $(".watch", box).hidden = !watch; $("i", box).style.width = `${(100 * (did + (on ? part : 0))) / (n || 1)}%`;
     put($("p", box), on ? `整場分析中，完成 <b>${ok}</b> / <b>${n}</b>` : left.length ? `已分析 <b>${ok}</b> / <b>${n}</b> 個回合` : bad.size ? `分析好 <b>${ok}</b> / <b>${n}</b> 個回合` : `<b>${n}</b> 個回合都分析好了`);
     put($("small", box), [on && rest ? `大約還要 ${this.about(rest)}` : "", sorry].filter(Boolean).join("，")); $("small", box).hidden = !$("small", box).innerHTML;
-    b.hidden = n < 2 || !(on || left.length || bad.size); put(b, on ? "停下來" : left.length ? `分析${did ? "其餘" : "全部"} ${todo.length} 個回合<small>約 ${this.about(rest)}</small>` : `${sorry}，再試一次`);
+    b.hidden = n < 2 || this.share < 1 || !(on || left.length || bad.size); put(b, on ? "停下來" : left.length ? `分析${did ? "其餘" : "全部"} ${todo.length} 個回合<small>約 ${this.about(rest)}</small>` : `${sorry}，再試一次`);
   }
   /** 從分析結果回來：同一支影片，先幫忙選下一個還沒分析的回合 */
   again() { if (!this.n) return; this.chips(); const all = [...this.$("#picks").children].map((e) => +e.dataset.i), k = all.indexOf(this.now), left = [...all.slice(k + 1), ...all.slice(0, Math.max(k, 0))].filter((i) => ![this.past, this.busy, this.bad].some((q) => q.has(this.list[i].start))); if (this.now >= 0 && left.length) this.choose(left[0]); else this.frame(), this.jump(this.a); this.chart(); }
@@ -71,8 +71,9 @@ export class Picker {
 
   set(a, b) { this.a = a; this.b = b; this.now = -1; this.paint(); }
   drag(k, t) { const gap = Math.min(2, this.n / 2); k === "a" ? this.set(clamp(t, 0, this.b - gap), this.b) : this.set(this.a, clamp(t, this.a + gap, this.n)); this.jump(this[k]); }
-  /** 選一個回合 */
-  choose(i, play) { const r = this.list[i]; if (!r) return; this.a = Math.max(0, r.start); this.b = Math.min(this.n, r.end); this.now = i; this.frame(); this.jump(this.a, play); this.show(); }
+  /** 選第 i 個回合；aim：只改範圍，不動畫面（整場分析時用） */
+  aim(i) { const r = this.list[i]; this.a = Math.max(0, r.start); this.b = Math.min(this.n, r.end); this.now = i; }
+  choose(i, play) { if (!this.list[i]) return; this.aim(i); this.frame(); this.jump(this.a, play); this.show(); }
   step(d) { if (!this.list.length) { const s = Math.min(this.b - this.a, 40), a = clamp(this.a + d * 10, 0, this.n - s); this.set(a, a + s); this.frame(); return this.jump(a); } const k = this.now >= 0 ? this.now + d : this.list.findIndex((r) => r.start > this.a) + Math.min(d, 0); this.choose(clamp(k, 0, this.list.length - 1)); }
   /** 在全片時間軸上移動：附近有回合就選它 */
   scrub(e) {

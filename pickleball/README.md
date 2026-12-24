@@ -8,7 +8,7 @@
 - 原片疊圖：球路、每一拍的球速、球員腳下的光圈直接貼在原影片上；精彩球定格時，3D 世界從擊球點打開，繞著看完再收回來
 - 真人動作的 3D 重現（從影片追蹤骨架），電影感的自動導播：慢動作、定格量測、環繞鏡頭
 - AI 教練用中文講評，提到的每一拍都可以點，3D 回放會倒回去慢動作定格給你看
-- 整場比賽的長影片直接丟：先聽擊球聲列出每個回合，點一個就分析（45 分鐘的影片大約半分鐘聽完）
+- 整場比賽的長影片直接丟：先聽擊球聲列出每個回合（45 分鐘的影片大約半分鐘聽完），可以只點一個，也可以按「分析全部」合成一場：比賽走勢、每個回合怎麼結束、最精彩的幾球，還能一鍵剪成精華影片
 - 一鍵做成 1080 × 1920 的直式短影片：原片疊圖或 3D 回放、慢動作大數字、影片原本的聲音，直接能發限時動態、Reels、Shorts
 
 不需要在球場裝任何設備，一台相機就夠；轉播會切換的多個機位也支援。
@@ -37,7 +37,7 @@ python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能�
 
 貼上影片連結，或選一支影片就會開始。過程中會看到球場、球和球員被認出來的畫面，完成後直接打開 3D 回放。影片和結果都只留在你的電腦裡。
 
-**整場比賽**：影片超過 45 秒時，會先聽擊球聲列出每個回合（幾分幾秒開始、大約幾拍），可以預覽、微調頭尾，點哪個就分析哪個，也可以一次排好幾個。貼連結的話，先只下載一份 360p 的小檔來找回合，選好之後才用最好的畫質下載那一段。這個功能（和只下載其中一段）需要電腦上有 [ffmpeg](https://ffmpeg.org)；沒有的話要自己拖到想分析的地方。
+**整場比賽**：影片超過 45 秒時，會先聽擊球聲列出每個回合（幾分幾秒開始、大約幾拍），可以預覽、微調頭尾，點哪個就分析哪個，也可以一次排好幾個；按「分析全部」會一個接一個做完，隨時可以停下來、之後再繼續，做好兩個就能先看整場。貼連結的話，先只下載一份 360p 的小檔來找回合，選好之後才用最好的畫質下載那一段。這個功能（和只下載其中一段）需要電腦上有 [ffmpeg](https://ffmpeg.org)；沒有的話要自己拖到想分析的地方。
 
 > 連結的下載由 yt-dlp 處理，請只分析你有權使用的影片。YouTube、Instagram 常會擋下雲端主機，所以貼連結請在自己家裡的電腦上用；下載不了時，改用「上傳影片」。
 
@@ -48,6 +48,7 @@ python -m pickleball_analyzer analyze match.mp4 -o out/                         
 python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/  # 連結的其中一段
 python -m pickleball_analyzer rallies match.mp4                                           # 長影片：列出每個回合在哪裡
 python -m pickleball_analyzer analyze match.mp4 --rally 3 -o out/                         # 只分析第 3 個回合（longest = 最長的）
+python -m pickleball_analyzer analyze match.mp4 --rally all -o out/                       # 整場：每個回合都分析，合成一份；中斷了再執行一次會接著做
 ```
 
 產生 `out/viewer.html`（3D 回放，單一檔案、離線可開；在「說明」裡選同一支影片就有原片疊圖）、`replay.json`（全部資料）、`shots.csv`（每拍一列）；加上 `--annotate` 會多一支畫上骨架與球路的影片。
@@ -61,6 +62,15 @@ result = analyze("match.mp4")
 for rally in result["rallies"]:
     print(rally["winner"], rally["reason"], [(s["player"], s["type"], s["speed_mph"]) for s in rally["shots"]])
 ```
+
+## 整場比賽
+
+每個回合是分開分析的，合成一場時要先認出誰是誰（`match.py`）：看帽子、上衣、褲子、鞋子的顏色，加上體型和慣用手，全部的回合一起決定。中間換過場地的回合會轉過來，所以橘隊、綠隊和球員 1–4 從頭到尾都是同樣的人。分不清楚的回合（例如搭檔兩人穿一樣）會標出來，不會假裝知道。
+
+- **比賽走勢**：每個回合誰拿下、打了幾拍。這不是正式比分：匹克球只有發球方贏的回合才得分，而且影片可能漏了幾個回合。
+- **最精彩的幾球**：最長的回合、最快的一球、最快的發球、網前連續對抗……點了就跳過去。
+- **精華影片**：上面這幾球自動剪成一支直式短影片，字卡、慢動作和原本的聲音都有。
+- 統計、落點圖和 AI 教練講評都改用整場的資料。
 
 ## 存成短影片
 
@@ -201,13 +211,14 @@ pickleball_analyzer/
   decoder.py events.py sync.py physics.py     3D 解碼、多機位對時
   sound.py rallies.py                         用擊球聲核對、在長影片裡找回合
   analytics.py                                球種、規則、統計
+  match.py                                    把每個回合合成一場：認人、換場地、整場統計
   pipeline.py                                 整條流程
   serve.py web/app.html web/picker.js         網頁服務；選回合的介面（手機版共用）
   fetch.py intake.py                          從連結下載、長影片先找回合
   viewer.py web/viewer.html visualize.py      3D 回放、標註影片
   synthetic.py evaluate.py                    模擬比賽與評估
 tests/                                        測試；scenes.py 產生隨機的球場畫面，halls.py 產生球場的聲音
-viewer/                                       3D 檢視器的原始碼（three.js）；ar.js、warp.js 是原片疊圖與防手震，reel.js、mp4.js、track.js、studio.js 是短影片輸出
+viewer/                                       3D 檢視器的原始碼（three.js）；ar.js、warp.js 是原片疊圖與防手震，match.js 是整場分頁，reel.js、mp4.js、track.js、studio.js 是短影片輸出
 browser/                                      瀏覽器版
   index.html app.js style.css                   頁面
   live.js corners.js store.js title_font.py     即時畫面、手動指角、紀錄、標題字型

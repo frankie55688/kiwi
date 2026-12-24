@@ -29,7 +29,7 @@
       <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
       <p class="bad" id="cannot" role="alert" hidden></p>
       <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
-      <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機最好固定不動、橫著拍。手持的輕微晃動會自動修正。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：會先聽擊球聲列出每個回合，點一個就分析那一個。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
+      <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機最好固定不動、橫著拍。手持的輕微晃動會自動修正。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：會先聽擊球聲列出每個回合，可以只點一個，也可以全部分析，合成一場。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
       <details><summary>YouTube、Instagram 的影片</summary><p>網頁不能直接讀別的網站的影片，所以貼連結沒有用。請用手機的「螢幕錄影」把那一段錄下來，再從這裡選那支錄影。播放器的按鈕和標題會擋住畫面，錄之前先讓它們消失。</p></details>
       <details><summary>數字準不準</summary><p>24 場有標準答案的模擬比賽：478 拍找到 477 拍，擊球者 99% 正確，九成的球速相差 2 公里／時以內、落點相差 3 公分以內。</p><p>真實轉播逐拍核對過 79 拍：每一拍都是真的，擊球者對了 78 拍。程式找擊球時不靠聲音，所以再拿錄音裡的擊球聲核對一次：79 拍裡聽得到 73 拍，時刻相差 25 毫秒以內。真實影片沒有標準答案能驗證球速和高度，畫質、角度、遮擋也會讓誤差變大，所以數字都附上程式自己估計的誤差範圍。</p></details>
       <p class="foot">請只分析你有權使用的影片。使用的開源元件：Pyodide、NumPy、OpenCV、LiteRT、EfficientDet、BlazePose、Mediabunny、three.js、Dela Gothic One、Barlow Condensed。</p>
@@ -37,6 +37,7 @@
 
     <div data-for="clip" hidden>
       <h2 id="name"></h2>
+      <div class="sum" id="sum" hidden><div><p role="status"></p><small></small><div class="pb"><i></i></div></div><button class="watch">看整場</button></div>
       <section id="hunt" aria-label="找到的回合" hidden>
         <div class="row"><p id="tally" role="status"></p><button id="order" hidden></button></div>
         <div id="picks" role="listbox" aria-label="回合"></div>
@@ -49,10 +50,12 @@
       <p class="note" id="hint">拖動兩端，留下要分析的回合。</p>
       <p class="bad" id="err" role="alert" hidden></p>
       <button class="go" id="begin">開始分析</button>
+      <button class="alt wide" id="all" hidden></button>
       <button class="lnk" id="other">換一支影片</button>
     </div>
 
     <div data-for="run" hidden>
+      <div id="round" hidden><p role="status"></p><div id="lane" aria-hidden="true"></div></div>
       <div class="big"><strong id="step">準備中</strong><span><b id="pct">0</b>%</span></div>
       <div class="line"><p id="left" class="note" role="status">第一次使用要下載約 50 MB 的分析程式</p><button class="lnk" id="cancel">取消</button></div>
       <ol id="found" aria-live="polite"></ol>
@@ -64,6 +67,7 @@
       <p class="fit" id="match" role="status"></p>
       <label class="check"><input type="checkbox" id="snap" checked><span>放開後自動貼齊白線</span></label>
       <button class="go" id="use">用這個球場</button>
+      <button class="lnk" id="skip" hidden>這個回合看不到球場，先跳過</button>
       <button class="lnk" id="other2">換一支影片</button>
     </div>
 
@@ -82,6 +86,7 @@
         <div id="advice" aria-live="polite" aria-busy="false" hidden></div>
         <form id="more" hidden><input id="q" type="text" maxlength="200" enterkeyhint="send" autocomplete="off" aria-label="追問教練" placeholder="追問，例如：為什麼輸這一分？"><button class="alt">問</button></form>
       </section>
+      <button class="alt wide more" id="whole" hidden></button>
       <button class="alt wide more" id="again" hidden></button>
       <button class="lnk" id="fresh">分析另一支影片</button>
       <button class="lnk" id="redo" hidden>球場線不對？自己指</button>
@@ -91,6 +96,7 @@
       <h2 class="title">這段沒有完成</h2>
       <p id="why"></p>
       <button class="go" id="retry">再試一次</button>
+      <button class="alt wide" id="list2" hidden>回到回合清單</button>
       <button class="lnk" id="redo2" hidden>球場線不對？自己指</button>
       <button class="lnk" id="back">換一支影片</button>
     </div>
