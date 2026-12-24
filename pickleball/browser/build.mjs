@@ -63,7 +63,7 @@ const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy =
 for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "store.js", "coach.js", "engine.js", "film.js", "clip.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
 for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2", "picker.js", "tactics.js"]) copy(path.join(APP, "web", f)); // 和電腦版的網頁共用
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
-if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段
+{ const d = JSON.parse(fs.readFileSync(arg("demo", new URL("demo.json", import.meta.url)))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段；沒指定就用專案裡那段電腦模擬的，要公開的版本請用它
 for (const f of ["cvlite.mjs", "cvlite.wasm"]) copy(path.join(CV, f));
 await build({ entryPoints: [path.join(HERE, "net.js")], bundle: true, format: "iife", target: "es2022", outfile: path.join(OUT, "net.js"), logLevel: "warning", minifyWhitespace: true, legalComments: "inline" });
 const pkg = (name) => need.resolve.paths(name).map((p) => path.join(p, name)).find((p) => fs.existsSync(p));

@@ -59,7 +59,7 @@ $("#film").onclick = () => { filming = true; body.classList.add("full"); tell({ 
 // ---- 首頁
 async function home() {
   view("home"); list(); if (frame && demo) return;
-  try { const r = await fetch("./demo.json"); if (!r.ok) throw 0; const text = await r.text(); if (body.dataset.view !== "home") return; demo = true; $("#cap").textContent = "示範：由一段真實影片還原"; $("#cap").hidden = false; await show(text, { auto: !still, bare: true }); } catch { /* 沒有示範檔就只留背景 */ }
+  try { const r = await fetch("./demo.json"); if (!r.ok) throw 0; const text = await r.text(); if (body.dataset.view !== "home") return; demo = true; $("#cap").textContent = text.includes('"simulated":true') ? "示範：電腦模擬的一球" : "示範：由一段真實影片還原"; $("#cap").hidden = false; await show(text, { auto: !still, bare: true }); } catch { /* 沒有示範檔就只留背景 */ }
 }
 const when = (ms) => { const d = new Date(ms), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
 let thumbs = [];
