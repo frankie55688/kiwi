@@ -103,6 +103,7 @@ class RawPose:
     lm: np.ndarray  # (K, 33, 4) 影像座標 x, y、可見度、在畫面內
     world: np.ndarray  # (K, 33, 3) 公尺；影像的右、下、遠離鏡頭；原點在骨盆
     score: np.ndarray  # (K,)
+    wear: np.ndarray | None = None  # (S, 4, 3) 隔一陣子看一次：帽子或頭髮、上衣、褲子、鞋子的顏色 (Lab)，NaN = 看不清楚
 
 
 MIN_SCORE = 0.5  # 骨架信心的中位數低於這個就不採用（真人轉播約 1.0）
@@ -151,6 +152,41 @@ def _near_ball(trk, boxes: np.ndarray, pad_s: float = 0.16) -> np.ndarray:
     return np.convolve(near, np.ones(2 * k + 1), "same") > 0
 
 
+def _lab(bgr: np.ndarray) -> np.ndarray:
+    """0–255 的 BGR → CIE Lab。"""
+    c = np.asarray(bgr, float)[..., ::-1] / 255
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92) @ np.array([[0.4124, 0.2126, 0.0193], [0.3576, 0.7152, 0.1192], [0.1805, 0.0722, 0.9505]])
+    f = c / [0.9505, 1.0, 1.089]
+    f = np.where(f > 0.008856, np.cbrt(f), 7.787 * f + 16 / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def wear(crop: np.ndarray, lm: np.ndarray, hidden: np.ndarray) -> np.ndarray:
+    """一張裁切圖裡這個人的帽子或頭髮、上衣、褲子、鞋子的顏色 (4, 3)，看不清楚的是 NaN。不同的回合靠這個認出同一個人。"""
+    p, ok, out = lm[:, :2], (lm[:, 2] > 0.5) & ~hidden, np.full((4, 3), np.nan)
+    sho, hip = p[[L_SHO, R_SHO]], p[[L_HIP, R_HIP]]
+    up = sho.mean(0) - hip.mean(0)
+    if np.hypot(*up) < 24:  # 蹲得太低、或太小
+        return out
+    spots = [None] * 4
+    if ok[[NOSE, L_EAR, R_EAR]].sum() >= 2:
+        spots[0] = [p[[L_EAR, R_EAR]].mean(0) + a * up + b * up[::-1] * [1, -1] for a in (0.11, 0.15, 0.19) for b in (-0.06, 0.0, 0.06)]
+    if ok[[L_SHO, R_SHO, L_HIP, R_HIP]].all():
+        spots[1] = [(1 - v) * (u * sho[0] + (1 - u) * sho[1]) + v * (u * hip[0] + (1 - u) * hip[1]) for u in (0.25, 0.4, 0.6, 0.75) for v in (0.2, 0.4, 0.6, 0.8)]
+    legs = [(h, k) for h, k in ((L_HIP, L_KNE), (R_HIP, R_KNE)) if ok[h] and ok[k]]
+    if legs:
+        spots[2] = [p[h] + v * (p[k] - p[h]) for h, k in legs for v in (0.12, 0.22, 0.32, 0.42)]
+    feet = [(h, t) for h, t in ((L_HEEL, L_TOE), (R_HEEL, R_TOE)) if ok[h] and ok[t]]
+    if feet:
+        spots[3] = [p[h] + v * (p[t] - p[h]) for h, t in feet for v in (0.3, 0.5, 0.7)]
+    for k, q in enumerate(spots):
+        if q is not None:
+            x, y = np.round(q).astype(int).T
+            x, y = (np.clip(v[:, None] + d, 0, SIZE - 1) for v, d in ((x, np.tile([-1, 0, 1], 3)), (y, np.repeat([-1, 0, 1], 3))))
+            out[k] = _lab(np.median(crop[y, x].reshape(-1, 3), axis=0))
+    return out
+
+
 class Crops:
     """決定要看哪些瞬間、裁切出每位球員，再把模型的輸出換回影像座標。"""
 
@@ -165,7 +201,7 @@ class Crops:
         self.keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
         self.out, self.seen, self.turn = {p: [] for p in trk.boxes}, [], 0
         self.busy = {p: _near_ball(trk, b) for p, b in trk.boxes.items()}
-
+        self.wear, self.peek, self.due = {p: [] for p in trk.boxes}, {}, dict.fromkeys(trk.boxes, 0)
 
     def needs(self, g: int) -> bool:
         """要不要看第 g 幀（要由前往後問）。"""
@@ -186,14 +222,20 @@ class Crops:
             meta.append((g, p, M, ang))
             crops.append(cut(frame, M) if H is None else
                          cv2.warpPerspective(frame, np.vstack([M, [0, 0, 1]]) @ H, (SIZE, SIZE), borderMode=cv2.BORDER_REPLICATE))
+            if g >= self.due[p]:  # 每 0.2 秒看一次穿什麼就夠了；要等骨架算好才知道衣服在哪裡
+                self.due[p], self.peek[g, p] = g + 0.2 * trk.fps, crops[-1]
         return meta, crops
 
     def add(self, meta, results):
         for (g, p, M, ang), (lm, w, s) in zip(meta, results):
             ca, sa = np.cos(ang), np.sin(ang)  # 裁切時轉正的角度轉回來
             w = np.column_stack([ca * w[:, 0] - sa * w[:, 1], sa * w[:, 0] + ca * w[:, 1], w[:, 2]])
-            self.out[p].append((g, np.column_stack([to_image(lm, M), lm[:, 2:]]), w, s))
+            uv = to_image(lm, M)
+            self.out[p].append((g, np.column_stack([uv, lm[:, 2:]]), w, s))
             self.seen.append(s)
+            crop = self.peek.pop((g, p), None)
+            if crop is not None and s > 0.5:
+                self.wear[p].append(wear(crop, lm, _hidden(self.trk.boxes, p, g, uv)))
 
     @property
     def hopeless(self) -> bool:
@@ -203,7 +245,7 @@ class Crops:
     def result(self) -> dict[int, RawPose]:
         rows = {p: sorted(v, key=lambda r: r[0]) for p, v in self.out.items() if len(v) >= 5}
         return {p: RawPose(np.array([r[0] for r in v]), np.array([r[1] for r in v], np.float32), np.array([r[2] for r in v], np.float32),
-                           np.array([r[3] for r in v], np.float32)) for p, v in rows.items()}
+                           np.array([r[3] for r in v], np.float32), np.array(self.wear[p], np.float32).reshape(-1, 4, 3)) for p, v in rows.items()}
 
 
 def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float = 25.0, kind: str = "full", workers: int | None = None,
@@ -518,6 +560,31 @@ def swing(body: Body, hand: str, n: int, fps: float, P: np.ndarray, cam: np.ndar
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         sd[m] = np.sqrt(0.9**2 + (1.5 * d) ** 2)
     return {"pos": pos, "sd": sd, "cost": cost}
+
+
+def outfit(raw: RawPose) -> list | None:
+    """這位球員整段影片的穿著：帽子或頭髮、上衣、褲子、鞋子各一組 [L, a, b, 分散程度, 看了幾次]，看不清楚的是 None。"""
+    w = getattr(raw, "wear", None)
+    if w is None or not len(w):
+        return None
+    out = []
+    for q in np.asarray(w, float).transpose(1, 0, 2):
+        q = q[np.isfinite(q[:, 0])]
+        mid = np.median(q, axis=0) if len(q) >= 4 else None
+        out.append(None if mid is None else [*np.round(mid, 1).tolist(), round(float(1.4826 * np.median(np.linalg.norm(q - mid, axis=1))), 1), len(q)])
+    return out if any(out) else None
+
+
+def swatch(lab) -> str | None:
+    """[L, a, b, …] → #rrggbb，畫小人圖示用；None 就是 None。"""
+    if lab is None or not np.isfinite(lab[0]):
+        return None
+    y = (lab[0] + 16) / 116
+    f = np.array([y + lab[1] / 500, y, y - lab[2] / 200])
+    xyz = np.where(f > 6 / 29, f**3, (f - 16 / 116) / 7.787) * [0.9505, 1.0, 1.089]
+    c = np.clip(xyz @ np.array([[3.2406, -0.9689, 0.0557], [-1.5372, 1.8758, -0.2040], [-0.4986, 0.0415, 1.0570]]), 0, 1)
+    c = np.where(c > 0.0031308, 1.055 * c ** (1 / 2.4) - 0.055, 12.92 * c)
+    return "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in c)
 
 
 def pack(bodies: dict[int, Body], hands: dict[int, str]) -> dict:

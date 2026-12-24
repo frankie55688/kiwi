@@ -61,8 +61,8 @@ export class Director {
       pos.copy(p.eye); look.copy(p.eye).addScaledVector(p.look, 3).lerp(new V3(b.x, Math.max(b.y, 0.6), b.z), 0.5); return this.lens(74, 62);
     }
     if (k === "origin") {
-      const c = this.R.meta.cameras && this.R.meta.cameras[Math.max(0, this.eye ?? this.R.cameraAt(t))]; if (!c) return this.view("wide", t, pos, look);
-      const [W, H] = this.R.meta.image_size || [1280, 720], f = c.focal_px, P = c.P, r1 = [0, 1, 2].map((i) => (P[0][i] - (W / 2) * P[2][i]) / f), r2 = [0, 1, 2].map((i) => (P[1][i] - (H / 2) * P[2][i]) / f), r3 = P[2];
+      const i = Math.max(0, this.eye ?? this.R.cameraAt(t)), c = this.R.meta.cameras && this.R.meta.cameras[i]; if (!c) return this.view("wide", t, pos, look);
+      const [W, H] = this.R.picture(i).size, f = c.focal_px, P = c.P, r1 = [0, 1, 2].map((i) => (P[0][i] - (W / 2) * P[2][i]) / f), r2 = [0, 1, 2].map((i) => (P[1][i] - (H / 2) * P[2][i]) / f), r3 = P[2];
       this.basis = [new V3(r1[0], r1[2], r1[1]), new V3(-r2[0], -r2[2], -r2[1]), new V3(-r3[0], -r3[2], -r3[1])];
       toScene(c.center_ft, pos); look.copy(pos).addScaledVector(this.basis[2], -10); return (2 * Math.atan(Math.max(W / 2 / f / this.aspect, H / 2 / f))) / RAD; // 要和影片完全對齊，所以不限制範圍
     }

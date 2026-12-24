@@ -4,6 +4,8 @@ export const REASON = { winner: "致勝球", ace: "發球直接得分", net: "�
 /** 回合怎麼結束的；"net" 包含球根本沒碰到網子就先落在自己這邊 */
 export const ending = (reason, r) => (reason === "net" && r && !(r.nets || []).length ? "沒過網" : REASON[reason] || reason);
 export const TEAM = { near: "近端", far: "遠端" };
+/** 整場比賽：兩隊會換場地，所以不叫近端、遠端 */
+export const teams = (match) => Object.assign(TEAM, match ? { near: "橘隊", far: "綠隊" } : { near: "近端", far: "遠端" });
 export const WHY = { fastest: "全場最快", rally: "本回合最快", rest: "除發球外最快", tight: "驚險過網", hands: "快手反應" };
 
 /** 單位：metric = 公制（預設）；否則英制 */

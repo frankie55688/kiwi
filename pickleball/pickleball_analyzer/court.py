@@ -20,6 +20,7 @@ NET_HEIGHT_CENTER = 34 / 12  # 34 英吋
 NET_HEIGHT_POST = 36 / 12  # 36 英吋
 
 FAR, NEAR = "far", "near"
+TEAM_COLORS = {NEAR: "#ff3d8b", FAR: "#3ee6c0"}
 
 # 四個角落的球場座標，順序：遠左、遠右、近右、近左
 COURT_CORNERS = np.array(

@@ -9,9 +9,10 @@ import { UI } from "./ui.js";
 import { Sound } from "./sound.js";
 import { Studio } from "./studio.js";
 import { Painter } from "./reel.js";
+import { montage } from "./match.js";
 import { Overlay, beat, span } from "./ar.js";
 import { css, homography } from "./warp.js";
-import { REASON, TYPE, WHY, dist, num, pmDist, pmSmall, small, speed, pm, unit } from "./labels.js";
+import { REASON, TYPE, WHY, dist, num, pmDist, pmSmall, small, speed, pm, teams, unit } from "./labels.js";
 
 const COLORS = { near: "#ff6b57", far: "#21c7b7" }, V3 = THREE.Vector3;
 const RATES = [1, 0.5, 0.25];
@@ -20,18 +21,19 @@ export async function start(data, opts = {}) {
   const root = document.getElementById("app"), R = new Replay(data), reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!R.rallies.length) { root.innerHTML = '<p style="padding:24px">這支影片裡沒有找到完整的來回。請確認畫面看得到整個球場，而且球有在打。</p>'; return null; }
   if (document.fonts && document.fonts.load) await Promise.race([Promise.all(["700 40px 'Barlow Condensed'", "600 40px 'Barlow Condensed'"].map((f) => document.fonts.load(f))), new Promise((r) => setTimeout(r, 1500))]).catch(() => 0);
+  teams(R.match); let src = R.source(R.rallies[0]); const film = (r) => (Array.isArray(opts.video) ? opts.video[R.source(r).k] : opts.video), eye = () => Math.max(0, dir.eye ?? R.cameraAt(S.t)); // src：這一回合在原影片的哪裡；film：這一回合的原影片（整場比賽的每一段可能是不同的檔）
   const S = { t: R.rallies[0].start_t, r: null, play: false, rate: 1, hold: null, done: new Set(), shot: undefined, ended: 0, wait: 0, wipe: 0.5, video: false, ar: null, seen: null, count: 0, paths: false, resume: false };
   const act = {
     play: () => (S.play ? pause() : play()), prev: () => step(-1), next: () => step(1), rate: () => { S.rate = RATES[(RATES.indexOf(S.rate) + 1) % 3]; ui.text("rate", S.rate === 1 ? "1×" : S.rate === 0.5 ? "½×" : "¼×"); },
     unit: () => { unit.metric = !unit.metric; ui.text("unit", unit.metric ? "km/h" : "mph"); const s = S.shot; ui.show(ui.tab); S.shot = undefined; ui.shot(s); fresh = true; },
     paths: () => { S.paths = !S.paths; ui.set("paths", S.paths); fx.overview(S.r, S.paths); }, sound: () => { const on = sound.toggle(); ui.set("sound", on, on ? "sound" : "mute"); ui.vid.muted = !on; },
-    camera: (k) => { if (k === "video") return compare(opts.video); if (k === "ar") return overlay(opts.video); uncompare(); if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
-    rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); },
+    camera: (k) => { if (k === "video") return compare(film(S.r)); if (k === "ar") return overlay(film(S.r)); uncompare(); if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
+    rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); }, spot,
     back: () => parent.postMessage({ close: 1 }, "*"),
-    film: () => { pause(); studio.open(); },
+    film: () => { pause(); studio.open(); }, montage: () => { pause(); studio.open(false, true); },
     seek: (u, live) => { if (live && S.play) { S.resume = true; pause(true); } go(lerp(S.r.start_t, S.r.end_t, u)); }, release: () => { if (S.resume) { S.resume = false; play(); } },
     /** 使用者自己選了原影片（單一網頁檔、以前的分析紀錄）：直接疊上去 */
-    video: (f) => { uncompare(); if (S.own) URL.revokeObjectURL(S.own); S.file = f; ui.vid.src = opts.video = S.own = URL.createObjectURL(f); studio.track = studio.style = undefined; ui.own(); act.camera("ar"); if (matchMedia("(max-width: 899px)").matches) ui.stage.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }); },
+    video: (f) => { uncompare(); if (S.own) URL.revokeObjectURL(S.own); S.file = f; ui.vid.src = opts.video = S.own = URL.createObjectURL(f); tune(S.r); studio.tracks.clear(); studio.style = undefined; ui.own(); act.camera("ar"); if (matchMedia("(max-width: 899px)").matches) ui.stage.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }); },
   };
   const ui = new UI(root, R, act, opts), stage = new Stage(ui.gl, { reduced, preserve: !!opts.preserve }), sound = new Sound();
   const players = R.players.map((p, i) => new Player(p, i, R, COLORS)); players.forEach((p) => stage.scene.add(p.group));
@@ -42,7 +44,9 @@ export async function start(data, opts = {}) {
 
   function play() { if (S.r && S.t >= S.r.end_t - 0.02) go(S.r.i + 1 < R.rallies.length ? R.rallies[S.r.i + 1].start_t : S.r.start_t); S.play = true; ui.playing(true); sound.wake(); if (S.ar && !S.film && !S.hold && !S.ar.open) roll(); }
   function pause(quiet) { S.play = false; ui.playing(false); if (!quiet) S.resume = false; if (S.video) ui.vid.pause(); if (S.ar && !S.film) aim(); }
-  function enter(r) { if (r === S.r) return; S.r = r; ui.rally(r); fx.overview(r, S.paths); S.shot = undefined; }
+  /** 換到這一回合的原影片。自己選的影片是完整的一支，時間不用再換算 */
+  function tune(r) { src = R.source(r); if (S.own && R.match) src.start = 0; const f = film(r); if (f && ui.vid.getAttribute("src") && ui.vid.getAttribute("src") !== f) { ui.vid.src = f; S.seen = null; } }
+  function enter(r) { if (r === S.r) return; S.r = r; tune(r); ui.rally(r); fx.overview(r, S.paths); S.shot = undefined; }
   function go(t, exact) { S.t = clamp(t, R.t0, R.t1); enter(R.rallyAt(S.t)); S.hold = S.back = null; S.ended = 0; S.wait = 0; for (const h of S.done) if (h.t >= S.t - 0.01) S.done.delete(h); if (exact) S.done.clear(); for (const h of H[S.r.i]) if (h.t < S.t - 0.02 && !S.done.has(h)) S.done.add(h), (h.az0 = null); S.exact = !!exact; fresh = true; if (S.ar) { S.ar.hole = 0; S.ar.open = null; dir.flight = null; S.ar.scan = reduced || S.t > S.r.start_t + 0.05 ? 9 : 0; if (!S.film) aim(), S.play && roll(); } }
   function step(d) {
     const i = R.shots.findIndex((s) => s.t > S.t + 0.02), n = R.shots.length, now = i < 0 ? n : i; pause();
@@ -70,7 +74,7 @@ export async function start(data, opts = {}) {
       else if (h.az0 != null && d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
     }
     if (live && !S.wait) { const v = ui.vid, k = S.rough ? S.rate : [1, 0.6, 0.35, 0.2].find((q) => rate >= q * 0.82) || 0.12; if (Math.abs(v.playbackRate - k) > 0.02) try { v.playbackRate = k; } catch { /* 不能放這麼慢就照原速 */ } } else S.t += dt * rate;
-    if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2) { const n = R.rallies[r.i + 1] || (S.hero && R.rallies[0]); if (n) go(n.start_t); else { pause(); if (!S.ar) S.wait = 0; } } }
+    if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2 && !S.film) { const n = R.rallies[r.i + 1] || (S.hero && R.rallies[0]); if (n) go(n.start_t); else { pause(); if (!S.ar) S.wait = 0; } } }
   }
 
   /** 這一次定格多長。疊圖時，下一個精彩球（或這一分的結尾）就在眼前的話，3D 世界不收回，直接接下去 */
@@ -96,28 +100,27 @@ export async function start(data, opts = {}) {
   /** 疊圖：影片照播，球路、落點、號碼貼在上面；精彩球定格時，3D 世界從擊球點擴散開來 */
   function overlay(src) { under(src); S.ar = { scan: reduced ? 9 : 0, hole: 0, at: [0.5, 0.5], k: 0, vt: null, open: null }; ui.camera("ar"); layout(); if (!S.film) aim(), S.play && roll(); }
   function uncompare() { if (!S.video) return; S.video = false; S.ar = dir.eye = S.now = null; S.hold = null; ui.vid.pause(); ui.vid.playbackRate = 1; ui.vid.hidden = ui.wipe.hidden = true; wipeTo(S.wipe); }
-  const start = (R.meta.source && R.meta.source.start_s) || 0;
   /** 讓影片跳到現在這一刻 */
   function aim() { const t = videoTime(); S.ar.vt = dir.eye = S.now = null; if (Math.abs(ui.vid.currentTime - t) > 0.004) ui.vid.currentTime = t; }
   function roll() { const v = ui.vid; if (v.paused) v.play().catch((e) => { if (e.name === "NotAllowedError") setTimeout(() => { if (v.paused && S.ar && S.play && !S.hold && !S.ar.open && !S.film) pause(); }, 250); }); } // 省電模式會擋自動播放：停在播放鍵，按了就能播。有的瀏覽器嘴上說不行其實在播，所以等一下再看
   /** 疊圖播放時影片是主人：時間跟著真正顯示出來的那一格走，圖才貼得住。還沒有新的一格就回傳 false */
   function chase() {
     const v = ui.vid; if (v.seeking || v.readyState < 2) return false; if (v.ended) { S.t = S.r.end_t; return true; } if (v.paused) roll();
-    const q = R.atVideo((S.ar.vt ?? v.currentTime) - start); S.ar.off = q.k < 0; if (q.k >= 0) dir.eye = q.k; S.now = q.t; S.t = Math.max(S.t, q.t); return true; // 換機位時影片會倒退一點點（慢的那一台），時間不跟著倒退
+    const q = R.atVideo((S.ar.vt ?? v.currentTime) - src.start); S.ar.off = q.k < 0; if (q.k >= 0) dir.eye = q.k; S.now = q.t; S.t = Math.max(S.t, q.t); return true; // 換機位時影片會倒退一點點（慢的那一台），時間不跟著倒退
   }
   ui.vid.addEventListener("error", () => { // 有的播放器在放慢的時候會壞掉：重新載入，從同一刻繼續，之後不再放慢；還是不行就看 3D
     const v = ui.vid; if (!S.ar || S.film || !v.getAttribute("src")) return; if (S.rough) return act.camera("auto"); S.rough = true; v.load(); v.addEventListener("loadeddata", () => { if (S.ar && !S.film) aim(), S.play && !S.hold && !S.ar.open && roll(); }, { once: true });
   });
   for (const k of ["preservesPitch", "webkitPreservesPitch"]) if (k in ui.vid) ui.vid[k] = false; // 慢動作時聲音跟著變低
   if (ui.vid.requestVideoFrameCallback) { const seen = (_, m) => { S.seen = m.mediaTime; S.count++; if (S.ar) S.ar.vt = m.mediaTime, (fresh = true); ui.vid.requestVideoFrameCallback(seen); }; ui.vid.requestVideoFrameCallback(seen); }
-  const quiet = () => S.ar && !S.film && !S.ar.open && !S.hold && R.meta.sound !== null; // 原影片自己有聲音，就不配合成的
+  const quiet = () => S.ar && !S.film && !S.ar.open && !S.hold && (R.match ? src.lag != null : R.meta.sound !== null); // 原影片自己有聲音，就不配合成的
   function wipeTo(u) { S.wipe = clamp(u, 0.02, 0.98); ui.wipe.style.left = `${S.wipe * 100}%`; ui.gl.style.clipPath = S.video && !S.ar && dir.mode === "origin" && !dir.free ? `inset(0 0 0 ${S.wipe * 100}%)` : ""; }
 
   const ready = () => { if (opts.embed) parent.postMessage({ ready: 1 }, "*"); }; // 有畫面可以看了
   /** 開場：直接在原影片上疊圖（先掃出球場線，再開打）；影片播不出來就看 3D */
   function intro() {
     const c = R.meta.cameras && R.meta.cameras[0]; if (!opts.video || !c || !c.P) { ready(); return play(); }
-    go(R.rallies[0].start_t); overlay(opts.video); let gone = false;
+    go(R.rallies[0].start_t); overlay(film(S.r)); let gone = false;
     const begin = (ok) => { if (gone) return; gone = true; if (!ok && S.ar) act.camera("auto"); ready(); if (S.ar) S.ar.scan = reduced ? 9 : 0; if (!S.film && !reduced) play(); }; // 不想看動態的人，先停在第一格
     ui.vid.addEventListener("seeked", () => begin(true), { once: true }); ui.vid.addEventListener("loadeddata", () => !ui.vid.seeking && begin(true), { once: true }); setTimeout(() => begin(ui.vid.readyState > 1), 4000);
   }
@@ -153,18 +156,18 @@ export async function start(data, opts = {}) {
 
   /** 讓原影片裡分析的範圍（黑邊以內）剛好對上 3D 的原機位 */
   function videoRect() {
-    const [W, H] = R.meta.image_size || [16, 9], q = R.meta.source || { size: [W, H] }, k = Math.min(stage.w / W, stage.h / H), [x0, y0, x1] = q.crop || [0, 0, q.size[0]], z = (k * W) / (x1 - x0);
-    return { x: (stage.w - W * k) / 2 - x0 * z, y: (stage.h - H * k) / 2 - y0 * z, w: q.size[0] * z, h: q.size[1] * z, inner: [(stage.w - W * k) / 2, (stage.h - H * k) / 2, W * k, H * k] };
+    const { size: [W, H], full, crop: [x0, y0, x1] } = R.picture(eye()), k = Math.min(stage.w / W, stage.h / H), z = (k * W) / (x1 - x0);
+    return { x: (stage.w - W * k) / 2 - x0 * z, y: (stage.h - H * k) / 2 - y0 * z, w: full[0] * z, h: full[1] * z, inner: [(stage.w - W * k) / 2, (stage.h - H * k) / 2, W * k, H * k] };
   }
   /** 影片和 3D 一起推近之後，影片在畫面上的位置 */
   function zoomed() { const q = videoRect(), { x, y, z } = S.crop || { x: 0, y: 0, z: 1 }, [a, b, w, h] = q.inner; return { x: (q.x - x) * z, y: (q.y - y) * z, w: q.w * z, h: q.h * z, inner: [(a - x) * z, (b - y) * z, w * z, h * z] }; }
   function placeVideo() { const q = videoRect(), r = zoomed(), z = r.w / q.w, at = steady(); Object.assign(ui.vid.style, { width: `${q.w.toFixed(2)}px`, height: `${q.h.toFixed(2)}px`, transform: at ? css(homography([[0, 0], [q.w, 0], [q.w, q.h], [0, q.h]], at.at)) : `translate(${r.x.toFixed(2)}px,${r.y.toFixed(2)}px) scale(${z.toFixed(5)})` }); }
   /** 相機會動時，影片該怎麼放，球場才會停在參考畫面的位置（順便把手持的晃動消掉）：at 是影片的四個角，box 是分析範圍一定有畫面的部分 [x0, y0, x1, y1]。相機沒動就是 null */
   function steady() {
-    const d = S.video && R.shake((S.film || !S.play || !S.ar || S.ar.vt == null ? videoTime() + S.wait : S.ar.vt) - start); if (!d) return null; const { x, y, w, h, inner: [a, b, iw, ih] } = zoomed(), W = R.meta.image_size, k = iw / W[0], from = [[a, b], [a + iw, b], [a + iw, b + ih], [a, b + ih]], m = homography(from, from.map(([p, q], i) => [p + d[2 * i] * k, q + d[2 * i + 1] * k]));
+    const d = S.video && R.shake((S.film || !S.play || !S.ar || S.ar.vt == null ? videoTime() + S.wait : S.ar.vt) - src.start); if (!d) return null; const { x, y, w, h, inner: [a, b, iw, ih] } = zoomed(), W = R.picture(eye()).size, k = iw / W[0], from = [[a, b], [a + iw, b], [a + iw, b + ih], [a, b + ih]], m = homography(from, from.map(([p, q], i) => [p + d[2 * i] * k, q + d[2 * i + 1] * k]));
     const go = ([p, q]) => { const s = m[6] * p + m[7] * q + 1; return [(m[0] * p + m[1] * q + m[2]) / s, (m[3] * p + m[4] * q + m[5]) / s]; }, c = from.map(go); return { at: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(go), box: [Math.max(c[0][0], c[3][0]), Math.max(c[0][1], c[1][1]), Math.min(c[1][0], c[2][0]), Math.min(c[2][1], c[3][1])] };
   }
-  const videoTime = () => { const c = R.meta.cameras[Math.max(0, R.cameraAt(S.t))]; return S.t + ((c && c.delay_s) || 0) + ((R.meta.source && R.meta.source.start_s) || 0); }; // 3D 的時間 → 原影片的時間
+  const videoTime = () => { const c = R.meta.cameras[Math.max(0, R.cameraAt(S.t))]; return S.t + ((c && c.delay_s) || 0) + src.start; }; // 3D 的時間 → 原影片的時間
   function layout() { const r = ui.stage.getBoundingClientRect(); if (r.width < 2 || S.film) return; stage.resize(r.width, r.height); placeVideo(); dir.aspect = r.width / r.height; dir.first = true; ui.lineKey = null; wipeTo(S.wipe); fresh = true; }
   new ResizeObserver(layout).observe(ui.stage); layout();
 
@@ -184,7 +187,7 @@ export async function start(data, opts = {}) {
     for (const p of players) p.update(now, bp);
     const f = focus(); dir.outro = (S.ar ? S.wait > (S.ar.open ? 0 : 0.3) : S.wait > 0 || (over && !S.play && S.t >= r.end_t - 0.005)) ? { r, u: (dir.outro ? dir.outro.u : 0) + dt, force: !!S.ar } : null; let slow = S.back ? 1 : f ? f.w : 0; if (f) f.root = f.kind === "hit" && f.s.player ? (players.find((p) => p.id === f.s.player) || players[0]).root : f.at;
     S.slow = lerp(S.slow || 0, slow, 0.2); dir.update(now, dt, f); crop(dir.outro ? 1 : f ? f.w : 0); fx.update(now, dt, stage.camera, { slow: S.slow, big: !!S.ar && !(S.ar.hole >= 1) });
-    if (S.video && !S.film && !(S.ar && S.play)) { const vt = videoTime(); if (Math.abs(ui.vid.currentTime - vt) > (S.play ? 0.09 : 0.008) && !ui.vid.seeking) ui.vid.currentTime = vt; if (S.play && ui.vid.paused) { ui.vid.playbackRate = S.rate; ui.vid.play().catch(() => 0); } wipeTo(S.wipe); if (R.meta.moves) placeVideo(); }
+    if (S.video && !S.film && !(S.ar && S.play)) { const vt = videoTime(); if (Math.abs(ui.vid.currentTime - vt) > (S.play ? 0.09 : 0.008) && !ui.vid.seeking) ui.vid.currentTime = vt; if (S.play && ui.vid.paused) { ui.vid.playbackRate = S.rate; ui.vid.play().catch(() => 0); } wipeTo(S.wipe); if (R.meta.moves || S.lens !== R.picture(eye()).size) S.lens = R.picture(eye()).size, placeVideo(); }
     unveil(dt); const ar = S.ar && blend(f, dt); annotate(f); if (!S.film) ui.timeline(S.t, r), ui.telemetry(S.t, b); stage.render(clock(), S.slow, ar);
   }
 
@@ -195,7 +198,7 @@ export async function start(data, opts = {}) {
     const late = !S.film && !S.play && A.vt != null && Math.abs(A.vt - videoTime()) > 0.06, want = A.off || late ? 0 : 1; A.k += (want - A.k) * (S.film ? 1 : Math.min(1, dt * 16 + 0.05));
     over.update(S.now ?? S.t, clock(), A.scan, stage.camera, clamp(W * 0.05, 19, 30), H_, S.wait);
     const far = Math.hypot(Math.max(A.at[0], 1 - A.at[0]) * asp, Math.max(A.at[1], 1 - A.at[1])) * 1.12 + 0.04;
-    return { hole: [...A.at, A.hole >= 1 ? 9 : A.hole * far], rect: [x0 / W, 1 - y1 / H_, x1 / W, 1 - y0 / H_], key: [dir.eye ?? R.cameraAt(S.t), W, H_].map((v) => Math.round(v)).join(), crop: [S.crop.x / W, 1 - S.crop.y / H_ - 1 / S.crop.z, 1 / S.crop.z], k: A.k * (1 - smooth(0.25, 0.7, A.hole)) * (A.open ? 1 : 1 - smooth(0, 0.28, S.wait)) };
+    return { hole: [...A.at, A.hole >= 1 ? 9 : A.hole * far], rect: [x0 / W, 1 - y1 / H_, x1 / W, 1 - y0 / H_], key: [eye(), W, H_].map((v) => Math.round(v)).join(), crop: [S.crop.x / W, 1 - S.crop.y / H_ - 1 / S.crop.z, 1 / S.crop.z], k: A.k * (1 - smooth(0.25, 0.7, A.hole)) * (A.open ? 1 : 1 - smooth(0, 0.28, S.wait)) };
   }
 
   // ---- 手勢：單指環繞、兩指縮放平移、點兩下回導播
@@ -224,7 +227,7 @@ export async function start(data, opts = {}) {
    *  回傳每 0.1 秒一組 [x, y, 倍率]；k：哪一台攝影機 */
   function path(r, k) {
     const W = stage.w, H_ = stage.h, id = [r.i, k, W, H_, S.film ? 1 : 0].join(); if (paths.has(id)) return paths.get(id); if (paths.size > 40) paths.clear();
-    const m = R.meta.cameras[k].P, [iw, ih] = R.meta.image_size, [a, b, w, h] = videoRect().inner, n = Math.ceil((r.end_t - r.start_t) * 10) + 2, box = [], at = ([x, y, z]) => { const [u, v, d] = m.map((q) => q[0] * x + q[1] * y + q[2] * z + q[3]); return [a + (u / d / iw) * w, b + (v / d / ih) * h]; };
+    const m = R.meta.cameras[k].P, [iw, ih] = R.picture(k).size, [a, b, w, h] = videoRect().inner, n = Math.ceil((r.end_t - r.start_t) * 10) + 2, box = [], at = ([x, y, z]) => { const [u, v, d] = m.map((q) => q[0] * x + q[1] * y + q[2] * z + q[3]); return [a + (u / d / iw) * w, b + (v / d / ih) * h]; };
     for (let i = 0; i < n; i++) {
       const t = r.start_t + i / 10, q = [], g = R.ball(clamp(t, r.start_t, r.end_t)); for (const p of players) { const f = R.feet(p.id, t); if (f) for (const [dx, z] of [[-1.3, 0], [1.3, 0], [-1.3, 6.6], [1.3, 6.6]]) q.push(at([f[0] + dx, f[1] + (z ? 0 : p.near ? 0.8 : -0.4), z])); } if (g) q.push(at([g.p[0], g.p[1], Math.min(g.p[2], 11)]));
       const xs = q.map((v) => v[0]), ys = q.map((v) => v[1]); box.push(q.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : box[i - 1] || [a, b, a + w, b + h]);
@@ -239,21 +242,21 @@ export async function start(data, opts = {}) {
   }
   /** 疊圖和影片的開場：把原影片和 3D 一起推近；鏡頭離開原機位時再退回全景。away：離開多遠（0–1） */
   function crop(away = 0) {
-    const cam = stage.camera, on = S.video && (S.film || S.ar); if (!on && !(S.crop && dir.flight)) { if (S.crop) S.crop = null, cam.clearViewOffset(); return; } const W = stage.w, H_ = stage.h, k = Math.max(0, dir.eye ?? R.cameraAt(S.t));
+    const cam = stage.camera, on = S.video && (S.film || S.ar); if (!on && !(S.crop && dir.flight)) { if (S.crop) S.crop = null, cam.clearViewOffset(); return; } const W = stage.w, H_ = stage.h, k = eye();
     if (S.ar) {
       const list = path(S.r, k), i = clamp(((S.now ?? S.t) - S.r.start_t) * 10, 0, list.length - 1.001), j = Math.floor(i), [x, y, z] = list[j].map((v, c) => lerp(v, list[j + 1][c], i - j)); S.crop = { x, y, z }; if (!S.film) placeVideo();
     } else if (on) {
-      const { P: m } = R.meta.cameras[k], [iw, ih] = R.meta.image_size, [a, b, w, h] = videoRect().inner, xs = [], ys = [];
+      const { P: m } = R.meta.cameras[k], [iw, ih] = R.picture(k).size, [a, b, w, h] = videoRect().inner, xs = [], ys = [];
       for (const [x, y, z] of [[0, 0, 6], [20, 0, 6], [0, 44, 0], [20, 44, 0]]) { const [u, v, d] = m.map((r) => r[0] * x + r[1] * y + r[2] * z + r[3]); if (d) xs.push(a + (u / d / iw) * w), ys.push(b + (v / d / ih) * h); }
       const x0 = Math.min(...xs), x1 = Math.max(...xs), z = clamp((W * 0.93) / (x1 - x0), 1, 2), cw = W / z, ch = H_ / z; S.crop = { z, x: clamp((x0 + x1) / 2 - cw / 2, a, a + w - cw), y: clamp((Math.min(...ys) + Math.max(...ys)) / 2 - ch * 0.48, 0, H_ - ch) };
     }
     const c = S.crop, f = dir.flight, u = on ? away : clamp(f.u, 0, 1), e = u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2; if (e >= 1) cam.clearViewOffset(); else cam.setViewOffset(W, H_, lerp(c.x, 0, e), lerp(c.y, 0, e), lerp(W / c.z, W, e), lerp(H_ / c.z, H_, e));
   }
-  const END = 3.4, real = clock, app = {
+  let cut = {}; const real = clock, ended = () => S.wait >= (cut.tail ?? 3.4) || (cut.to != null && S.t >= cut.to && !S.hold && !S.back), app = {
     S, R, stage, ui, headline: (h) => headline(R, h), get rally() { return S.r; }, get original() { const c = R.meta.cameras && R.meta.cameras[0]; return !!(opts.video && c && c.P); },
     enter(f) { pause(); S.film = { paths: S.paths, rate: S.rate, t: S.r.start_t, level: stage.level, home: S.ar ? "ar" : "auto" }; stage.level = Math.max(1, stage.level); uncompare(); endIntro(); S.paths = false; S.rate = 1; stage.resize(390, (390 * f.height) / f.width, [f.width, f.height]); dir.aspect = f.width / f.height; dir.set("auto"); },
     /** 原影片在這裡播得出來嗎 */
-    async probe(r) { if (!ui.vid.getAttribute("src")) ui.vid.src = opts.video; ui.vid.hidden = false; S.t = r.start_t; return app.sync(4000); },
+    async probe(r) { S.t = r.start_t; tune(r); if (!ui.vid.getAttribute("src")) ui.vid.src = film(r); ui.vid.hidden = false; return app.sync(4000); },
     /** 等原影片真的顯示出 S.t 這一刻的那一格。只聽 seeked 不夠：顯示卡忙的時候，跳到了但畫面還是舊的 */
     async sync(ms = 2500) {
       const v = ui.vid, t = Math.min(videoTime() + S.wait, (v.duration || 1e9) - 0.02), right = () => S.seen != null && t - S.seen > -0.004 && t - S.seen < 1 / R.fps + 0.002, able = !!v.requestVideoFrameCallback && !S.shy;
@@ -262,20 +265,22 @@ export async function start(data, opts = {}) {
       if (!ok || !able) return ok; const n = S.count, t0 = performance.now(); while (!right() && performance.now() - t0 < (S.count > n ? 90 : 700)) await new Promise((r) => setTimeout(r, 4));
       if (S.count === n && (S.quiet = (S.quiet || 0) + 1) > 4) S.shy = true; else if (S.count > n) S.quiet = 0; return true; // 有的瀏覽器暫停時不會回報，就不再等
     },
-    /** 回到這一回合的開頭；先只跑時間，數出總共幾格 */
-    begin(r, dt, how, log) {
-      const reset = () => { S.play = S.video = false; S.ar = S.intro = dir.eye = S.now = null; dir.set("auto"); go(r.start_t, true); for (const h of H[r.i]) h.az0 = h.stamp = null; S.r = null; S.over = undefined; dir.outro = null; sound.log = []; frame(0); S.play = true; if (how) S.video = true, dir.set("origin"); if (how === "intro") S.intro = 0, wipeTo(0.98); if (how === "ar") S.ar = { scan: 0, hole: 0, at: [0.5, 0.5], k: 1, vt: null, open: null }; if (how) frame(0); }; let n = 0; reset();
-      for (; S.wait < END && n < 36000; n++) app.skip(dt); reset(); sound.log = log; return n;
+    /** 倒回這一段的開頭；先只跑時間，數出總共幾格。c：{r（哪一回合）, from、to（只要中間一段）, hold（一定要定格的那一拍）, name, value, unit（定格時的大字）, tail（結束後再留幾秒）} */
+    begin(c, dt, how, log) {
+      const r = c.r, list = H[r.i], at = c.from ?? r.start_t; cut = c; for (const h of list.filter((q) => q.made)) list.splice(list.indexOf(h), 1);
+      const s = c.hold, x = s && c.name === "過網最驚險" ? R.crossing(s) : null, main = s && { t: x ? x.t : s.t, s, x, kind: x ? "cross" : "hit", name: c.name, value: c.value, unit: c.unit, at: toScene(x ? x.pos : s.contact, new V3()), pre: x ? 0.3 : 0.42, dur: 3.2, r: x ? 2.5 : undefined, made: true }; if (main) list.push(main), list.sort((a, b) => a.t - b.t);
+      const reset = () => { S.play = S.video = false; S.ar = S.intro = dir.eye = S.now = null; dir.set("auto"); go(at, true); for (const h of list) { h.az0 = h.stamp = null; if (main && h !== main && Math.abs(h.t - main.t) < 1.6) S.done.add(h); } S.r = null; S.over = undefined; dir.outro = null; sound.log = []; frame(0); S.play = true; if (how) S.video = true, dir.set("origin"); if (how === "intro") S.intro = 0, wipeTo(0.98); if (how === "ar") S.ar = { scan: 0, hole: 0, at: [0.5, 0.5], k: 1, vt: null, open: null }; if (how) frame(0); }; let n = 0; reset();
+      for (; !ended() && n < 36000; n++) app.skip(dt); reset(); sound.log = log; return n;
     },
-    holds: (r) => H[r.i].length,
+    holds: (r) => H[r.i].length, best: () => montage(R),
     skip(dt) { advance(dt); const f = dir.flight; if (f && (f.u += dt / f.dur) >= 1) dir.flight = null; unveil(dt); },
-    tick(dt, t) { clock = () => t; sound.at = t; frame(dt); return S.wait >= END; },
+    tick(dt, t) { clock = () => t; sound.at = t; frame(dt); return ended(); },
     /** 疊圖：先把時間推進，等影片跳到那一格，再畫 */
-    move(dt, t) { clock = () => t; sound.at = t; advance(dt); return S.wait >= END; },
+    move(dt, t) { clock = () => t; sound.at = t; advance(dt); return ended(); },
     draw(dt) { frame(dt, true); },
     rect: zoomed, steady, /** 這一格該配錄音的第幾秒：聽得出擊球聲就用它對時（轉播裡每台攝影機的畫面會晚一點，聲音不會），不然就跟著畫面 */
-    time: () => (R.meta.sound ? S.t + start + R.meta.sound.lag_ms / 1000 : videoTime()) + S.wait, hits: (r) => (R.meta.sound ? r.shots.filter((s) => s.sound_ms != null).map((s) => s.t + start + (R.meta.sound.lag_ms + s.sound_ms) / 1000) : []), get source() { return S.file || opts.video; },
-    leave() { const k = S.film; if (!k) return; sound.log = null; clock = real; S.play = false; S.intro = null; uncompare(); ui.vid.hidden = true; S.film = S.crop = null; stage.camera.clearViewOffset(); stage.level = k.level; S.paths = k.paths; S.rate = k.rate; dir.flight = null; dir.outro = null; act.camera("auto"); go(k.t); S.r = null; S.over = undefined; layout(); if (k.home === "ar") act.camera("ar"); frame(0); },
+    time: () => (src.lag != null ? S.t + src.start + src.lag : videoTime()) + S.wait, hits: (r) => (src.lag != null ? r.shots.filter((s) => s.sound_ms != null).map((s) => s.t + src.start + src.lag + s.sound_ms / 1000) : []), source: (r) => S.file || film(r),
+    leave() { const k = S.film; if (!k) return; for (const l of H) for (const h of l.filter((q) => q.made)) l.splice(l.indexOf(h), 1); sound.log = null; clock = real; S.play = false; S.intro = null; uncompare(); ui.vid.hidden = true; S.film = S.crop = null; stage.camera.clearViewOffset(); stage.level = k.level; S.paths = k.paths; S.rate = k.rate; dir.flight = null; dir.outro = null; act.camera("auto"); go(k.t); S.r = null; S.over = undefined; layout(); if (k.home === "ar") act.camera("ar"); frame(0); },
   }, studio = new Studio(app, ui, opts);
 
   let last = performance.now(), idle = 0;
@@ -318,12 +323,16 @@ function lines([x, y]) {
 /** 定格時最想讓人記住的一個數字（輸出影片用） */
 function headline(R, m) {
   const s = m.s, V = ([v, u]) => ({ value: Number.isFinite(+v) ? +v : null, digits: (v.split(".")[1] || "").length, unit: u }), what = `${TYPE[s.type] || ""} ${speed(s.speed_mph).join(" ")}`;
+  if (m.name) return { label: m.name, ...V([String(m.value), m.unit]), sub: `${m.unit === speed(1)[1] ? TYPE[s.type] || "" : what}${s.player ? `，球員 ${s.player}` : ""}` };
   if (m.kind === "land") { const [d, name] = lines(m.b.pos); return { label: d >= 0 ? "界內" : "出界", ...V(dist(Math.abs(d))), sub: `${d >= 0 ? "離" : "超出"}${name}` }; }
   if (m.kind === "cross") return { label: s.net_cord ? "擦網而過" : WHY.tight, ...V(small(s.net_clearance_in)), sub: what };
-  if (m.kind === "net") return { label: "掛網", ...V(dist(Math.max(0, netHeight(m.n.pos[0]) - m.n.pos[2]))), sub: "低於網頂" };
+  if (m.kind === "net") return tape(m) ? { label: "掛網", value: null, sub: "打在網子上緣的白帶" } : { label: "掛網", ...V(dist(netHeight(m.n.pos[0]) - m.n.pos[2])), sub: "低於網頂" };
   if (m.why === "hands") return { label: WHY.hands, value: s.reaction_s, digits: 2, unit: "秒", sub: what };
   return { label: WHY[m.why] || REASON[m.why] || TYPE[s.type], ...V(speed(s.speed_mph)), pm: s.speed_sd_mph > 0 ? `±${Math.max(1, s.speed_sd_mph * (unit.metric ? 1.609 : 1)).toFixed(0)}` : "", sub: `${TYPE[s.type] || ""}${s.player ? `，球員 ${s.player}` : ""}` };
 }
+
+/** 掛網的球是不是打在白帶上（網子最上面 2 吋） */
+const tape = (m) => netHeight(m.n.pos[0]) - m.n.pos[2] < 0.17;
 
 /** 一個瞬間可以量的東西 → 標籤與量測線 */
 function measures(R, m, film) {
@@ -338,7 +347,7 @@ function measures(R, m, film) {
     const p = toScene(m.x.pos, new V3()), top = new V3(p.x, netHeight(m.x.pos[0]) * FT, 0); out.push({ a: top, b: new V3(p.x, Math.max(p.y, top.y + 0.012), 0), at: top.clone().lerp(p, 0.5), dy: -44, html: s.net_cord ? "擦網而過" : `過網 ${num(small(s.net_clearance_in))}${pmSmall(s.net_clearance_sd_in)}${film ? "" : `<br>${WHY.tight}`}` });
     out.push({ same: true, at: p, dy: 40, html: `${TYPE[s.type] || ""} ${num(speed(s.speed_mph))}` }); return out;
   }
-  if (m.kind === "net") { const p = toScene(m.n.pos, new V3()), top = p.clone(); top.y = netHeight(m.n.pos[0]) * FT; out.push({ a: p, b: top, at: p.clone().lerp(top, 0.5), html: `低於網頂 ${num(dist(Math.max(0, netHeight(m.n.pos[0]) - m.n.pos[2])))}` }); return out; }
+  if (m.kind === "net") { const p = toScene(m.n.pos, new V3()), top = p.clone(); top.y = netHeight(m.n.pos[0]) * FT; out.push({ a: p, b: top, at: p.clone().lerp(top, 0.5), html: tape(m) ? "打在白帶上" : `低於網頂 ${num(dist(netHeight(m.n.pos[0]) - m.n.pos[2]))}` }); return out; }
   if (s.speed_mph != null) out.push({ at: c, big: true, dy: -40, html: `${num(speed(s.speed_mph))}${unit.metric ? pm((s.speed_sd_mph || 0) * 1.609, 0) : pm(s.speed_sd_mph, 1)}${m.why && WHY[m.why] ? `<br>${WHY[m.why]}` : ""}` });
   if (c) out.push({ a: new V3(c.x, 0.01, c.z), b: c, at: new V3(c.x, c.y * 0.45, c.z), html: `擊球高 ${num(dist(s.contact[2]))}` });
   if (s.net_clearance_in != null && s.net_clearance_in > -1 && s.net_clearance_in < 26 && s.net_x != null) { const top = netHeight(s.net_x) * FT, X = (s.net_x - 10) * FT; out.push({ a: new V3(X, top, 0), b: new V3(X, top + Math.max(0.02, s.net_clearance_in * 0.0254), 0), at: new V3(X, top + s.net_clearance_in * 0.0127, 0), html: s.net_cord ? "擦網而過" : `過網 ${num(small(s.net_clearance_in))}${pmSmall(s.net_clearance_sd_in)}` }); }

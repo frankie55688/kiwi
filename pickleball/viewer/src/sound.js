@@ -30,8 +30,9 @@ export class Sound {
 }
 
 /** 影片原本的聲音，照畫面的快慢播。map[i]：第 i 格配的是錄音的第幾秒；慢動作時聲音跟著變慢變低，進定格時讓那一聲「啪」正常響完，再只留餘音。
- *  hits：錄音裡每一聲擊球在第幾秒（會稍微提亮）。shift：整段提早多少 */
-function original(c, out, { buffer, t0, map, dt, hits = [] }, shift) {
+ *  hits：錄音裡每一聲擊球在第幾秒（會稍微提亮）。start：這一段從成品的第幾秒開始。shift：整段提早多少 */
+function original(c, out, { buffer, t0, map, dt, hits = [], start = 0 }, late) {
+  const shift = late - start;
   const N = map.length, rate = (i) => (i + 1 < N ? (map[i + 1] - map[i]) / dt : i ? (map[i] - map[i - 1]) / dt : 1), run = (i) => rate(i) > 0.05 && rate(i) < 2.2, at = (i) => Math.max(0, i * dt - shift);
   const low = c.createBiquadFilter(), room = c.createConvolver(), send = c.createGain(), vol = c.createGain(), lift = c.createGain(), tail = c.createGain(), d = buffer.getChannelData(0), sr = buffer.sampleRate;
   // 音量：安靜的來回和分出勝負後的歡呼可以差十倍，用每一段自己的大小聲來調，擊球聲才聽得清楚
@@ -48,15 +49,15 @@ function original(c, out, { buffer, t0, map, dt, hits = [] }, shift) {
     i = j;
   }
   /** 這個聲音要不要再疊上合成的：慢動作裡的落地、錄音裡聽不到的那一拍才要 */
-  return ([t, name]) => { const i = Math.min(N - 1, Math.max(0, Math.round(t / dt))), slow = !run(i) || rate(i) < 0.6 || (i > 0 && rate(i - 1) < 0.6); if (name === "slow" || name === "rewind") return true; if (name === "cheer") return map[N - 1] > t0 + buffer.duration + 1.5; return slow && !(name === "hit" && hits.some((h) => Math.abs(h - map[i]) < 0.09)); };
+  return ([t, name]) => { const i = Math.min(N - 1, Math.max(0, Math.round((t - start) / dt))), slow = !run(i) || rate(i) < 0.6 || (i > 0 && rate(i - 1) < 0.6); if (name === "slow" || name === "rewind") return true; if (name === "cheer") return map[N - 1] > t0 + buffer.duration + 1.5; return slow && !(name === "hit" && hits.some((h) => Math.abs(h - map[i]) < 0.09)); };
 }
 
-/** [[秒, 名稱, 參數]…] → 混好的 AudioBuffer（雙聲道 48 kHz）。own：影片原本的聲音 {buffer, t0, map, dt, hits} */
+/** [[秒, 名稱, 參數]…] → 混好的 AudioBuffer（雙聲道 48 kHz）。own：影片原本的聲音 [{buffer, t0, map, dt, hits, start}…]，一段一個；沒有就 null */
 export async function mix(events, seconds, own, shift = 0) {
   const rate = 48000, c = new OfflineAudioContext(2, Math.ceil(seconds * rate), rate), out = c.createGain(), v = new Voice(c, out); out.connect(c.destination);
   const hum = c.createBufferSource(), low = c.createBiquadFilter(), vol = c.createGain(), fade = Math.max(0.6, seconds - 0.5); hum.buffer = v.noise; hum.loop = true; low.type = "lowpass"; low.frequency.value = 420; // 場館的底噪
   const base = own ? 0.006 : 0.03; vol.gain.setValueAtTime(LOW, 0); vol.gain.linearRampToValueAtTime(base, 0.6); vol.gain.setValueAtTime(base, fade); vol.gain.linearRampToValueAtTime(LOW, seconds); hum.connect(low).connect(vol).connect(out); hum.start(0);
-  const need = own ? original(c, out, own, shift) : () => true; for (const e of events) if (need(e) && e[0] - shift < seconds - 0.05) v[e[1]](Math.max(0, e[0] - shift), e[2]);
+  const list = own || [], each = list.map((o) => original(c, out, o, shift)), need = (e) => { const k = list.findIndex((o) => e[0] >= o.start - 1e-6 && e[0] < o.start + o.map.length * o.dt - 1e-6); return k < 0 || each[k](e); }; for (const e of events) if (need(e) && e[0] - shift < seconds - 0.05) v[e[1]](Math.max(0, e[0] - shift), e[2]);
   const pcm = await c.startRendering(); for (let k = 0; k < 2; k++) { const d = pcm.getChannelData(k); for (let i = 0; i < d.length; i++) d[i] = 0.86 * Math.tanh(1.9 * d[i]); } // 推到社群影片常見的響度，尖峰用軟限幅收住
   return pcm;
 }

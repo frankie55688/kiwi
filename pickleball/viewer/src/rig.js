@@ -53,7 +53,7 @@ function numberTexture(n) {
 
 // 衣服、皮膚、鞋襪的界線用靜止姿勢的座標逐像素計算：再近看也不會有鋸齒
 const BODY_GLSL = `
-uniform vec3 uSkin, uShirt, uTrim, uShorts, uCap, uHair; uniform sampler2D uNumber; varying vec3 vRest;
+uniform vec3 uSkin, uShirt, uTrim, uShorts, uCap, uHair, uShoe; uniform sampler2D uNumber; varying vec3 vRest;
 float edge(float d) { float w = max(fwidth(d), 1e-5); return smoothstep(-w, w, d); }
 vec4 wear(vec3 r) { // rgb, 粗糙度
   float x = abs(r.x), y = r.y, z = r.z;
@@ -65,7 +65,7 @@ vec4 wear(vec3 r) { // rgb, 粗糙度
   c = mix(c, vec3(.92, .94, .96), sock); c = mix(c, uShirt, sock * min(stripe, 1.) * .9); rough = mix(rough, .9, sock);
   float shoe = edge(.092 - y + .25 * max(z - .02, 0.)) * edge(.125 - y);
   float swoosh = edge(.011 - abs(y - .052 - .16 * (z - .03))) * edge(z + .03) * edge(.085 - z);
-  vec3 sc = mix(vec3(.95, .96, .97), uShirt, swoosh); sc = mix(sc, vec3(.72, .77, .82), edge(.0245 - y));
+  vec3 sc = mix(uShoe, uShirt, swoosh); sc = mix(sc, vec3(.72, .77, .82), edge(.0245 - y));
   c = mix(c, sc, shoe); rough = mix(rough, .55, shoe);
   // 短褲：側邊滾一條隊色
   float sh = edge(y - .567) * edge(1.02 - y) * (1. - arm);
@@ -168,15 +168,21 @@ for (const [k, v] of Object.entries(REST_DIR.l)) REST_DIR.r[k] = mirror(v);
 const armN = { l: new V3().crossVectors(armDir, new V3(0, 0, 1)).normalize(), r: new V3().crossVectors(REST_DIR.r.arm, new V3(0, 0, 1)).normalize() };
 const legN = new V3(1, 0, 0);
 
+/** 影片裡量到的衣服顏色 → 3D 用的顏色：接近黑白灰的去掉偏色，整體提亮到「最亮的那件是白的」 */
+function cloth(hex, gain) {
+  const c = new THREE.Color(hex), q = {}; c.getHSL(q, THREE.SRGBColorSpace); const grey = q.s < 0.2 || q.l < 0.16 || q.l > 0.9; return c.setHSL(q.h, q.s * (grey ? 0.25 : 1.1), clamp(q.l * gain, 0.09, 0.95), THREE.SRGBColorSpace);
+}
+const light = (hex) => { const c = new THREE.Color(hex), q = {}; return c.getHSL(q, THREE.SRGBColorSpace).l; };
+
 export const SKINS = ["#c98f68", "#e2b48f", "#8d5a3c", "#d8a37c"], HAIRS = ["#2a1d16", "#5a3a22", "#15110f", "#3b2a1e"];
 
 export class Player {
   constructor(info, k, replay, colors) {
     this.info = info; this.id = info.id; this.replay = replay; this.near = info.team === "near";
-    const team = colors[info.team], C = (c) => new THREE.Color(c);
+    const team = colors[info.team], C = (c) => new THREE.Color(c), top = Math.max(...replay.players.flatMap((p) => (p.wear || []).filter(Boolean).map(light)), 0.5), real = (i, other) => (info.wear && info.wear[i] ? cloth(info.wear[i], clamp(0.94 / top, 1, 1.5)) : C(other)); // 上衣用隊伍的顏色，帽子、褲子、鞋子照影片裡的
     this.bones = BONES.map(() => { const b = new THREE.Bone(); b.matrixAutoUpdate = false; b.matrixWorldAutoUpdate = false; return b; });
     const inv = boneRest.map((p) => new M4().makeTranslation(-p.x, -p.y, -p.z));
-    this.mat = bodyMaterial({ uSkin: C(SKINS[k % 4]), uShirt: C(team), uTrim: C("#ffffff"), uShorts: C(this.near ? "#1a2130" : "#e9eef3"), uCap: C(k % 2 ? "#f4f6f8" : team),
+    this.mat = bodyMaterial({ uSkin: C(SKINS[k % 4]), uShirt: C(team), uTrim: C("#ffffff"), uShorts: real(2, this.near ? "#1a2130" : "#e9eef3"), uCap: real(0, k % 2 ? "#f4f6f8" : team), uShoe: real(3, "#f6f8fa"),
       uHair: C(HAIRS[k % 4]), uNumber: numberTexture(this.id) });
     this.mesh = new THREE.SkinnedMesh(bodyGeometry(), this.mat);
     this.mesh.bindMode = THREE.DetachedBindMode;

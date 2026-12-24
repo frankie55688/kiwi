@@ -20,8 +20,8 @@ export function toScene(p, out) {
   return out;
 }
 
-function decodePose(q) {
-  const raw = Uint8Array.from(atob(q.data), (c) => c.charCodeAt(0));
+function decodePose(text) {
+  const raw = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
   const v = new Int16Array(raw.buffer), n = v.length / 3, out = new Float32Array(v.length);
   for (let i = 0; i < n; i++) {
     if (v[3 * i] === -32768) { out[3 * i] = NaN; continue; }
@@ -29,7 +29,7 @@ function decodePose(q) {
     out[3 * i + 1] = v[3 * i + 2] * 0.01 * FT;
     out[3 * i + 2] = (v[3 * i + 1] * 0.01 - 22) * FT;
   }
-  return { data: out, n: q.n, hand: q.hand, scale: q.scale };
+  return out;
 }
 
 function search(list, t, key) { // 最後一個 key ≤ t 的索引；沒有就是 −1
@@ -45,15 +45,19 @@ export class Replay {
     this.segs = [...d.ball].sort((a, b) => a.t0 - b.t0);
     this.players = d.players.map((p) => ({ ...p, id: +p.id }));
     this.byId = Object.fromEntries(this.players.map((p) => [p.id, p]));
+    const segs = d.rallies.map(() => []); for (const b of this.segs) segs[b.rally]?.push(b);
     this.rallies = d.rallies.map((r, i) => {
       const last = r.shots[r.shots.length - 1];
       const after = [...r.bounces, ...r.nets].filter((e) => e.t > last.t).map((e) => e.t), decided = after.length ? Math.min(...after) : r.end_t;
-      return { ...r, i, segs: this.segs.filter((b) => b.rally === i), decided_t: Math.min(decided, r.end_t - 0.02) };
+      return { ...r, i, segs: segs[i], decided_t: Math.min(decided, r.end_t - 0.02) };
     });
+    this.match = this.meta.match || null; // 整場（好幾段分開分析再合併的）才有
+    const won = { near: 0, far: 0 }; this.match?.parts.forEach((p, k) => { for (let i = p.rallies[0]; i < p.rallies[0] + p.rallies[1]; i++) if (this.rallies[i]) this.rallies[i].part = k; });
+    for (const r of this.rallies) { r.won = [{ ...won }]; if (r.winner) won[r.winner]++; r.won.push({ ...won }); } // 這一回合之前、之後，兩隊各贏了幾個回合
     this.shots = this.rallies.flatMap((r) => r.shots.map((s) => { s.rally = r.i; return s; }));
     this.hz = d.poses ? d.poses.hz : 25;
     this.pose = {};
-    if (d.poses) for (const [p, q] of Object.entries(d.poses.players)) this.pose[p] = decodePose(q);
+    if (d.poses) for (const [p, q] of Object.entries(d.poses.players)) this.pose[p] = { hand: q.hand, scale: q.scale, parts: (q.parts || [{ t0: 0, n: q.n, data: q.data }]).map((v) => ({ ...v })) }; // 用到那一段才解開
     this.tracks = {};
     for (const [p, list] of Object.entries(d.player_tracks || {})) this.tracks[p] = list;
     this.fps = this.meta.fps || 60;
@@ -93,9 +97,11 @@ export class Replay {
 
   /** 球員骨架（場景座標），寫進 out（NJ×3）。回傳 false 表示這個時刻沒有資料 */
   joints(id, t, out) {
-    const q = this.pose[id];
-    if (!q) return false;
-    const x = clamp(t * this.hz, 0, q.n - 1.001), i = Math.floor(x), u = x - i, d = q.data, W = NJ * 3;
+    const parts = this.pose[id]?.parts;
+    if (!parts?.length) return false;
+    const q = parts[Math.max(0, search(parts, t, "t0"))], x = clamp((t - q.t0) * this.hz, 0, q.n - 1.001), i = Math.floor(x), u = x - i, W = NJ * 3;
+    if (typeof q.data === "string") q.data = decodePose(q.data);
+    const d = q.data;
     const b = i * W, c = b + W;
     if (Number.isNaN(d[b]) || Number.isNaN(d[c])) return false;
     const a = i > 0 && !Number.isNaN(d[b - W]) ? b - W : b, e = i + 2 < q.n && !Number.isNaN(d[c + W]) ? c + W : c;
@@ -140,8 +146,8 @@ export class Replay {
   atVideo(v) {
     const m = this.meta, late = (k) => (k >= 0 && m.cameras && m.cameras[k] && m.cameras[k].delay_s) || 0;
     this.cutsV ??= m.shown || (m.cuts || [[0, 0]]).map(([s, k], i, a) => [s + late(k < 0 && i ? a[i - 1][1] : k), k]);
-    let k = this.cutsV[0][1], last = Math.max(0, k); for (const [s, c] of this.cutsV) { if (s > v + 1e-4) break; k = c; if (c >= 0) last = c; }
-    return { t: v - late(last), k };
+    const i = Math.max(0, search(this.cutsV, v + 1e-4, 0)), k = this.cutsV[i][1]; let j = i; while (j > 0 && this.cutsV[j][1] < 0) j--; // 重播、特寫的時候：用前一個機位的時鐘
+    return { t: v - late(Math.max(0, this.cutsV[j][1])), k };
   }
 
   /** 影片第 v 秒的那一格，四個角要各搬多少（分析用的像素）才會對齊參考畫面：[dx, dy] × 左上、右上、右下、左下。相機沒動就是 null */
@@ -150,13 +156,22 @@ export class Replay {
     const p = m[Math.max(0, a - 1)], q = m[Math.min(m.length - 1, a)], u = q[0] > p[0] ? clamp((f - p[0]) / (q[0] - p[0]), 0, 1) : 0; return p.slice(1).map((x, i) => lerp(x, q[i + 1], u) / 10);
   }
 
+  /** 這一回合在原影片裡：t ＋ start ＝ 影片的第幾秒；lag：錄音比畫面晚幾秒（聽不出擊球聲就是 null）；k：第幾段 */
+  source(r) {
+    const p = this.match?.parts[r?.part], m = this.meta; const lag = this.match ? r?.sound?.lag_ms : m.sound?.lag_ms;
+    return { start: p ? (p.file_s ?? p.at) - p.at : m.source?.start_s || 0, lag: lag == null ? null : lag / 1000, k: r?.part ?? 0 };
+  }
+
+  /** 第 k 個機位的畫面：size＝分析用的大小、full＝影片原本的大小、crop＝黑邊以內的範圍 */
+  picture(k) {
+    const m = this.meta, f = m.cameras?.[Math.max(0, k)]?.frame, size = f?.image_size || m.image_size || [16, 9], q = f || m.source || { size };
+    return { size, full: q.size, crop: q.crop || [0, 0, ...q.size] };
+  }
+
   /** 影片 → 回放：這個時刻是哪一台攝影機在拍（沒有就 0） */
   cameraAt(t) {
     const cuts = this.meta.cuts;
-    if (!cuts || !cuts.length) return 0;
-    let k = cuts[0][1];
-    for (const [s, c] of cuts) { if (s > t) break; k = c; }
-    return k;
+    return cuts && cuts.length ? cuts[Math.max(0, search(cuts, t, 0))][1] : 0;
   }
 
   /** 這一拍的球在什麼時刻、哪裡越過網子；沒有就 null */
@@ -177,7 +192,7 @@ export class Replay {
     const add = (s, why, w) => { if (s && !pick.some((p) => p.s === s)) pick.push({ s, why, w }); };
     if (r.reason !== "unknown") add(live.find((s) => s.n === r.decided_by) || last, r.reason, 10);
     const fast = live.filter((s) => s.speed_mph != null && s.role !== "serve").sort((a, b) => b.speed_mph - a.speed_mph)[0];
-    const top = (list) => list.reduce((a, s) => Math.max(a, s.speed_mph || 0), 0); if (fast) add(fast, fast.speed_mph >= top(this.shots) ? "fastest" : fast.speed_mph >= top(live) ? "rally" : "rest", 4);
+    const top = (list) => list.reduce((a, s) => Math.max(a, s.speed_mph || 0), 0); if (fast) add(fast, fast.speed_mph >= (this.top ??= top(this.shots)) ? "fastest" : fast.speed_mph >= top(live) ? "rally" : "rest", 4);
     const low = live.filter((s) => s.net_clearance_in != null && s.net_clearance_in >= 0 && s.net_clearance_in < 4).sort((a, b) => a.net_clearance_in - b.net_clearance_in)[0];
     add(low, "tight", 5);
     const quick = live.filter((s) => s.volley && s.reaction_s != null && s.reaction_s < 0.55).sort((a, b) => a.reaction_s - b.reaction_s)[0];

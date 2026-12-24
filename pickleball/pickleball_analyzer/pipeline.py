@@ -12,7 +12,7 @@ import numpy as np
 
 from . import analytics, pose, sound, video
 from .camera import Camera
-from .court import FAR, NEAR, Court
+from .court import NEAR, TEAM_COLORS, Court
 from .decoder import kink_score
 from .events import estimate_noise_px, noise_by_camera, player_sides, reconstruct, visible_runs
 from .physics import cubic
@@ -20,8 +20,6 @@ from .sync import estimate_delays, to_world_time
 from .view import find_views
 from .vision import Tracks, track
 from .visualize import annotate_video, court_image, tracking_image
-
-TEAM_COLORS = {NEAR: "#ff3d8b", FAR: "#3ee6c0"}
 
 
 def analyze(
@@ -123,6 +121,10 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
                             progress=progress, cam=trk.cam, skeletons=trk.skeletons if skeletons else None,
                             boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength)
     delays, view = result.pop("sync")
+    result["wear"] = {str(p): w for p, q in (trk.skeletons or {}).items() if (w := pose.outfit(q))}  # 合併整場比賽時，靠穿著認出同一個人
+    for p in result["players"]:
+        if w := result["wear"].get(str(p["id"])):
+            p["wear"] = [pose.swatch(q) for q in w]
     cuts = np.r_[0, np.where(np.diff(view))[0] + 1]
     for k in np.where(np.abs(delays) >= 0.5)[0]:
         say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
