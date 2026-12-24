@@ -7,7 +7,8 @@ from pickleball_analyzer.court import Court
 from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
-from pickleball_analyzer.sync import estimate_delays, recall, remember
+from pickleball_analyzer.players import Detection, orient, turned
+from pickleball_analyzer.sync import SURE, estimate_delays, layout, recall, remember, same_end
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 from test_sound import recording, strength
 
@@ -111,3 +112,26 @@ def test_a_serve_struck_out_of_sight():
         assert got["type"] == "serve" and got["t"] == pytest.approx(s["t"], abs=0.06)
         assert abs(y - 22) > 21 and 0.2 < z < 4
         assert abs(got["speed_mph"] - s["speed_mph"]) < 3 * got["speed_sd_mph"]
+
+
+def test_second_camera_is_not_placed_backwards():
+    """兩隊都在網前、位置幾乎對稱時，球員位置分不出第二個機位該不該轉 180 度；球不會因為切換鏡頭就掉頭飛。"""
+    d = simulate_tracks(1505, n_rallies=1, cams=[HIGH, SIDE], cuts=[4.6339], delays=[0.0, 0.1344])
+    fps, cam, spots = d["fps"], d["cam"], np.array([[5.0, 30], [15, 30], [5, 14], [15, 14]])
+    for wrong in (False, True):
+        views = [Camera(Court(c.corners()), (c.width, c.height)) for c in d["cams"]]
+        views[1] = Camera(turned(views[1].court), (d["cams"][1].width, d["cams"][1].height)) if wrong else views[1]
+        people = {g: [Detection(u - 9, v - 60, u + 9, v, 0.9, (float(u), float(v))) for u, v in views[cam[g]].court.to_image(spots)] for g in range(0, len(cam), 3)}
+        assert abs(orient(people, cam, [c.court for c in views], fps)[1][1]) < 1  # 只看球員：分不出來
+        odds = same_end(np.stack([c.P for c in views]), d["traj"], cam, fps, noise_by_camera(d["traj"], cam, 2))
+        flip, sure = orient(people, cam, [c.court for c in views], fps, odds)
+        assert flip == [False, wrong] and sure[1] > SURE
+
+
+def test_earlier_rallies_tell_where_the_cameras_stand():
+    main, side = [9.8, 135.2, 29.6], [33.0, 22.0, 6.8]
+    seen = remember({"cameras": [{"center_ft": main, "delay_s": 0.0, "synced": True}, {"center_ft": side, "delay_s": 0.157, "synced": True}]})
+    turn = lambda c: [20 - c[0], 44 - c[1], c[2]]
+    assert layout([seen], [side, main]) == {(0, 1): 10.0} and layout([seen], [side, turn(main)]) == {(0, 1): -10.0}
+    assert layout([seen], [turn(side), turn(main)]) == {(0, 1): 10.0}  # 整個回合轉了 180 度，兩台還是一致的
+    assert recall([seen], [turn(side), turn(main)], 50.0) == {(0, 1): pytest.approx(-7.85)} and recall([seen], [side, turn(main)], 50.0) == {}

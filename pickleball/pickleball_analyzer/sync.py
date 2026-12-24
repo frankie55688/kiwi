@@ -1,4 +1,4 @@
-"""機位之間的時間同步。
+"""機位之間的時間同步，以及各機位看的是不是同一個方向。
 
 轉播的每台攝影機傳輸延遲不同（場邊的小型攝影機常慢好幾幀），切換鏡頭的瞬間時間其實會跳一下：
 明明球已經飛出去了，切過去卻又看到擊球的瞬間。球速 40 mph 時差 5 幀就是 6 英尺，不處理的話
@@ -12,6 +12,8 @@
 2. 完整解碼：切換前後各一秒多，連同擊球、落地一起解，看延遲多少的時候整段最合理。慢很多，但是只看一次切換也很準。
 
 同一支影片的其他片段量過同樣兩個機位的話（known），那個答案會當成先驗。
+
+方向：球場轉 180 度長得一模一樣，單看一個機位分不出哪邊是哪邊。同一段飛行也能回答這個問題：放反的話，球等於突然掉頭飛。
 """
 from __future__ import annotations
 
@@ -21,9 +23,11 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from . import sound
+from .court import COURT_LENGTH, COURT_WIDTH
 from .decoder import DecoderConfig, RallyDecoder, _Refiner, drop_outliers, kink_score
 
 SURE = 5.0  # 負對數概似差多少以上才算數
+TURN = np.array([[-1.0, 0, 0, COURT_WIDTH], [0, -1, 0, COURT_LENGTH], [0, 0, 1, 0], [0, 0, 0, 1]])  # 球場轉 180 度：P @ TURN
 
 
 def to_world_time(delays: np.ndarray, cam: np.ndarray, traj: np.ndarray, feet: dict[int, np.ndarray]):
@@ -109,6 +113,30 @@ def _vote(cost: np.ndarray, n: int, usual: float = 0.75) -> np.ndarray:
     return -np.logaddexp(good, bad)
 
 
+def same_end(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3) -> dict[tuple[int, int], float]:
+    """球的飛行支不支持各機位現在的方向？{(i, j): 對數勝算}，正 = 現在這樣就對，負 = 其中一台要轉 180 度。
+
+    每次切換都用兩種方向、各種延遲去試，比較最合理的那一個。"""
+    out, step, far = {}, max(1.0, round(fps / 30)), round(reach * fps)
+    for c in np.where((cam[1:] != cam[:-1]) & (cam[1:] >= 0) & (cam[:-1] >= 0))[0] + 1:
+        a, b = _one_flight(traj, cam, sigma[np.maximum(cam, 0)], c, fps)
+        if min(len(a), len(b)) < 2 or len(a) + len(b) < 8:
+            continue
+        i, j, fr = int(cam[c - 1]), int(cam[c]), np.r_[a, b]
+        other = P.copy()
+        other[j] = P[j] @ TURN
+        low = []
+        for cams in (P, other):
+            cost = {d: _joint_cost(cams, traj[fr], cam[fr], np.r_[a, b - d].astype(float), sigma, fps) for d in np.arange(-far, far + 0.1, step)}
+            for h in (step / 2, step / 4):
+                d = min(cost, key=cost.get)
+                cost.update({q: _joint_cost(cams, traj[fr], cam[fr], np.r_[a, b - q].astype(float), sigma, fps) for q in (d - h, d + h)})
+            low.append(_vote(np.float64(min(cost.values())), len(fr), 3.0))
+        key = min(i, j), max(i, j)
+        out[key] = out.get(key, 0.0) + float(np.clip(low[1] - low[0], -12, 12))
+    return out
+
+
 def _by_ear(traj, cam, fps, sigma, strength, count, reach) -> dict[tuple[int, int], float]:
     """(i, j) → 機位 j 比 i 慢幾毫秒；聽不出來的不列。strength：錄音每一毫秒突然變大聲的程度。
 
@@ -162,8 +190,8 @@ def _play_cost(job) -> float:
     return float(dec._search(s, e)[1]) + float(count - len(vis))  # 兩邊重疊而沒用到的觀測，也算它一般的代價，不同的延遲才能比
 
 
-def _by_play(P, traj, cam, feet, fps, sigma, i, j, reach, apart, workers=None, around: float = 1.15, most: int = 3):
-    """機位 j 比 i 慢幾幀？→ (延遲, 比別的可能好多少)，沒有可以用的切換時回傳 None。
+def by_play(P, traj, cam, feet, fps, sigma, i, j, reach: float = 0.3, workers=None, around: float = 1.15, most: int = 3):
+    """機位 j 比 i 慢幾幀？→ (延遲, 比別的可能好多少, 代價)，沒有可以用的切換時回傳 None。
 
     先隔 60 幾毫秒試一次，再往最好的兩個附近細找；幀率高的影片這一步只用一半的幀。最後用全部的幀比較前三名。"""
     vis, w, cuts, sides = np.isfinite(traj[:, 0]), int(around * fps), [], {}
@@ -190,7 +218,7 @@ def _by_play(P, traj, cam, feet, fps, sigma, i, j, reach, apart, workers=None, a
                 todo.append((P[k], traj[a:b:skip], (np.arange(a, b, skip) >= c).astype(int), {p: feet[p][a:b:skip] for p in sides}, sides, fps / skip, sigma[k], (d if cam[c] == j else -d) / skip))
         into.update(zip(ds, np.array(list(run(_play_cost, todo))).reshape(len(ds), len(cuts)).sum(1).tolist()))
 
-    skip, step, far = 2 if fps > 40 else 1, max(1, int(round(0.065 * fps))), int(round(reach * fps))
+    skip, step, far, apart = 2 if fps > 40 else 1, max(1, int(round(0.065 * fps))), int(round(reach * fps)), max(1.0, 0.045 * fps)
 
     def search(run):
         rough, full, best = {}, {}, []
@@ -208,9 +236,9 @@ def _by_play(P, traj, cam, feet, fps, sigma, i, j, reach, apart, workers=None, a
             look(run, full, (d - 1, d + 1), 1)
         d = min(full, key=full.get)
         if abs(d) >= far or not np.isfinite([full[d - 1], full[d], full[d + 1]]).all():
-            return 0.0, 0.0
+            return 0.0, 0.0, full[d]
         l, m, r = full[d - 1], full[d], full[d + 1]
-        return d + float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)), min((c for q, c in full.items() if abs(q - d) > apart), default=m) - m
+        return d + float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)), min((c for q, c in full.items() if abs(q - d) > apart), default=m) - m, m
 
     workers = min(len(cuts) * 9, workers or os.cpu_count() or 1)
     try:
@@ -238,16 +266,37 @@ def remember(meta: dict) -> list[list]:
     return out if len(out) > 1 else []
 
 
-def recall(late: list[list[list]] | None, centers, fps: float) -> dict[tuple[int, int], float]:
-    """remember() 的結果（可以好幾份）→ {(i, j): 機位 j 比 i 慢幾幀}。位置差不到 3 呎就是同一個機位。"""
-    seen: dict[tuple[int, int], list[float]] = {}
+def same_spot(a, b, tol: float = 3.0) -> int:
+    """兩次分析裡的機位是不是同一台：1 = 是，−1 = 是，但球場轉了 180 度，0 = 不是（或分不出來）。單位 ft。"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    return int(np.linalg.norm(a - b) < tol) - int(np.linalg.norm([COURT_WIDTH - a[0] - b[0], COURT_LENGTH - a[1] - b[1], a[2] - b[2]]) < tol)
+
+
+def _pairs(late, centers):
+    """remember() 的結果裡，哪些是現在這幾個機位 → (i, j, i 有沒有轉, j 有沒有轉, j 比 i 慢幾秒)。"""
     for cams in late or []:
-        near = [next((d for c, d in cams if np.linalg.norm(np.subtract(c, at)) < 3), None) for at in centers]
+        near = [next(((s, d) for c, d in cams if (s := same_spot(c, at))), None) for at in centers]
         for j, b in enumerate(near):
             for i, a in enumerate(near[:j]):
-                if a is not None and b is not None:
-                    seen.setdefault((i, j), []).append((b - a) * fps)
+                if a and b:
+                    yield i, j, a[0], b[0], b[1] - a[1]
+
+
+def recall(late: list[list[list]] | None, centers, fps: float) -> dict[tuple[int, int], float]:
+    """remember() 的結果（可以好幾份）→ {(i, j): 機位 j 比 i 慢幾幀}。"""
+    seen: dict[tuple[int, int], list[float]] = {}
+    for i, j, a, b, d in _pairs(late, centers):
+        if a == b:
+            seen.setdefault((i, j), []).append(d * fps)
     return {k: float(np.median(v)) for k, v in seen.items()}
+
+
+def layout(late: list[list[list]] | None, centers) -> dict[tuple[int, int], float]:
+    """remember() 的結果 → {(i, j): 對數勝算}：這兩台的方向和以前一致嗎？轉播的機位整場都架在同一個地方。"""
+    seen: dict[tuple[int, int], float] = {}
+    for i, j, a, b, _ in _pairs(late, centers):
+        seen[i, j] = seen.get((i, j), 0.0) + 10.0 * a * b
+    return seen
 
 
 def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3, strength: np.ndarray | None = None,
@@ -292,11 +341,11 @@ def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float
             print("   用聽的：", heard)
     for key, (_, w) in list(rel.items()):
         if w < SURE and feet:
-            got = _by_play(P, traj, cam, feet, fps, sigma, *key, reach, apart, workers)
+            got = by_play(P, traj, cam, feet, fps, sigma, *key, reach, workers)
             if verbose:
                 print(f"   完整解碼 {key}：{got and f'延遲 {got[0]:+.1f} 幀，比其他的好 {got[1]:.1f}'}")
             if got and got[1] >= SURE:
-                rel[key] = got
+                rel[key] = got[:2]
     out, done, true = np.zeros(count), {0}, {0}
     while todo := [(w, k) for k, (_, w) in rel.items() if (k[0] in done) != (k[1] in done)]:  # 沒有直接切換過的機位，經由其他機位推算
         w, (i, j) = max(todo)

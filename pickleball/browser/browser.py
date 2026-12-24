@@ -323,7 +323,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     if people and np.median([len(d) for d in people.values()]) < 1.5:
         raise RuntimeError("畫面裡找不到球員。請選看得到整個球場、球員清楚的影片。")
     raw = vision.Raw(info.fps, g + 1, info.size, balls, people, seen, repeats, moves, colors, "efficientdet-lite2")
-    trk = vision.assemble(raw, scene)
+    trk = vision.assemble(raw, scene, known=late, workers=1)
     del raw, balls, people
     tell("linked", seen=round(float(np.isfinite(trk.ball[~trk.dup, 0]).mean()), 3), players=len(trk.feet), took=clock(), frames=trk.n,
          path=[[int(g), int(trk.cam[g]), *np.round(trk.ball[g], 1).tolist()] for g in np.where(np.isfinite(trk.ball[:, 0]))[0]])

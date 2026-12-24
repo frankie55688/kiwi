@@ -76,7 +76,7 @@ def analyze(
         with open(track_cache, "rb") as fh:
             trk = pickle.load(fh)
     if not isinstance(trk, Tracks) or getattr(trk, "cam", None) is None:
-        trk = track(info, scene, detector, workers, lambda f: report("track", f))
+        trk = track(info, scene, detector, workers, lambda f: report("track", f), known=known)
     fresh = getattr(trk, "skeletons", None) is None
     if skeletons and fresh:
         pad = int(0.5 * trk.fps)

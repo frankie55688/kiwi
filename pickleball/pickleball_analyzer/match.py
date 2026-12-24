@@ -18,7 +18,7 @@ import itertools
 
 import numpy as np
 
-from . import analytics, pose, sound
+from . import analytics, pose, sound, sync
 from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, TEAM_COLORS, other_side, zone_of
 
 PAD = 0.6  # 每個回合前後多留幾秒的動作
@@ -341,7 +341,7 @@ def _listen_again(parts: list[dict], at: list[float]):
         for q in r["rallies"]:
             if known and not m.get("sound") and q["shots"]:
                 seen = [[c for s, c in m.get("cuts") or [[0.0, 0]] if s <= x["t"] and c >= 0][-1:] or [0] for x in q["shots"]]
-                same = {i: [k for k in known if np.linalg.norm(k[0] - m["cameras"][i]["center_ft"]) < 3] for i, in seen}
+                same = {i: [k for k in known if sync.same_spot(k[0], m["cameras"][i]["center_ft"])] for i, in seen}
                 close = {i: sorted(v or known, key=lambda k: abs(k[3] - t))[:3] for i, v in same.items()}
                 lag = {i: float(np.median([k[1] for k in v])) + 1000 * m["cameras"][i]["delay_s"] for i, v in close.items()}
                 sound.borrow(q, np.array([lag[i] for i, in seen]), float(np.median([k[2] for v in close.values() for k in v])))

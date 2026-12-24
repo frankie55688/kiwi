@@ -322,10 +322,13 @@ def turned(court: Court) -> Court:
     return Court(court.image_corners[[2, 3, 0, 1]], court.lens)
 
 
-def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court], fps: float) -> list[Court]:
-    """統一各機位的方向：切換鏡頭的瞬間，球員不會瞬間移動。courts[0] 是基準。"""
+def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court], fps: float, hints: dict | None = None) -> tuple[list[bool], list[float]]:
+    """各機位要不要轉 180° 才和 courts[0] 同一個方向 → (要不要轉, 每一台有多確定)。
+
+    切換鏡頭的瞬間，球員不會瞬間移動。兩隊都在網前時，站的位置轉過去幾乎一樣，所以還要看別的線索。
+    hints：{(i, j): 對數勝算}，正 = 這兩台現在就一致（見 sync.same_end、sync.layout）。"""
     if len(courts) < 2:
-        return courts
+        return [False] * len(courts), [np.inf] * len(courts)
     pairs, last = {}, None
     for g in sorted(dets):
         k, xy = int(cam[g]), feet_of(dets[g], courts[cam[g]])
@@ -338,14 +341,13 @@ def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court
         d = np.minimum(np.linalg.norm(a[:, None] - b[None], axis=2), 10.0)
         return d.min(1).mean() + d.min(0).mean()
 
-    def cost(flip):
-        tot = 0.0
-        for (i, j), seen in pairs.items():
-            tot += sum(far_apart([20.0, 44.0] - a if flip[i] else a, [20.0, 44.0] - b if flip[j] else b) for a, b in seen)
-        return tot
-
-    best = min(itertools.product(*[(False,)] + [(False, True)] * (len(courts) - 1)), key=lambda f: (cost(f), sum(f)))
-    return [turned(c) if f else c for c, f in zip(courts, best)]
+    odds = dict(hints or {})
+    for (i, j), seen in pairs.items():  # 每差 1 ft 的對數勝算，用模擬的比賽量得
+        key = min(i, j), max(i, j)
+        odds[key] = odds.get(key, 0.0) + sum(float(np.clip(1.35 * (far_apart(a, [20.0, 44.0] - b) - far_apart(a, b)), -8, 8)) for a, b in seen)
+    score = {f: sum(v if f[i] == f[j] else -v for (i, j), v in odds.items()) / 2 for f in itertools.product(*[(False,)] + [(False, True)] * (len(courts) - 1))}
+    best = max(score, key=lambda f: (score[f], -sum(f)))
+    return list(best), [np.inf] + [score[best] - max(s for f, s in score.items() if f[k] != best[k]) for k in range(1, len(courts))]
 
 
 def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: float, per_side: int | None = None) -> dict[int, dict]:
