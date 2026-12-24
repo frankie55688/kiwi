@@ -22,6 +22,7 @@ MORPH_ERODE, MORPH_DILATE, MORPH_OPEN, MORPH_CLOSE, MORPH_GRADIENT, MORPH_TOPHAT
 MORPH_RECT, MORPH_CROSS, MORPH_ELLIPSE = range(3)
 CMP_EQ, CMP_GT, CMP_GE, CMP_LT, CMP_LE, CMP_NE = range(6)
 DIST_L2 = 2
+LSD_REFINE_NONE, LSD_REFINE_STD, LSD_REFINE_ADV = range(3)
 RANSAC = 8
 TERM_CRITERIA_COUNT, TERM_CRITERIA_MAX_ITER, TERM_CRITERIA_EPS = 1, 1, 2
 KMEANS_RANDOM_CENTERS, KMEANS_USE_INITIAL_LABELS, KMEANS_PP_CENTERS = 0, 1, 2
@@ -146,17 +147,17 @@ def bitwise_not(a):
     return _call(17, (a,))[0][0]
 
 
-def blur(src, ksize):
-    return _call(18, (src,), *ksize)[0][0]
-
-
 def distanceTransform(src, distanceType, maskSize):
     return _call(19, (src,), distanceType, maskSize)[0][0]
 
 
-def HoughLinesP(image, rho, theta, threshold, minLineLength=0, maxLineGap=0):
-    out, _ = _call(20, (image,), rho, theta, threshold, minLineLength, maxLineGap)
-    return out[0].reshape(-1, 1, 4) if out else None
+class createLineSegmentDetector:
+    def __init__(self, refine=LSD_REFINE_STD):
+        self.refine = refine
+
+    def detect(self, image):
+        out = _call(20, (image,), self.refine)[0]
+        return (out[0].reshape(-1, 1, 4) if out else None,)
 
 
 def goodFeaturesToTrack(image, maxCorners, qualityLevel, minDistance, blockSize=3):

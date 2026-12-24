@@ -2,10 +2,11 @@
 import numpy as np
 import pytest
 
-from pickleball_analyzer.calibrate import detect
+from pickleball_analyzer.finder import detect
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court, Lens, in_bounds, in_kitchen, service_box, zone_of
 from pickleball_analyzer.synthetic import SynthCamera, _draw_net, _draw_static
+from scenes import CLOSE, attempt
 
 CAMERAS = {
     "看台": SynthCamera(),
@@ -50,3 +51,9 @@ def test_court_is_found_without_corners(name):
     inside = np.array([[4, 8], [16, 8], [10, 22], [4, 36], [16, 36]], float)
     error = np.linalg.norm(found.court.to_image(inside) - truth.project(np.c_[inside, np.zeros(5)]), axis=1)
     assert error.max() < 3.0
+
+
+def test_court_is_found_in_random_scenes():
+    """隨機的鏡位、顏色、隔壁球場、網球線、圍網……（完整的成功率用 tests/scenes.py 量）"""
+    rows = [attempt(seed) for seed in range(5000, 5012)]
+    assert sum(r["error"] is not None and r["error"] < CLOSE for r in rows) >= 11

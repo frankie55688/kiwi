@@ -3,7 +3,17 @@ import { loadAndCompile, loadLiteRt, Tensor } from "@litertjs/core";
 
 const SIDE = { person: 448, pose: 256 }, MIN_SCORE = 0.2, MOST = 16;
 let ready, port;
-const models = {};
+const models = {}, asked = new Map();
+
+// 執行核心（11 MB 的 WebAssembly）由主執行緒編譯一次，每個 worker 共用
+const get = self.fetch.bind(self), start = WebAssembly.instantiateStreaming, borrowed = new WeakMap();
+self.fetch = async (url, o) => { const name = String(url?.url || url).split("/").pop(); if (!/^litert.*\.wasm$/.test(name)) return get(url, o); const r = new Response(); borrowed.set(r, () => get(url, o)); r.need = name; return r; };
+WebAssembly.instantiateStreaming = async (source, imports) => {
+  const r = await source, real = borrowed.get(r);
+  if (!real) return start(r, imports);
+  const module = await new Promise((ok) => { asked.set(r.need, ok); postMessage({ need: r.need }); });
+  return module ? { module, instance: await WebAssembly.instantiate(module, imports) } : start(real(), imports);
+};
 
 // 模型權重放在 WebAssembly 檔的自訂區段裡：讀出名為 "model" 的那一段
 export function section(bytes) {
@@ -57,6 +67,7 @@ function people(k, box, score, classes) {
 }
 
 async function infer(name, bytes, count) {
+  if (name === "pose" && models.person) (await models.person).net.delete(), (models.person = null); // 找人的工作已經做完，把記憶體讓出來
   const { net, shape } = await (models[name] ??= load(name)), size = shape[1] ** 2 * 3, rows = [];
   const x = name === "pose" ? new Float32Array(size) : new Uint8Array(size), k = name === "pose" ? 1 / 255 : 1;
   for (let i = 0; i < count; i++) {
@@ -73,7 +84,8 @@ async function infer(name, bytes, count) {
 
 let queue = Promise.resolve(); // 一次跑一件
 self.onmessage = ({ data }) => {
-  port = data.port;
+  if (data.need) return asked.get(data.need)(data.module);
+  port = data.port; (models.person = load("person")).catch(() => { models.person = null; }); // 先載入好，不必等到要用的時候
   port.onmessage = ({ data: { id, name, buf, count } }) => {
     queue = queue.then(async () => {
       try { const out = await infer(name, new Uint8Array(buf), count); port.postMessage({ id, out }, [out.buffer]); } catch (e) { port.postMessage({ id, error: String(e?.message || e) }); }

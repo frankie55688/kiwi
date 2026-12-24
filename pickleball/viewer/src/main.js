@@ -69,11 +69,13 @@ export async function start(data, opts = {}) {
   function uncompare() { if (!S.video) return; S.video = false; ui.vid.pause(); ui.vid.hidden = ui.wipe.hidden = true; wipeTo(S.wipe); }
   function wipeTo(u) { S.wipe = clamp(u, 0.02, 0.98); ui.wipe.style.left = `${S.wipe * 100}%`; ui.gl.style.clipPath = S.video && dir.mode === "origin" && !dir.free ? `inset(0 0 0 ${S.wipe * 100}%)` : ""; }
 
+  const ready = () => { if (opts.embed) parent.postMessage({ ready: 1 }, "*"); }; // 有畫面可以看了
   /** 開場：原影片播放中，3D 重建從右往左蓋過去，然後鏡頭離開原機位飛起來 */
   function intro() {
-    const c = R.meta.cameras && R.meta.cameras[0]; if (!opts.video || !c || !c.P || reduced) return play();
+    const c = R.meta.cameras && R.meta.cameras[0]; if (!opts.video || !c || !c.P || reduced) { ready(); return play(); }
     go(R.rallies[0].start_t); compare(opts.video); wipeTo(0.98); ui.stage.classList.add("intro"); S.intro = 0; let gone = false;
-    const begin = () => { if (gone) return; gone = true; play(); }; ui.vid.addEventListener("seeked", begin, { once: true }); setTimeout(() => { if (!gone && ui.vid.readyState < 2) { S.intro = null; uncompare(); ui.stage.classList.remove("intro"); act.camera("auto"); } begin(); }, 2500);
+    const begin = () => { if (gone) return; gone = true; ready(); play(); }, skip = () => { if (!gone && ui.vid.readyState < 2) { S.intro = null; uncompare(); ui.stage.classList.remove("intro"); act.camera("auto"); } begin(); };
+    ui.vid.addEventListener("seeked", begin, { once: true }); ui.vid.addEventListener("error", skip, { once: true }); setTimeout(skip, 3000); // 影片播不出來就直接看 3D
     ui.vid.currentTime = S.t + (c.delay_s || 0) + ((R.meta.source && R.meta.source.start_s) || 0);
   }
   function unveil(dt) {
@@ -158,7 +160,7 @@ export async function start(data, opts = {}) {
   if (opts.embed) { // 嵌在別的網頁裡（瀏覽器版）：hero = 只留 3D 畫面，bare = 連下方的數字卡也不要
     const hero = (on) => { S.hero = on; document.body.classList.toggle("hero", on); layout(); };
     addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.intro) intro(); });
-    if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); requestAnimationFrame(() => parent.postMessage({ ready: 1 }, "*"));
+    if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); if (!opts.intro) requestAnimationFrame(ready);
   }
   if (opts.intro) intro(); else if (opts.auto !== false) play();
   requestAnimationFrame(loop);

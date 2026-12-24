@@ -12,6 +12,7 @@
 <main id="app">
   <section id="stage" aria-label="畫面">
     <video id="clip" playsinline muted preload="auto" hidden></video>
+    <canvas id="peek" hidden></canvas>
     <canvas id="live" role="img" aria-label="程式正在影片上找到的東西" hidden></canvas>
     <div id="replay" hidden></div>
     <p id="mark">pickle.replay</p>
@@ -22,14 +23,15 @@
     <div data-for="home">
       <h1>把比賽影片<br>變成 3D 回放</h1>
       <p class="lead">選一段影片，<wbr><span id="here">這台裝置</span>會自己算出<wbr>每一拍的球速、<wbr>過網高度和落點。</p>
+      <p class="warn" id="cut" role="status" hidden></p>
       <label class="go" id="pick"><input id="file" type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv">選擇影片</label>
       <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
       <p class="bad" id="cannot" role="alert" hidden></p>
       <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
       <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機固定不動、橫著拍。1080p、每秒 60 格最理想。</li><li>一次選一兩個回合最快，太長的影片可以分段做。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
       <details><summary>YouTube、Instagram 的影片</summary><p>網頁不能直接讀別的網站的影片，所以貼連結沒有用。請用手機的「螢幕錄影」把那一段錄下來，再從這裡選那支錄影。播放器的按鈕和標題會擋住畫面，錄之前先讓它們消失。</p></details>
-      <details><summary>數字準不準</summary><p>用 24 場模擬比賽測試，每 100 拍約漏掉 0.2 拍，擊球者 99% 正確。球速平均差 2 公里／時以內，落點平均差 3 公分以內。真實影片會受畫質、角度和遮擋影響，誤差比較大，所以每個數字都附上程式自己估計的誤差範圍。</p></details>
-      <p class="foot">請只分析你有權使用的影片。</p>
+      <details><summary>數字準不準</summary><p>24 場有標準答案的模擬比賽：478 拍找到 477 拍，擊球者 99% 正確，九成的球速相差 2 公里／時以內、落點相差 3 公分以內。</p><p>真實轉播逐拍核對過 78 拍：每一拍都是真的，擊球者對了 77 拍。真實影片沒有標準答案能驗證球速和高度，畫質、角度、遮擋也會讓誤差變大，所以數字都附上程式自己估計的誤差範圍。</p></details>
+      <p class="foot">請只分析你有權使用的影片。使用的開源元件：Pyodide、NumPy、OpenCV、LiteRT、EfficientDet、BlazePose、Mediabunny、three.js、Dela Gothic One、Barlow Condensed。</p>
     </div>
 
     <div data-for="clip" hidden>

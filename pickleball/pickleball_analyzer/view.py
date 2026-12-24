@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .calibrate import Calibration, detect, line_image, refine
+from .calibrate import Calibration, line_image, refine
 from .camera import Camera
 from .court import COURT_CORNERS, NET_Y, Court
+from .finder import detect
 from .video import thumb
 
 _WORK = 960  # 對齊時使用的影像寬度
@@ -262,12 +263,14 @@ def find_views(samples: list[np.ndarray], court: Court | None = None, focal: flo
             problem = e
             others.append(tiny[idx[0]])
             continue
-        if views and not (v.cal.reliable and v.cal.support > 0.65):
-            others.append(tiny[idx[0]])
-            continue
         views.append(v)
     if not views:
         raise RuntimeError(str(problem or "找不到拍到整個球場的鏡頭"))
+    if any(v.cal.reliable for v in views):  # 有可靠的機位，就不要用沒把握的；都沒把握時只留最常出現的那個
+        others += [_tiny(thumb(v.clean)) for v in views if not v.cal.reliable]
+        views = [v for v in views if v.cal.reliable]
+    else:
+        views = views[:1]
     # 主鏡頭：優先用底線後方的機位，再看佔的時間
     views.sort(key=lambda v: -(v.share * (0.3 + v.cal.support) * (2.0 if abs(v.cal.camera.center[1] - NET_Y) > 26 else 1.0)))
     return Scene(views[:1] if court is not None else views, np.array(others) if others else None, badge)

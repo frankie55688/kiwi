@@ -13,7 +13,7 @@ button,input{font:inherit;color:inherit}button{background:none;border:0;padding:
 /* ---- 上面的畫面 */
 #stage{position:relative;height:min(56svh,560px);overflow:hidden;background:#04080f;transition:height .45s cubic-bezier(.2,.8,.2,1)}
 #stage>video,#stage>canvas,#replay,#replay iframe{position:absolute;inset:0;width:100%;height:100%;display:block;border:0}
-#stage>video{object-fit:contain;background:#000}
+#stage>video,#peek{object-fit:contain;background:#000}
 #replay{transition:opacity .7s}#replay.wait{opacity:0}#replay iframe{pointer-events:none;background:#04080f}
 [data-view=home] #stage:after{content:"";position:absolute;inset:auto 0 0;height:46%;background:linear-gradient(transparent,rgba(6,14,26,.72) 58%,var(--bg));pointer-events:none}
 #mark{position:absolute;left:16px;top:13px;font:700 19px/1 var(--num);letter-spacing:.02em;text-shadow:0 1px 10px rgba(0,0,0,.6);pointer-events:none}
@@ -34,6 +34,7 @@ h1{font:400 clamp(37px,11.4vw,58px)/1.2 var(--title);letter-spacing:-.01em}
 .go[aria-disabled=true],.go:disabled{filter:saturate(.2) brightness(.6);pointer-events:none}
 .over .go{outline:3px dashed #fff;outline-offset:4px}
 .note{color:var(--mute);font-size:14px;margin-top:10px;text-wrap:pretty}
+.warn{margin:0 0 14px;padding:11px 14px;border-radius:8px;background:#2a2410;color:#ffe08a;font-size:15px;line-height:1.5;text-wrap:pretty}
 .bad{color:#ffb3a6;font-size:15px;margin-top:12px;text-wrap:pretty}
 .lnk{display:block;margin:6px auto 0;min-height:44px;padding:0 12px;color:var(--mute);font-size:15px;text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--dim)}.lnk:hover{color:var(--ink)}
 h2{font-size:18px;font-weight:700;line-height:1.4}

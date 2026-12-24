@@ -424,14 +424,8 @@ void run(int op, int n) {
     case 15: bitwise_and(a, b, o); return put(o);
     case 16: bitwise_or(a, b, o); return put(o);
     case 17: bitwise_not(a, o); return put(o);
-    case 18: blur(a, o, Size(I(0), I(1))); return put(o);
     case 19: distanceTransform(a, o, I(0), I(1)); return put(o);
-    case 20: {
-      std::vector<Vec4i> v;
-      HoughLinesP(a, v, P[0], P[1], I(2), P[3], P[4]);
-      if (!v.empty()) put(Mat(v).clone());
-      return;
-    }
+    case 20: createLineSegmentDetector(I(0))->detect(a, o); if (!o.empty()) put(o); return;
     case 21: goodFeaturesToTrack(a, o, I(0), P[1], P[2], noArray(), I(3)); if (!o.empty()) put(o); return;
     case 22: {
       if (n > 3) d.copyTo(o);

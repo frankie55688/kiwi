@@ -66,12 +66,22 @@ function join(port) {
 }
 
 const why = (e) => { const s = String(e?.message || e).trim().split("\n"); return s.at(-1).replace(/^(?:\w+\.)*\w*(?:Error|Exception): /, ""); }; // Python 的錯誤只留最後一行
-let started;
+let started, asked = {};
+// 還在選範圍：先打開影片、給幾張小圖。新的要求會取代舊的
+async function peek({ file, times, width, height, tag }) {
+  const kind = times.length ? "one" : "strip", me = (asked[kind] = {}), stale = () => asked[kind] !== me;
+  try {
+    if (film?.file !== file) film = await Film.open(file), tell("opened", film.meta);
+    const { count, fps } = film.meta, at = times.length ? times : Array.from({ length: tag }, (_, i) => ((i + 0.5) * count) / fps / tag);
+    let i = 0; for await (const shot of film.glance(at, width, height)) { if (stale()) return shot.close(); postMessage({ kind: "thumb", i: i++, n: at.length, tag, shot }, [shot]); }
+  } catch (e) { if (!stale()) tell("failed", { stage: "open", why: why(e), detail: String(e?.stack || e) }); }
+}
 self.onmessage = async ({ data }) => {
   if (data.drawn) { if (film) film.busy = false; return; } // 主執行緒畫完了，可以拍下一張
+  if (data.peek) return peek(data.peek);
   if (data.ports) { data.ports.forEach(join); started = boot(); started.then(() => tell("ready"), (e) => tell("failed", { stage: "boot", why: why(e), detail: String(e?.stack || e) })); return; }
   try {
-    film = await Film.open(data.file); tell("opened", film.meta);
+    asked = {}; if (film?.file !== data.file) film = await Film.open(data.file); tell("opened", film.meta);
     await started;
     const main = py.globals.get("browser") ?? py.pyimport("browser");
     const result = await main.main(JSON.stringify(film.meta), JSON.stringify(data.options || {}));

@@ -30,6 +30,10 @@ export class Store {
     if (this.db) try { await wait(this.box("runs", "readwrite").delete(id)); await wait(this.box("data", "readwrite").delete(id)); } catch { /* 下次再清 */ }
   }
 
+  /** 正在分析到哪裡。網頁如果中途被系統關掉，這個記號會留著，下次打開就知道 */
+  mark(v) { try { v ? localStorage.setItem("pickle.busy", JSON.stringify(v)) : localStorage.removeItem("pickle.busy"); } catch { /* 這裡不能用 */ } return this.set("busy", v); }
+  async marked() { try { const s = localStorage.getItem("pickle.busy"); if (s) return JSON.parse(s); } catch { /* 同上 */ } return this.get("busy", null); }
+
   async get(key, or) { try { return (this.db && (await wait(this.box("kv").get(key)))) ?? or; } catch { return or; } }
   async set(key, value) { try { if (this.db) await wait(this.box("kv", "readwrite").put(value, key)); } catch { /* 不重要 */ } }
 }

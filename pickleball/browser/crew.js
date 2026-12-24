@@ -1,0 +1,27 @@
+// 一組 worker：一個跑分析（engine.js：Python），幾個跑神經網路（net.js）。
+const here = (f) => new URL(f, import.meta.url);
+
+export class Crew {
+  /** nets：神經網路 worker 的數量；越多越快，也越吃記憶體 */
+  constructor(nets) {
+    const cores = navigator.hardwareConcurrency || 4, ports = [], code = {}; this.all = []; this.hear = () => {}; this.ready = false; this.broken = null;
+    const bad = (e) => this.say({ kind: "failed", stage: "boot", why: `分析程式載入失敗。請確認網路連線，再試一次。${e.message ? `（${e.message}）` : ""}` });
+    this.eng = new Worker(here("engine.js"), { type: "module" }); this.eng.onmessage = ({ data }) => this.say(data); this.all.push(this.eng);
+    for (let i = nets ?? (cores >= 8 ? 3 : cores >= 4 ? 2 : 1); i > 0; i--) {
+      const w = new Worker(here("net.js")), ch = new MessageChannel(); ports.push(ch.port2); this.all.push(w);
+      // 執行核心只編譯一次，大家共用：省時間也省記憶體
+      w.onmessage = async ({ data: { need } }) => { const module = await (code[need] ??= WebAssembly.compileStreaming(fetch(here(need))).catch(() => null)); w.postMessage({ need, module }); };
+      w.postMessage({ port: ch.port1 }, [ch.port1]);
+    }
+    for (const w of this.all) w.onerror = bad;
+    this.eng.postMessage({ ports }, ports);
+  }
+
+  say(d) { if (d.kind === "ready") this.ready = true; if (d.kind === "failed" && d.stage === "boot") this.broken = d; this.hear(d); }
+  /** 選範圍時：打開影片、要幾張小圖 */
+  peek(ask) { this.eng.postMessage({ peek: ask }); }
+  /** 開始分析；之後的事件都交給 hear */
+  run(file, options, hear) { this.hear = hear; if (this.broken) return hear(this.broken); if (this.ready) hear({ kind: "ready" }); this.eng.postMessage({ file, options }); }
+  drawn() { this.eng.postMessage({ drawn: 1 }); }
+  stop() { this.hear = () => {}; this.all.forEach((w) => w.terminate()); }
+}

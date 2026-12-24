@@ -11,7 +11,7 @@ export class Film {
     const track = await input.getPrimaryVideoTrack();
     if (!track) throw new Error("這個檔案裡沒有影像。");
     if (!(await track.canDecode())) throw new Error(`這個瀏覽器不能解碼這支影片（${(await track.getCodecParameterString()) || (await track.getCodec()) || "未知格式"}）。`);
-    const film = new Film();
+    const film = new Film(); film.file = file;
     const [stats, start, width, height, rotation] = await Promise.all([track.computePacketStats(), track.getFirstTimestamp(), track.getDisplayWidth(), track.getDisplayHeight(), track.getRotation()]);
     film.track = track; film.input = input; film.sink = new VideoSampleSink(track); film.rotation = rotation;
     film.meta = { width, height, count: stats.packetCount, fps: stats.averagePacketRate, start };
@@ -21,6 +21,12 @@ export class Film {
 
   // 之後的畫面先裁切成 (x0, y0)–(x1, y1)，再縮放成 w × h；縮圖是它的 1/k
   prepare(x0, y0, x1, y1, w, h, k) { const { width: W, height: H } = this.meta; this.view = [x0 / W, y0 / H, x1 / W, y1 / H, w, h, k]; }
+
+  // 某幾個瞬間的小圖（選範圍時用），填滿 w × h，多的裁掉
+  async *glance(times, w, h) {
+    const { width: W, height: H, start } = this.meta, k = Math.max(w / W, h / H), c = new OffscreenCanvas(w, h), g = c.getContext("2d");
+    for await (const s of new VideoSampleSink(this.track).samplesAtTimestamps(times.map((t) => start + t))) { if (s) s.draw(g, (w - W * k) / 2, (h - H * k) / 2, W * k, H * k), s.close(); yield c.transferToImageBitmap(); }
+  }
 
   live = false; busy = false; shotAt = 0; gap = 90; shot = null; // 預覽
 

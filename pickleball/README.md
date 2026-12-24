@@ -9,9 +9,19 @@
 
 不需要在球場裝任何設備，一台相機就夠；轉播會切換的多個機位也支援。
 
-## 三種用法
+## 四種用法
 
-### 1. 網頁（最簡單，手機也能用）
+### 1. 只用手機（不必開電腦，影片不上傳）
+
+`browser/` 是一個靜態網頁：選一支影片，整套分析就在瀏覽器裡跑完，影片不會離開這台裝置。過程中會即時畫出它看到的東西（球場線、球、骨架、俯視圖），最後原影片化成 3D 回放。可以存成單一網頁檔或海報，紀錄留在瀏覽器裡。
+
+```bash
+cd browser && npm install && ./build_cv.sh && node build.mjs    # → dist/（約 66 MB），放到任何靜態網頁空間
+```
+
+用的是同一份 Python 程式（Pyodide）、編譯成 WebAssembly 的 OpenCV、LiteRT 神經網路和瀏覽器內建的影片解碼器。需要 iOS 16.4 以上的 Safari，或新版的 Chrome、Edge。瀏覽器不能讀別的網站的影片，所以這個版本不能貼連結；YouTube、Instagram 的影片請先螢幕錄影。
+
+### 2. 網頁（在自己的電腦上跑，可以貼連結）
 
 ```bash
 pip install -r requirements.txt ultralytics "yt-dlp[default]"
@@ -23,7 +33,7 @@ python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能�
 
 > 連結的下載由 yt-dlp 處理，請只分析你有權使用的影片。YouTube、Instagram 常會擋下雲端主機，所以貼連結請在自己家裡的電腦上用；下載不了時，改用「上傳影片」。
 
-### 2. 命令列
+### 3. 命令列
 
 ```bash
 python -m pickleball_analyzer analyze match.mp4 -o out/                                   # 影片檔
@@ -32,7 +42,7 @@ python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:
 
 產生 `out/viewer.html`（3D 回放，單一檔案、離線可開）、`replay.json`（全部資料）、`shots.csv`（每拍一列）；加上 `--annotate` 會多一支畫上骨架與球路的影片。
 
-### 3. 當成 Python 套件
+### 4. 當成 Python 套件
 
 ```python
 from pickleball_analyzer.pipeline import analyze
@@ -55,7 +65,7 @@ for rally in result["rallies"]:
      → 規則約束的 3D 解碼 → 球種與規則判定 → 3D 回放
 ```
 
-1. **機位與球場**（`view.py`、`calibrate.py`）：整段影片取樣、分群，找出每個機位；用球場線自動求出相機的位置、焦距與鏡頭變形。不需要手動點四個角。
+1. **機位與球場**（`view.py`、`finder.py`、`calibrate.py`）：整段影片取樣、分群，找出每個機位；從白線的消失點列出所有可能的球場，挑出真的那一個，再求出相機的位置、焦距與鏡頭變形。站在底線後面、場邊、角落都可以，不需要手動點四個角。
 2. **球**（`ball.py`）：不靠預先訓練的球偵測器，而是從這支影片裡學球的顏色和大小，再用整段影片的資訊一次決定軌跡，所以靜止的球、鞋子、商標不會被誤認。
 3. **球員**（`players.py`、`pose.py`）：YOLO 找人、BlazePose 求骨架，再利用相機幾何放回球場上，統一不同機位的球員編號。
 4. **3D 解碼**（`decoder.py`）：這是核心。一顆球在兩個事件之間必須符合重力、空氣阻力與旋轉；事件只能是擊球、落地、觸網，而且要遵守匹克球的規則（輪流擊球、最多落地一次、擊球者就在旁邊……）。用動態規劃在所有可能的解釋中找出機率最高的一種，再做非線性最佳化。單一相機的深度就是這樣解出來的。每個數字都有不確定度，太不確定的不顯示。
@@ -90,6 +100,26 @@ for rally in result["rallies"]:
 
 真實影片沒有 3D 標準答案，所以球速、過網高度、落點**無法直接驗證**，只能確認重建的球路投影回畫面後和看到的球相差 1–2 個像素。樣本也只有一場比賽，換場地、換角度的表現可能不同。
 
+**自動找球場**（400 張電腦畫出來的照片，每張的鏡位、焦距、鏡頭變形、顏色都不同，很多還有隔壁的球場、網球線、圍網、影子和人影；找對 = 整個球場的誤差都在畫面寬度的 0.6% 以內）：
+
+| 全部 | 站在底線後面 | 場邊、角落 | 旁邊有別的球場 | 和網球線畫在一起 | 廣角變形 | 線很淡 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **98.8%** | 98.6% | 49 / 49 | 98.9% | 95.1% | 95.0% | 98.2% |
+
+重現：`python tests/scenes.py 5000 400`。沒找對的 5 張裡，3 張把旁邊的網球線當成底線（差 1 呎），2 張選到隔壁的球場。真實的場地只試過一座球館的兩個機位，都找對了；真的找不到時，可以用 `--corners` 手動指定四個角。
+
+**瀏覽器版和電腦版的差別**（同一支真實影片，畫面縮到 1280 寬）：
+
+| | 90 秒，57 拍 | 27 秒螢幕錄影，21 拍 |
+| --- | --- | --- |
+| 找到相同的擊球 | 57 / 57 | 21 / 21 |
+| 回合勝方、原因 | 相同 | 相同 |
+| 球種不同 | 4 拍 | 0 |
+| 球速差（中位數／最大） | 0.1 / 2.7 mph | 0.2 / 0.3 mph |
+| 過網高度差 | 0.2 / 3.5 in | 0.2 / 0.5 in |
+
+同隊兩人的編號有時會和電腦版相反（某些回合的 1、2 或 3、4 對調）。在 Chromium 和 WebKitGTK（和 Safari 同一套引擎）上都跑過整個流程；**還沒有在真正的 iPhone 上量過時間與記憶體**。
+
 ## 已知限制
 
 - 球速、過網高度是由影像推算的，不是雷達或球場感測器；單一長鏡頭的深度最不確定，差距小於誤差時不應該當成判決依據。
@@ -104,11 +134,13 @@ for rally in result["rallies"]:
 pip install -e ".[all,dev]"
 python -m pytest                                         # 約一分鐘
 cd viewer && npm install && npm run build                # 重新打包 3D 檢視器
+cd browser && npm install && ./build_cv.sh && npm run build   # 瀏覽器版（第一次要編譯 OpenCV，約 6 分鐘）
 ```
 
 ```
 pickleball_analyzer/
-  view.py calibrate.py camera.py court.py     機位、球場、相機
+  view.py finder.py calibrate.py              機位、自動找球場、相機校正
+  camera.py court.py                          相機、球場座標
   ball.py players.py pose.py vision.py        球、球員、骨架
   decoder.py events.py sync.py physics.py     3D 解碼、多機位對時
   analytics.py                                球種、規則、統計
@@ -116,7 +148,13 @@ pickleball_analyzer/
   serve.py fetch.py web/app.html              網頁服務、下載
   viewer.py web/viewer.html visualize.py      3D 回放、標註影片
   synthetic.py evaluate.py                    模擬比賽與評估
+tests/                                        測試；scenes.py 產生隨機的球場畫面
 viewer/                                       3D 檢視器的原始碼（three.js）
+browser/                                      瀏覽器版
+  index.html app.js live.js store.js style.css  頁面、即時畫面、紀錄
+  crew.js engine.js net.js film.js              Worker：Python、神經網路、影片解碼
+  browser.py fast.py cv2.py                     和 pipeline.py 相同的步驟，改成非同步
+  cvlite.cpp cvbind.mjs build_cv.sh build.mjs   OpenCV 的一小部分、打包
 ```
 
 ## 授權與第三方元件
@@ -124,7 +162,12 @@ viewer/                                       3D 檢視器的原始碼（three.j
 | 元件 | 授權 | 用途 |
 | --- | --- | --- |
 | [three.js](https://threejs.org) | MIT | 3D 檢視器（已打包在 `web/viewer.html`） |
-| [Barlow Condensed](https://github.com/jpt/barlow) | OFL 1.1 | 字型（已打包） |
+| [Barlow Condensed](https://github.com/jpt/barlow) | OFL 1.1 | 數字字型（已打包） |
+| [Dela Gothic One](https://github.com/syakuzen/DelaGothic) | OFL 1.1 | 瀏覽器版的標題字型（只留用得到的字） |
+| [Pyodide](https://pyodide.org)、[NumPy](https://numpy.org) | MPL-2.0、BSD-3 | 瀏覽器版：在 WebAssembly 裡執行 Python |
+| [OpenCV](https://opencv.org) | Apache-2.0 | 影像處理 |
+| [LiteRT.js](https://ai.google.dev/edge/litert)、[EfficientDet-Lite2](https://ai.google.dev/edge/mediapipe/solutions/vision/object_detector) | Apache-2.0 | 瀏覽器版：神經網路、找人 |
+| [Mediabunny](https://mediabunny.dev) | MPL-2.0 | 瀏覽器版：讀影片檔 |
 | [BlazePose](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker) | Apache-2.0 | 骨架模型，第一次使用時下載 |
 | [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) | **AGPL-3.0** | 選用，球員偵測。要用在閉源或商業服務，請先看它的授權條款；也可以改用 `--detector mediapipe`（EfficientDet-Lite2，Apache-2.0；在兩段真實轉播上，拍數、時間、勝負都和 YOLO 相同，但隊友偶爾會互換）或 `--detector motion`（不需模型） |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense | 選用，從連結下載 |

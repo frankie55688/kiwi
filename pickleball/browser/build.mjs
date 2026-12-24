@@ -17,7 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url)), APP = path.join(HERE,
 const arg = (name, or) => { const i = process.argv.indexOf("--" + name); return i > 0 ? process.argv[i + 1] : or; };
 const OUT = path.resolve(arg("out", path.join(HERE, "dist"))), CACHE = path.join(HERE, ".cache"), CV = arg("cv", path.join(HERE, "out"));
 const SRC = {
-  numpy: ["https://files.pythonhosted.org/packages/cp314/n/numpy/numpy-2.6.0rc1-cp314-cp314-pyemscripten_2026_0_wasm32.whl", arg("numpy")],
+  numpy: ["https://files.pythonhosted.org/packages/17/b2/61f2d05541958d904dd53fc991ad5f40211958b96a78fd79ecc5f3b18d3f/numpy-2.6.0rc1-cp314-cp314-pyemscripten_2026_0_wasm32.whl", arg("numpy")],
   person: ["https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/latest/efficientdet_lite2.tflite", arg("models") && path.join(arg("models"), "effdet_lite2_int8.tflite")],
   pose: ["https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task", arg("models") && path.join(arg("models"), "pose_landmarks_full.tflite")],
 };
@@ -58,7 +58,7 @@ fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive:
 const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
 
 // 1. 我們自己的程式
-for (const f of ["index.html", "style.css", "app.js", "live.js", "store.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2"]) copy(path.join(HERE, f));
+for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "store.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
 for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2"]) copy(path.join(APP, "web", f));
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
 if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段

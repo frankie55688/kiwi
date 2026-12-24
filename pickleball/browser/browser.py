@@ -186,7 +186,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     film.use(info)
     tell("info", fps=round(info.fps, 2), file_fps=round(info.file_fps, 2), size=info.size, seconds=round(info.n / info.fps, 1), took=clock())
     # 2. 機位與球場
-    pick, samples = video.sample_at(info, int(np.clip(info.n / info.fps, 40, 80))), []
+    pick, samples = video.sample_at(info, int(np.clip(info.n / info.fps, 40, 72))), []
     async for f in film.at(first + pick):
         samples.append(f.image)
         tell("progress", stage="court", value=0.6 * len(samples) / len(pick))
@@ -200,6 +200,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
         _still(v.samples[0] if v.samples else v.clean)
         _still(v.clean)  # 把每個人都抹掉的球場
         tell("court", view=k, count=len(courts), support=round(v.cal.support, 3), share=round(v.share, 2), eye=np.round(v.cal.camera.center, 1).tolist(), **_outline(v.cal), took=clock())
+        v.samples = []  # 用完了，記憶體留給後面
     # 3. 球的顏色
     ball_px = [vision._ball_px(c, info.size)[0] for c in courts]
     vision._init(scene, ball_px, "external", None)
