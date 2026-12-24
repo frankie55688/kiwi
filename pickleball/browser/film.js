@@ -114,6 +114,34 @@ export class Film {
     return 0;
   }
 
+  // 第 a 到 b 秒的錄音 → 每一毫秒的能量（只算 700 Hz 以上），用來找回合。null = 沒有聲音或不能解碼
+  async pulse(a, b, decode) {
+    const track = await this.input.getPrimaryAudioTrack(); if (!track) return null;
+    for (const read of (await track.canDecode()) ? [borrow, tones] : [borrow]) {
+      const out = new Float32Array(Math.round((b - a) * 1000)), hear = pulses(out);
+      try { for await (const { t, rate, x } of read(track, a, b, decode)) hear(t - a, rate, x); return out; } catch (e) { console.warn("讀不到聲音：", e); }
+    }
+    return null;
+  }
+
+  // 第 a 到 b 秒之間的關鍵幀 → { t: 秒數, x: 灰階小圖，每張 32 × 18 }。只解關鍵幀，很快；壓縮時遇到切鏡頭，也會剛好放一張
+  async keys(a, b) {
+    const sink = (this.heads ??= new EncodedPacketSink(this.track)), all = [], only = { metadataOnly: true }, W = 128, H = 72, K = 4;
+    for (let p = (await sink.getKeyPacket(a, only)) ?? (await sink.getFirstPacket(only)); p && p.timestamp < b; p = await sink.getNextKeyPacket(p, only)) if (p.timestamp >= a) all.push(p.timestamp);
+    const gaps = all.slice(1).map((v, i) => v - all[i]).sort((p, q) => p - q), t = [], least = (gaps[gaps.length >> 1] ?? 9) < 1.5 ? 1.45 : 0; // 每秒都有的話挑著看就好
+    for (const v of all) if (!t.length || v - t.at(-1) > least) t.push(v);
+    const g = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true }), w = W / K, h = H / K, x = new Uint8Array(t.length * w * h); let i = 0;
+    for await (const s of new VideoSampleSink(this.track).samplesAtTimestamps(t)) {
+      if (s) {
+        s.draw(g, 0, 0, W, H); s.close(); const c = g.getImageData(0, 0, W, H).data, sum = new Float32Array(w * h);
+        for (let y = 0, j = 0; y < H; y++) for (let q = 0; q < W; q++, j += 4) sum[((y / K) | 0) * w + ((q / K) | 0)] += 0.299 * c[j] + 0.587 * c[j + 1] + 0.114 * c[j + 2];
+        x.set(sum.map((v) => v / K / K), i * w * h);
+      }
+      i++;
+    }
+    return { t, x };
+  }
+
   // 接下來最多 n 個取樣寫進 mem.HEAPF32 的 ptr。回傳寫了幾個，−1 = 沒有了
   async sound(mem, ptr, n) {
     const q = this.tape; let k = 0;
@@ -169,6 +197,19 @@ async function* borrow(track, a, b, decode) {
     await out.finalize(); const { rate, x } = await decode(out.target.buffer), skip = Math.max(0, Math.round((from - t0) * rate));
     yield { t: t0 + skip / rate, rate, x: x.subarray(skip, Math.round((to - t0) * rate)) }; p = next ?? p;
   }
+}
+
+// 高通濾波（二階，700 Hz），再把每一毫秒的平均能量加進 out。濾波器的狀態跨段保留，接縫才不會多出一聲
+function pulses(out) {
+  let rate = 0, b0, b1, a1, a2, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  return (t, hz, x) => {
+    if (hz !== rate) { rate = hz; const w = (2 * Math.PI * 700) / hz, c = Math.cos(w), q = Math.sin(w) / Math.SQRT2, k = 1 + q; b0 = (1 + c) / 2 / k; b1 = -(1 + c) / k; a1 = (-2 * c) / k; a2 = (1 - q) / k; }
+    const step = 1000 / hz, one = step;
+    for (let i = 0, at = t * 1000; i < x.length; i++, at += step) {
+      const v = x[i], y = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = v; y2 = y1; y1 = y;
+      if (at >= 0 && at < out.length) out[at | 0] += y * y * one;
+    }
+  };
 }
 
 // 接成連續的聲音：從第 a 秒開始，缺的補零，重疊的丟掉

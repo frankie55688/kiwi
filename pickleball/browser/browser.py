@@ -10,6 +10,8 @@
     still(位址, 寬, 高)          一張 BGR 影像，跟著下一個事件一起送出
     await answer()              等使用者回答（JSON）
     tell(JSON)                  進度與預覽資料
+
+選範圍的時候還沒開始分析，JavaScript 直接呼叫 `Ear` 找長影片裡的回合。
 """
 import asyncio
 import collections
@@ -21,7 +23,7 @@ import numpy as np
 
 import _host
 import fast
-from pickleball_analyzer import events, pipeline, pose, sound, video, view, vision
+from pickleball_analyzer import events, pipeline, pose, rallies, sound, video, view, vision
 from pickleball_analyzer.court import COURT_CORNERS, COURT_LENGTH, COURT_WIDTH, NET_Y
 from pickleball_analyzer.finder import Hint, NoCourt
 from pickleball_analyzer.players import person_boxes, tiles
@@ -94,6 +96,16 @@ class Film:
             got = await self._next()
             if got:
                 yield got
+
+
+class Ear(rallies.Ear):
+    """長影片裡的回合在哪裡：JavaScript 一段一段送聲音和關鍵幀過來。"""
+
+    def hear(self, e, t, x, done) -> str:
+        self.add(np.asarray(e.to_py(), np.float32), done)
+        if len(t):
+            self.see(t.to_py(), np.asarray(x.to_py(), np.uint8))
+        return json.dumps(self.rallies(done))
 
 
 async def _listen(start: float, end: float) -> np.ndarray | None:

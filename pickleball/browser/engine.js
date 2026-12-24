@@ -54,9 +54,9 @@ async function boot() {
   await py.runPythonAsync("import sys; sys.path.insert(0, '/app'); import browser");
 }
 
-// 請主執行緒解碼一小段聲音（一次一段）
-let decoded = null;
-const decode = (mp4) => new Promise((ok, no) => { decoded = (d) => (d.x ? ok(d) : no(new Error(d.error))); postMessage({ kind: "decode", mp4 }, [mp4]); });
+// 請主執行緒解碼一小段聲音（一次一段，後來的排隊）
+let decoded = null, queue = Promise.resolve();
+const decode = (mp4) => { const job = () => new Promise((ok, no) => { decoded = (d) => (d.x ? ok(d) : no(new Error(d.error))); postMessage({ kind: "decode", mp4 }, [mp4]); }); return (queue = queue.then(job, job)); };
 
 // 交給最閒的神經網路 worker
 function infer(name, ptr, size, count) {
@@ -72,23 +72,43 @@ function join(port) {
 
 const why = (e) => { const s = String(e?.message || e).trim().split("\n"); return s.at(-1).replace(/^(?:\w+\.)*\w*(?:Error|Exception): /, ""); }; // Python 的錯誤只留最後一行
 let started, asked = {}, listen = null; const said = []; // 使用者的回答
+let opening = null; // 同一個檔案只打開一次
+function load(file) {
+  if (film?.file === file) return film; if (opening?.file === file) return opening.go;
+  return (opening = { file, go: Film.open(file).then((f) => { film = f; tell("opened", f.meta); return f; }) }).go;
+}
 // 還在選範圍：先打開影片、給幾張小圖。新的要求會取代舊的
-async function peek({ file, times, width, height, tag }) {
+async function peek({ file, times, width, height, tag, from = 0, to }) {
   const kind = times.length ? "one" : "strip", me = (asked[kind] = {}), stale = () => asked[kind] !== me;
   try {
-    if (film?.file !== file) film = await Film.open(file), tell("opened", film.meta);
-    const { count, fps } = film.meta, at = times.length ? times : Array.from({ length: tag }, (_, i) => ((i + 0.5) * count) / fps / tag);
+    const film = await load(file), { count, fps } = film.meta; if (stale()) return; const at = times.length ? times : Array.from({ length: tag }, (_, i) => from + ((i + 0.5) * ((to ?? count / fps) - from)) / tag);
     let i = 0; for await (const shot of film.glance(at, width, height)) { if (stale()) return shot.close(); postMessage({ kind: "thumb", i: i++, n: at.length, tag, shot }, [shot]); }
   } catch (e) { if (!stale()) tell("failed", { stage: "open", why: why(e), detail: String(e?.stack || e) }); }
+}
+// 長影片：一段一段聽擊球聲、看關鍵幀，找出每個回合。使用者隨時可以開始分析，那時就停下來
+async function scout(file) {
+  const me = (asked.scout = {}), stale = () => asked.scout !== me, STEP = 180;
+  try {
+    const film = await load(file), { count, fps, start } = film.meta, n = count / fps; let ear = null;
+    for (let a = 0, b = 0; b < n; a = b) {
+      b = a + 1.2 * STEP > n ? n : a + STEP; const e = await film.pulse(start + a, start + b, decode); if (stale()) return;
+      if (!e) return tell("rallies", { deaf: true, at: 1, list: [] });
+      tell("rallies", { at: (a + 0.5 * (b - a)) / n }); const { t, x } = await film.keys(start + a, start + b); if (stale()) return;
+      await started; if (stale()) return; ear ??= py.pyimport("browser").Ear();
+      tell("rallies", { at: b / n, list: JSON.parse(ear.hear(e, t.map((v) => v - start), x, b >= n)) });
+    }
+  } catch (e) { if (!stale()) tell("rallies", { deaf: true, at: 1, list: [], detail: String(e?.stack || e) }); }
 }
 self.onmessage = async ({ data }) => {
   if (data.drawn) { if (film) film.busy = false; return; } // 主執行緒畫完了，可以拍下一張
   if (data.decoded) return decoded?.(data.decoded);
   if (data.reply) { const text = JSON.stringify(data.reply); if (listen) { const go = listen; listen = null; go(text); } else said.push(text); return; }
+  if (data.open) return void load(data.open).catch?.((e) => tell("failed", { stage: "open", why: why(e), detail: String(e?.stack || e) }));
   if (data.peek) return peek(data.peek);
+  if (data.scout) return scout(data.scout);
   if (data.ports) { data.ports.forEach(join); started = boot(); started.then(() => tell("ready"), (e) => tell("failed", { stage: "boot", why: why(e), detail: String(e?.stack || e) })); return; }
   try {
-    asked = {}; if (film?.file !== data.file) film = await Film.open(data.file); tell("opened", film.meta);
+    asked = {}; const old = film; await load(data.file); if (film === old) tell("opened", film.meta);
     await started;
     const main = py.globals.get("browser") ?? py.pyimport("browser");
     const result = await main.main(JSON.stringify(film.meta), JSON.stringify(data.options || {}));

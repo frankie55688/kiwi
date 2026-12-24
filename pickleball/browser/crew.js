@@ -26,8 +26,12 @@ export class Crew {
       this.eng.postMessage({ decoded: { rate: b.sampleRate, x } }, [x.buffer]);
     } catch (e) { this.eng.postMessage({ decoded: { error: String(e?.message || e) } }); }
   }
-  /** 選範圍時：打開影片、要幾張小圖 */
+  /** 打開影片，之後會回報 opened */
+  open(file) { this.eng.postMessage({ open: file }); }
+  /** 選範圍時：要幾張小圖 */
   peek(ask) { this.eng.postMessage({ peek: ask }); }
+  /** 長影片：聽擊球聲找回合，邊找邊回報 rallies 事件 */
+  scout(file) { this.eng.postMessage({ scout: file }); }
   /** 開始分析；之後的事件都交給 hear */
   run(file, options, hear) { this.hear = hear; if (this.broken) return hear(this.broken); if (this.ready) hear({ kind: "ready" }); this.eng.postMessage({ file, options }); }
   drawn() { this.eng.postMessage({ drawn: 1 }); }

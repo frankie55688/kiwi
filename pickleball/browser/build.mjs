@@ -58,7 +58,7 @@ fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive:
 const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
 
 // 1. 我們自己的程式
-for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "store.js", "coach.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
+for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "picker.js", "store.js", "coach.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
 for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2"]) copy(path.join(APP, "web", f));
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
 if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段
@@ -94,6 +94,8 @@ evaluate_tracks(3000)
 import numpy as np
 from pickleball_analyzer import sound
 ear = sound.Onsets(48000); ear.add(np.random.default_rng(0).normal(size=480000)); assert len(ear.strength()) == 10000
+from pickleball_analyzer import rallies
+tap = np.random.default_rng(0).random(60000).astype(np.float32) * 1e-6; tap[2000::1100] = 1.0; found = rallies.find(tap, (np.arange(0, 60, 2.0), np.random.default_rng(1).integers(0, 255, (30, 18, 32), np.uint8)))
 try: raise ValueError("x")
 except ValueError: traceback.format_exc()
 json.dumps(sorted({m.__file__ for m in list(sys.modules.values()) if getattr(m, "__file__", None)}))

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>匹克球 3D 分析</title>
-<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，再用錄音裡的擊球聲核對。球路、球速和球員標記直接疊在原影片上，也能換成自由環繞的 3D 回放。可以請 AI 教練用中文講評，也能一鍵存成直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
+<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，再用錄音裡的擊球聲核對。整場比賽的長影片會先聽擊球聲列出每個回合，點一個就分析。球路、球速和球員標記直接疊在原影片上，也能換成自由環繞的 3D 回放。可以請 AI 教練用中文講評，也能一鍵存成直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060e1a">
 <link rel="stylesheet" href="style.css">
@@ -29,7 +29,7 @@
       <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
       <p class="bad" id="cannot" role="alert" hidden></p>
       <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
-      <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機最好固定不動、橫著拍。手持的輕微晃動會自動修正。1080p、每秒 60 格最理想。</li><li>一次選一兩個回合最快，太長的影片可以分段做。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
+      <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機最好固定不動、橫著拍。手持的輕微晃動會自動修正。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：會先聽擊球聲列出每個回合，點一個就分析那一個。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
       <details><summary>YouTube、Instagram 的影片</summary><p>網頁不能直接讀別的網站的影片，所以貼連結沒有用。請用手機的「螢幕錄影」把那一段錄下來，再從這裡選那支錄影。播放器的按鈕和標題會擋住畫面，錄之前先讓它們消失。</p></details>
       <details><summary>數字準不準</summary><p>24 場有標準答案的模擬比賽：478 拍找到 477 拍，擊球者 99% 正確，九成的球速相差 2 公里／時以內、落點相差 3 公分以內。</p><p>真實轉播逐拍核對過 79 拍：每一拍都是真的，擊球者對了 78 拍。程式找擊球時不靠聲音，所以再拿錄音裡的擊球聲核對一次：79 拍裡聽得到 73 拍，時刻相差 25 毫秒以內。真實影片沒有標準答案能驗證球速和高度，畫質、角度、遮擋也會讓誤差變大，所以數字都附上程式自己估計的誤差範圍。</p></details>
       <p class="foot">請只分析你有權使用的影片。使用的開源元件：Pyodide、NumPy、OpenCV、LiteRT、EfficientDet、BlazePose、Mediabunny、three.js、Dela Gothic One、Barlow Condensed。</p>
@@ -37,6 +37,12 @@
 
     <div data-for="clip" hidden>
       <h2 id="name"></h2>
+      <section id="hunt" aria-label="找到的回合" hidden>
+        <div class="row"><p id="tally" role="status"></p><button id="order" hidden></button></div>
+        <div id="picks" role="listbox" aria-label="回合"></div>
+        <div id="map" role="slider" tabindex="0" aria-label="整支影片" aria-valuemin="0"><canvas></canvas><i class="win"></i></div>
+        <div id="ends" aria-hidden="true"><span>0:00</span><span></span></div>
+      </section>
       <div class="trim" id="trim" hidden><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="at"></div>
         <div class="h" data-h="a" role="slider" tabindex="0" aria-label="起點"></div><div class="h" data-h="b" role="slider" tabindex="0" aria-label="終點"></div></div>
       <div class="said"><span id="len"></span><span id="eta"></span></div>
@@ -76,7 +82,8 @@
         <div id="advice" aria-live="polite" aria-busy="false" hidden></div>
         <form id="more" hidden><input id="q" type="text" maxlength="200" enterkeyhint="send" autocomplete="off" aria-label="追問教練" placeholder="追問，例如：為什麼輸這一分？"><button class="alt">問</button></form>
       </section>
-      <button class="lnk" id="again">分析另一段</button>
+      <button class="alt wide more" id="again" hidden></button>
+      <button class="lnk" id="fresh">分析另一支影片</button>
       <button class="lnk" id="redo" hidden>球場線不對？自己指</button>
     </div>
 
