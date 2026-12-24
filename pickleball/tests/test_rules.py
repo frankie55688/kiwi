@@ -76,3 +76,40 @@ def test_side_out_scoring_and_inference_from_the_next_serve():
     r = [result("near", 1, "far"), result("far", 3, "far")]
     score_match(r, rally_scoring=True)
     assert r[-1]["score_after"] == {"near": 0, "far": 2}
+
+
+def _played(*kinds, reason="net", partial=False, mph=None):
+    """球種清單 → 一個回合（單數拍是近端 1 號，雙數拍是遠端 3 號）。"""
+    shots = [{"n": i + 1, "player": 1 if i % 2 == 0 else 3, "side": "near" if i % 2 == 0 else "far", "type": k, "speed_mph": (mph or {}).get(i + 1, 15.0), "net_clearance_in": 10.0,
+              "landing": [10.0, 5.0 if i % 2 == 0 else 39.0], "landing_in": True, "landing_zone": "far_kitchen" if k in ("dink", "drop") else "far_deep", "incoming_mph": 12.0, "reaction_s": 1.0}
+             for i, k in enumerate(kinds)]
+    last = shots[-1]["side"]
+    won = None if reason == "unknown" else last if reason in ("winner", "ace") else "far" if last == "near" else "near"
+    return {"shots": shots, "partial": partial, "reason": reason, "winner": won, "decided_by": None if won is None else len(shots)}
+
+
+def test_tactics_of_a_rally():
+    r = _played("serve", "return", "drop", "dink", "dink", "dink", "dink", "speed-up", "volley", mph={1: 45.0, 3: 24.0, 8: 34.0})
+    t = analytics.tactics([r]); q = r["tactics"]
+    assert q["shots"] == 9 and q["serve"] == {"shot": 1, "player": 1, "side": "near", "speed_mph": 45.0, "depth_ft": 5.0}
+    assert q["third"]["kind"] == "drop" and q["third"]["player"] == 1 and q["third"]["won"] is False
+    assert [(x["from"], x["to"], x["count"]) for x in q["exchanges"]] == [(4, 7, 4)]
+    assert q["exchanges"][0]["broken_by"] == {"shot": 8, "player": 3, "side": "far", "type": "speed-up", "speed_mph": 34.0, "won": True}  # 遠端 3 號先打破丁克，也拿下這一分
+    assert q["end"] == {"shot": 9, "player": 1, "side": "near", "kind": "error", "how": "net", "type": "volley", "forced": True}  # 被加速球逼出來的失誤
+    assert t["players"]["3"]["broke"] == {"n": 1, "won": 1} and t["teams"]["near"]["errors"] == {"unforced": 0, "forced": 1}
+    assert t["longest_exchange"] == {"rally": 1, "from": 4, "to": 7, "count": 4} and t["players"]["1"]["third"]["drop"] == {"n": 1, "won": 0}
+
+
+def test_third_shot_drop_or_drive():
+    kind = lambda k, v, zone="far_deep": analytics.third_shot({"type": k, "speed_mph": v, "landing_zone": zone})
+    assert kind("drop", 26.0, "far_kitchen") == "drop" and kind("drive", 43.0) == "drive" and kind("lob", 30.0) == "lob"
+    assert kind("groundstroke", 18.0) == "drop" and kind("groundstroke", 27.0) == "drive" and kind("drive", 40.0, "far_kitchen") == "drive"
+
+
+def test_tactics_are_honest_about_missing_starts_and_ends():
+    r = _played("dink", "dink", "dink", reason="unknown", partial=True)  # 開頭和結尾都沒拍到
+    t = analytics.tactics([r])
+    assert r["tactics"]["serve"] is None and r["tactics"]["third"] is None and r["tactics"]["end"] is None
+    assert r["tactics"]["exchanges"] == [{"from": 1, "to": 3, "count": 3, "broken_by": None}] and t["teams"]["near"]["serves"] == 0
+    w = _played("serve", "return", "drive", "volley", "smash", reason="winner", mph={3: 40.0})
+    assert analytics.tactics([w])["players"]["1"]["winners"] == 1 and w["tactics"]["third"]["kind"] == "drive" and w["tactics"]["end"]["forced"] is None

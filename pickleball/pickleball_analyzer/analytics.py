@@ -379,6 +379,76 @@ def team_stats(rallies: list[dict]) -> dict:
     return out
 
 
+def third_shot(s: dict) -> str:
+    """第三拍是掉球 (drop)、抽球 (drive) 還是高吊 (lob)。主要看球速，再看有沒有落進對方的廚房。"""
+    if s["type"] == "lob":
+        return "lob"
+    mph = s["speed_mph"] if s["speed_mph"] is not None else s.get("speed_sd_mph") and 25.0
+    soft = (s.get("landing_zone") or "").endswith("kitchen") or s["type"] in ("drop", "dink", "reset")
+    return "drive" if (mph or 25.0) >= (FAST_MPH + 6 if soft else FAST_MPH - 4) else "drop"
+
+
+def rally_tactics(r: dict) -> dict:
+    """一個回合的戰術紀錄：發球、第三拍、每一段丁克對打和誰先打破、最後是致勝球還是失誤。shot 都是這個回合的第幾拍。"""
+    shots, whole = r["shots"], not r.get("partial")
+    who = lambda s: {"shot": s["n"], "player": s.get("player"), "side": s["side"]}
+    out = {"shots": len(shots), "serve": None, "third": None, "dinks": sum(s["type"] == "dink" for s in shots), "exchanges": [], "end": None}
+    if whole and shots:
+        out["serve"] = {**who(shots[0]), "speed_mph": shots[0]["speed_mph"], "depth_ft": None if (d := _depth(shots[0])) is None else round(d, 1)}
+    if whole and len(shots) > 2:
+        t = shots[2]
+        out["third"] = {**who(t), "kind": third_shot(t), "speed_mph": t["speed_mph"], "net_clearance_in": t["net_clearance_in"], "won": None if r["winner"] is None else r["winner"] == t["side"]}
+    i = 0
+    while i < len(shots):  # 丁克對打：連續兩拍以上的丁克。中間夾著落進廚房的掉球、卸力也算還在對打
+        j = i
+        while j < len(shots) and (shots[j]["type"] == "dink" or (j > i and shots[j]["type"] in ("drop", "reset"))):
+            j += 1
+        if sum(s["type"] == "dink" for s in shots[i:j]) >= 2:
+            run = {"from": i + 1, "to": j, "count": j - i, "broken_by": None}
+            if j < len(shots):
+                b = shots[j]
+                run["broken_by"] = {**who(b), "type": b["type"], "speed_mph": b["speed_mph"], "won": None if r["winner"] is None else r["winner"] == b["side"]}
+            out["exchanges"].append(run)
+        i = max(j, i + 1)
+    if r.get("decided_by"):
+        s = shots[r["decided_by"] - 1]
+        won = r["reason"] in ("winner", "ace")
+        before = shots[s["n"] - 2]["type"] if s["n"] > 1 else None  # 受迫：對手上一拍是攻擊，或球來得太快、時間太短
+        hurried = before is not None and (before in ("speed-up", "counter", "drive", "smash") or (s.get("incoming_mph") or 0) >= FAST_MPH or (s.get("reaction_s") or 9) < 0.55)
+        out["end"] = {**who(s), "kind": "winner" if won else "error", "how": r["reason"], "type": s["type"], "forced": None if won else bool(hurried)}
+    return out
+
+
+def tactics(rallies: list[dict]) -> dict:
+    """每個回合加上 r["tactics"]，回傳整場的統計：{"players": {編號: …}, "teams": {隊: …}, "longest_exchange": …}。"""
+    blank = lambda: {"serves": 0, "serve_mph": [], "serve_depth_ft": [], "third": {k: {"n": 0, "won": 0} for k in ("drop", "drive", "lob")},
+                     "dinks": 0, "broke": {"n": 0, "won": 0}, "winners": 0, "errors": {"unforced": 0, "forced": 0}, "shots": 0}
+    players, teams, longest = {}, {NEAR: blank(), FAR: blank()}, None
+    for i, r in enumerate(rallies):
+        t = r["tactics"] = rally_tactics(r)
+
+        def add(e, f):
+            for box in ([players.setdefault(e["player"], blank())] if e["player"] is not None else []) + [teams[e["side"]]]:
+                f(box)
+
+        for s in r["shots"]:
+            add({"player": s.get("player"), "side": s["side"]}, lambda b, s=s: b.update(shots=b["shots"] + 1, dinks=b["dinks"] + (s["type"] == "dink")))
+        if e := t["serve"]:
+            add(e, lambda b: (b.update(serves=b["serves"] + 1), b["serve_mph"].append(e["speed_mph"]), b["serve_depth_ft"].append(e["depth_ft"])))
+        if e := t["third"]:
+            add(e, lambda b: b["third"][e["kind"]].update(n=b["third"][e["kind"]]["n"] + 1, won=b["third"][e["kind"]]["won"] + bool(e["won"])))
+        for x in t["exchanges"]:
+            if longest is None or x["count"] > longest["count"]:
+                longest = {"rally": i + 1, "from": x["from"], "to": x["to"], "count": x["count"]}
+            if e := x["broken_by"]:
+                add(e, lambda b: b["broke"].update(n=b["broke"]["n"] + 1, won=b["broke"]["won"] + bool(e["won"])))
+        if e := t["end"]:
+            add(e, lambda b: b.update(winners=b["winners"] + 1) if e["kind"] == "winner" else b["errors"].update({(k := "forced" if e["forced"] else "unforced"): b["errors"][k] + 1}))
+    for b in [*players.values(), *teams.values()]:
+        b["serve_mph"], b["serve_depth_ft"] = _mean(b["serve_mph"]), _mean(b["serve_depth_ft"])
+    return {"players": {str(k): v for k, v in sorted(players.items())}, "teams": teams, "longest_exchange": longest}
+
+
 def summary(rallies: list[dict]) -> dict:
     shots = [s for r in rallies for s in r["shots"]]
     speeds = [s["speed_mph"] for s in shots if s["speed_mph"] is not None]

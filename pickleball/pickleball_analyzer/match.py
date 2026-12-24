@@ -314,6 +314,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         "rallies": rallies,
         "player_stats": {str(i): stats[i] for i in ranked if i in stats},
         "team_stats": analytics.team_stats(rallies),
+        "tactics": analytics.tactics(rallies),
         "summary": analytics.summary(rallies),
         "ball": out["ball"],
         "player_tracks": out["player_tracks"],

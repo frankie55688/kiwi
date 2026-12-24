@@ -247,6 +247,7 @@ def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[i
         "rallies": rallies,
         "player_stats": {str(k): v for k, v in stats.items()},
         "team_stats": analytics.team_stats(rallies),
+        "tactics": analytics.tactics(rallies),
         "summary": analytics.summary(rallies),
         "ball": ball,
         "player_tracks": {str(p): [[f, *np.round(xy[f], 2).tolist()] for f in range(0, len(xy), 2) if np.isfinite(xy[f, 0])]
