@@ -22,7 +22,7 @@ export class UI {
     this.R = replay; this.act = act; this.root = root; this.opts = opts; this.tab = "log"; this.filter = 0;
     const m = replay.meta, multi = replay.rallies.length > 1;
     this.scored = replay.rallies.some((r) => r.serving && r.score_after && r.score_after.near + r.score_after.far > 0) && !replay.rallies.some((r) => r.partial && r.i === 0);
-    const cams = MODES.concat(m.cameras && m.cameras[0] && m.cameras[0].P ? [["origin", "原機位"], ...(opts.video ? [["video", "疊上原片"]] : [])] : []);
+    const own = m.cameras && m.cameras[0] && m.cameras[0].P, cams = [...(own && opts.video ? [["ar", "原片疊圖"]] : []), ...MODES, ...(own ? [["origin", "原機位"], ...(opts.video ? [["video", "對照原片"]] : [])] : [])];
     root.innerHTML = `
       <section id="stage" aria-label="3D 球場"><video id="vid" playsinline muted hidden></video><canvas id="gl"></canvas>
         <div id="over"><svg id="ink" aria-hidden="true"></svg><div id="cals"></div>
@@ -144,7 +144,7 @@ export class UI {
   set(key, on, icon) { const b = this.root.querySelector(`.bar [data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
   text(key, s) { this.root.querySelector(`.bar [data-a=${key}]`).textContent = s; }
   playing(on) { const b = this.set("play", null, on ? "pause" : "play"); b.setAttribute("aria-label", on ? "暫停" : "播放"); }
-  camera(k) { this.tag.style.opacity = 1; clearTimeout(this.tagT); if (k === "auto") this.tagT = setTimeout(() => { this.tag.style.opacity = 0; }, 2200); for (const b of this.root.querySelectorAll("[data-cam]")) b.setAttribute("aria-pressed", b.dataset.cam === k); this.tag.textContent = k === "video" ? "原片比對" : k ? (MODES.find((m) => m[0] === k) || [0, "原機位"])[1] + (k === "auto" ? "鏡頭" : "") : "自由視角"; }
+  camera(k) { this.tag.style.opacity = 1; clearTimeout(this.tagT); if (k === "auto" || k === "ar") this.tagT = setTimeout(() => { this.tag.style.opacity = 0; }, 2200); for (const b of this.root.querySelectorAll("[data-cam]")) b.setAttribute("aria-pressed", b.dataset.cam === k); this.tag.textContent = k === "video" ? "原片比對" : k === "ar" ? "原片疊圖" : k ? (MODES.find((m) => m[0] === k) || [0, "原機位"])[1] + (k === "auto" ? "鏡頭" : "") : "自由視角"; }
 
   /** 量測標籤：[{x, y, html, big, ax, ay, w}]，自動錯開 */
   callouts(list, W, H) {
@@ -152,7 +152,8 @@ export class UI {
     let ink = ""; const used = [];
     this.calPool.forEach((p, i) => {
       const c = list[i]; p.e.hidden = !c; if (!c) return;
-      if (p.html !== c.html || p.big !== c.big) { p.e.innerHTML = p.html = c.html; p.e.classList.toggle("big", !!(p.big = c.big)); p.w = p.e.offsetWidth; p.h = p.e.offsetHeight; }
+      if (p.html !== c.html || p.big !== c.big || p.hit !== c.hit) { p.e.innerHTML = p.html = c.html; p.e.classList.toggle("big", !!(p.big = c.big)); p.e.classList.toggle("hit", !!(p.hit = c.hit)); p.w = p.e.offsetWidth; p.h = p.e.offsetHeight; }
+      if (c.hit) { const pop = 1 + 0.5 * Math.exp(-c.age * 14), x = clamp(c.x + (c.side < 0 ? -12 - p.w : 12), 4, W - p.w - 4), y = clamp(c.y - p.h * 0.5 - 6 - 10 * (1 - Math.exp(-c.age * 5)), 44, H - p.h - 100); used.push({ x, y, w: p.w, h: p.h }); p.e.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) scale(${pop.toFixed(3)})`; p.e.style.opacity = c.w; return; }
       const left = c.side < 0, gap = c.gap || 30; const x = clamp(c.x + (left ? -gap - p.w : gap), 8, W - p.w - 8), lo = 50, hi = Math.max(lo, H - p.h - 104), want = clamp(c.y + (c.dy || 0) - p.h / 2, lo, hi);
       const near = used.filter((u) => x < u.x + u.w + 6 && x + p.w + 6 > u.x), free = (v) => v >= lo && v <= hi && near.every((u) => v >= u.y + u.h + 5 || v + p.h + 5 <= u.y);
       const y = [want, ...near.flatMap((u) => [u.y - p.h - 6, u.y + u.h + 6])].filter(free).sort((a, b) => Math.abs(a - want) - Math.abs(b - want))[0] ?? want; // 最近、沒被佔、也不會被下方卡片蓋住的位置

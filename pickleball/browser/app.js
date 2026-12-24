@@ -46,6 +46,7 @@ addEventListener("message", ({ source, data }) => {
   if (!frame || source !== frame.contentWindow || !data) return;
   if (data.ready) { $("#replay").classList.remove("wait"); if (later) ask(later), (later = null); setTimeout(() => { if (body.dataset.view === "done") $("#live").hidden = true, live.stop(); }, 900); }
   if (data.close) { body.classList.remove("full"); ask(filming ? { hero: true, play: true } : { hero: true }); (filming ? $("#film") : $("#open")).focus({ preventScroll: true }); filming = false; }
+  if (data.need === "file" && file && result?.fresh) ask({ file }); // 存成影片時要用到原本的聲音
   if (data.save) save(data.save.name, data.save.blob, "video/mp4").then((saved) => ask({ saved }));
 });
 const enlarge = () => { body.classList.add("full"); tell({ hero: false, play: true }); frame?.focus(); };
@@ -199,7 +200,7 @@ async function done(text) {
   if (!shots) return fail({ past: true, why: "這一段裡沒有找到完整的來回。請確認畫面看得到整個球場，而且這一段有在打球。" });
   const thumb = await exposure(640, 0.8), big = await exposure(1600, 0.9);
   const run = { id: `${Date.now()}`, made: Date.now(), name: $("#name").textContent, seconds: S.s, took: (performance.now() - S.t0) / 1000, shape, thumb, sum: { rallies: r.rallies.length, shots, top, winners: r.rallies.map((q) => q.winner || null), types: r.rallies.length === 1 ? r.rallies[0].reason : null } };
-  result = { run, text, big, fresh: true }; await store.add(run, text, big); finish(); await show(text, { video: src, intro: !still, auto: !still });
+  result = { run, text, big, fresh: true }; await store.add(run, text, big); finish(); await show(text, { video: src, intro: true, auto: !still });
 }
 /** 光繪照片：整段球路與每個人的動作疊在乾淨的球場上 */
 function exposure(w, quality) { const c = document.createElement("canvas"); c.width = w; c.height = Math.round((w * live.size[1]) / live.size[0]); live.expose(c, live.best()); return new Promise((ok) => c.toBlob(ok, "image/jpeg", quality)); }

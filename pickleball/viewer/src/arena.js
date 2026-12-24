@@ -129,7 +129,7 @@ function net() {
     fragmentShader: "varying vec2 vU; void main() { float d = abs(vU.y - .5) * 2.; gl_FragColor = vec4(0., .008, .02, .34 * exp(-d * d * 5.) * smoothstep(0., .03, vU.x) * smoothstep(1., .97, vU.x)); }" }));
   sh.rotation.x = -Math.PI / 2; sh.position.y = 0.002;
   g.add(sh);
-  g.userData.uni = uni;
+  g.userData.uni = uni; g.userData.veil = [net_, sh]; g.userData.solid = [white, metal]; // veil：疊在原影片上時不用畫；solid：只留遮擋的作用
   return g;
 }
 

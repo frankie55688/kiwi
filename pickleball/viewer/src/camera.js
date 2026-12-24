@@ -10,7 +10,7 @@ export const MODES = [["auto", "導播"], ["wide", "轉播"], ["side", "側邊"]
 export class Director {
   constructor(camera, replay, players) {
     this.cam = camera; this.R = replay; this.players = players; this.mode = "auto"; this.free = null; this.pov = players[0] ? players[0].id : 1;
-    this.pos = new V3(0, 8, 22); this.look = new V3(); this.up = new V3(0, 1, 0); this.fov = 35; this.first = true; this.lastKey = ""; this.focus = null; this.aspect = 1;
+    this.pos = new V3(0, 8, 22); this.look = new V3(); this.up = new V3(0, 1, 0); this.fov = 35; this.first = true; this.lastKey = ""; this.focus = null; this.aspect = 1; this.eye = null; // eye：疊在原影片上時，影片現在是哪一台攝影機
     this.plan = replay.rallies.map((r) => this.edit(r)); this.tmp = { p: [0, 0, 0], v: [0, 0, 0] };
   }
 
@@ -61,10 +61,10 @@ export class Director {
       pos.copy(p.eye); look.copy(p.eye).addScaledVector(p.look, 3).lerp(new V3(b.x, Math.max(b.y, 0.6), b.z), 0.5); return this.lens(74, 62);
     }
     if (k === "origin") {
-      const c = this.R.meta.cameras && this.R.meta.cameras[Math.max(0, this.R.cameraAt(t))]; if (!c) return this.view("wide", t, pos, look);
+      const c = this.R.meta.cameras && this.R.meta.cameras[Math.max(0, this.eye ?? this.R.cameraAt(t))]; if (!c) return this.view("wide", t, pos, look);
       const [W, H] = this.R.meta.image_size || [1280, 720], f = c.focal_px, P = c.P, r1 = [0, 1, 2].map((i) => (P[0][i] - (W / 2) * P[2][i]) / f), r2 = [0, 1, 2].map((i) => (P[1][i] - (H / 2) * P[2][i]) / f), r3 = P[2];
       this.basis = [new V3(r1[0], r1[2], r1[1]), new V3(-r2[0], -r2[2], -r2[1]), new V3(-r3[0], -r3[2], -r3[1])];
-      toScene(c.center_ft, pos); look.copy(pos).addScaledVector(this.basis[2], -10); return this.lens((2 * Math.atan(W / 2 / f)) / RAD, this.aspect > W / H ? (2 * Math.atan(H / 2 / f)) / RAD : 1);
+      toScene(c.center_ft, pos); look.copy(pos).addScaledVector(this.basis[2], -10); return (2 * Math.atan(Math.max(W / 2 / f / this.aspect, H / 2 / f))) / RAD; // 要和影片完全對齊，所以不限制範圍
     }
     return 40;
   }
@@ -83,10 +83,11 @@ export class Director {
   }
 
   /** 環繞定格要往哪一邊轉：挑沒有人擋住的那一邊 */
-  openSide(f, skip) {
-    const pos = new V3(), look = new V3(), cost = (side) => { let c = side === f.side ? 0 : 0.25; for (const u of [0.35, 0.5, 0.65, 0.85, 1]) { this.orbit({ ...f, side, u, root: (this.players.find((p) => p.id === skip) || { root: f.at }).root }, pos, look); c += this.blocked(pos, look, skip); } return c; };
-    return cost(f.side) <= cost(-f.side) ? f.side : -f.side;
-  }
+  openSide(f, skip) { const a = this.hidden(f, f.side, skip), b = this.hidden(f, -f.side, skip) + 0.25; return a <= b ? f.side : -f.side; }
+  /** 往 side 那一邊環繞時被擋住的程度 */
+  hidden(f, side, skip, at = [0.35, 0.5, 0.65, 0.85, 1]) { const pos = new V3(), look = new V3(), root = (f.kind === "hit" && this.players.find((p) => p.id === skip) || { root: f.at }).root; let c = 0; for (const u of at) { this.orbit({ ...f, side, u, root }, pos, look); c += this.blocked(pos, look, f.kind === "hit" ? skip : null); } return c; }
+  /** 直接從上一個特寫飛過來時，從哪個方向看最清楚（離現在的方向越近越好） */
+  approach(f) { const now = this.azimuthTo(f.at); let best = [Infinity, now]; for (const d of [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.8, -1.8, 2.2, -2.2]) { const g = { ...f, az0: now + d }, c = Math.min(...[1, -1].map((s) => this.hidden(g, s, f.s.player, [0, 0.25, 0.5, 0.75, 1]))) + 0.35 * Math.abs(d); if (c < best[0] - 1e-6) best = [c, now + d]; } return best[1]; }
 
   /** 定格特寫：f = {at, kind, u（0–1 進度）, inn（淡入）} */
   orbit(f, pos, look) {
@@ -106,11 +107,11 @@ export class Director {
     if (this.free) { const f = this.free; look.copy(f.target); pos.set(f.target.x + Math.sin(f.az) * Math.cos(f.el) * f.r, f.target.y + Math.sin(f.el) * f.r, f.target.z + Math.cos(f.az) * Math.cos(f.el) * f.r); fov = this.lens(44, 36); key = "free"; }
     else {
       let k = this.mode;
-      if (k === "auto" && this.outro) return this.hero(this.outro, dt);
-      if (k === "auto") { const r = this.R.rallyAt(t); k = "wide"; if (r) for (const c of this.plan[r.i]) if (c.t <= t) k = c.k; key = "auto:" + (r ? r.i : 0) + k; } else key = k + (k === "pov" ? this.pov : "") + (k === "origin" ? this.R.cameraAt(t) : "");
+      if (this.outro && (k === "auto" || this.outro.force)) return this.hero(this.outro, dt);
+      if (k === "auto") { const r = this.R.rallyAt(t); k = "wide"; if (r) for (const c of this.plan[r.i]) if (c.t <= t) k = c.k; key = "auto:" + (r ? r.i : 0) + k; } else key = k + (k === "pov" ? this.pov : "") + (k === "origin" ? this.eye ?? this.R.cameraAt(t) : "");
       fov = this.view(k, t, pos, look);
       if (k === "top") this.up.set(0, 0, -1);
-      if (focus && focus.w > 0) { const p2 = new V3(), l2 = new V3(), f2 = this.orbit(focus, p2, l2), w = ease(focus.w); this.arc(pos, look, p2, l2, w); fov = lerp(fov, f2, w); this.up.set(0, 1, 0); this.basis = null; }
+      if (focus && focus.w > 0) { const p2 = new V3(), l2 = new V3(), f2 = this.orbit(focus, p2, l2), w = ease(focus.w); if (this.basis) this.up.lerpVectors(this.basis[1], this.up.set(0, 1, 0), w).normalize(); this.arc(pos, look, p2, l2, w); fov = lerp(fov, f2, w); if (!this.basis) this.up.set(0, 1, 0); this.basis = null; }
     }
     if (this.flight && !this.free) { // 從原來的位置飛到新的鏡位
       const f = this.flight; f.u += dt / f.dur; const w = ease(clamp(f.u, 0, 1)), p = f.pos.clone(), l = f.look.clone(); this.arc(p, l, pos, look, w); pos.copy(p); look.copy(l); fov = lerp(f.fov, fov, w); this.basis = null; this.first = true; if (f.u >= 1) this.flight = null;
@@ -150,7 +151,8 @@ export class Director {
     if (this.free) return;
     const d = new V3(); this.cam.getWorldDirection(d); const p = this.cam.position, s = d.y < -0.02 ? clamp((0.7 - p.y) / d.y, 2, 30) : 7, g = p.clone().addScaledVector(d, s);
     g.x = clamp(g.x, -4, 4); g.z = clamp(g.z, -8, 8); g.y = clamp(g.y, 0.3, 1.4);
-    const o = p.clone().sub(g), r = o.length(); this.free = { target: g, az: Math.atan2(o.x, o.z), el: Math.asin(clamp(o.y / r, -1, 1)), r };
+    const o = p.clone().sub(g), r = o.length(), k = Math.tan((this.fov * RAD) / 2) / (this.cam.view && this.cam.view.enabled ? this.cam.view.fullWidth / this.cam.view.width : 1) / Math.tan((this.lens(44, 36) * RAD) / 2); // 視角變寬多少就靠近多少，球場看起來一樣大
+    this.free = { target: g, az: Math.atan2(o.x, o.z), el: Math.asin(clamp(o.y / r, -1, 1)), r: clamp(r * k, 1.4, 34) };
   }
 
   drag(dx, dy) { const f = this.free; if (!f) return; f.az -= dx * 0.0058; f.el = clamp(f.el + dy * 0.0046, 0.03, 1.5); }

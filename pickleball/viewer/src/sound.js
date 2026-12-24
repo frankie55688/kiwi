@@ -29,21 +29,43 @@ export class Sound {
   play(name, x) { if (this.log) return void this.log.push([this.at, name, x]); if (this.on && this.ctx && !["slow", "rewind"].includes(name)) this.voice[name](this.ctx.currentTime, x); }
 }
 
-/** [[秒, 名稱, 參數]…] → 混好的 AudioBuffer（雙聲道 48 kHz） */
-export async function mix(events, seconds) {
+/** 影片原本的聲音，照畫面的快慢播。map[i]：第 i 格配的是錄音的第幾秒；慢動作時聲音跟著變慢變低，進定格時讓那一聲「啪」正常響完，再只留餘音。
+ *  hits：錄音裡每一聲擊球在第幾秒（會稍微提亮）。shift：整段提早多少 */
+function original(c, out, { buffer, t0, map, dt, hits = [] }, shift) {
+  const N = map.length, rate = (i) => (i + 1 < N ? (map[i + 1] - map[i]) / dt : i ? (map[i] - map[i - 1]) / dt : 1), run = (i) => rate(i) > 0.05 && rate(i) < 2.2, at = (i) => Math.max(0, i * dt - shift);
+  const low = c.createBiquadFilter(), room = c.createConvolver(), send = c.createGain(), vol = c.createGain(), lift = c.createGain(), tail = c.createGain(), d = buffer.getChannelData(0), sr = buffer.sampleRate;
+  // 音量：安靜的來回和分出勝負後的歡呼可以差十倍，用每一段自己的大小聲來調，擊球聲才聽得清楚
+  const loud = (a, b, p) => { const q = []; for (let i = Math.max(0, a); i < Math.min(d.length, b); i += 5) q.push(Math.abs(d[i])); q.sort((x, y) => x - y); return q[Math.floor(q.length * p)] || 0; }, base = 0.4 / Math.max(0.02, loud(0, d.length, 0.997)), STEP = 0.25, gains = []; for (let v = 0; v < buffer.duration + STEP; v += STEP) gains.push(Math.min(base * 6, Math.max(base, 0.34 / Math.max(0.004, loud(Math.round((v - 1.1) * sr), Math.round((v + 1.1) * sr), 0.99)))));
+  const gain = (t) => { const x = Math.min(gains.length - 1.001, Math.max(0, (t - t0) / STEP)), k = Math.floor(x); return gains[k] + (gains[k + 1] - gains[k]) * (x - k); };
+  low.type = "lowpass"; low.Q.value = 0.4; room.normalize = false; room.buffer = noise(c, 2.2, (t) => (t < 0.03 ? 0 : 0.02 * Math.exp(-t / 0.55)), 2); send.gain.value = 0; low.connect(lift).connect(vol).connect(out); tail.connect(vol); vol.connect(send).connect(room).connect(out);
+  for (let i = 0; i < N; i++) { vol.gain[i ? "linearRampToValueAtTime" : "setValueAtTime"](gain(map[i]), at(i)); if (run(i)) low.frequency.setValueAtTime(900 * (20000 / 900) ** Math.min(1, rate(i)), at(i)), send.gain.setValueAtTime(rate(i) < 0.9 ? 0.5 * (1 - rate(i)) : 0, at(i)); }
+  const film = (h) => { for (let i = 0; i < N - 1; i++) if (run(i) && map[i] <= h && h < map[i + 1]) return Math.max(0, i * dt + (h - map[i]) / rate(i) - shift); return null; };
+  for (const h of hits) { const t = film(h); if (t == null) continue; lift.gain.setValueAtTime(1, Math.max(0, t - 0.02)); lift.gain.linearRampToValueAtTime(1.7, Math.max(0.001, t - 0.008)); lift.gain.setTargetAtTime(1, t + 0.04, 0.03); }
+  for (let i = 0; i < N;) {
+    if (!run(i)) { i++; continue; } let j = i + 1; while (j < N && run(j)) j++; const s = c.createBufferSource(), g = c.createGain(), a = at(i), b = Math.max(a + 0.01, at(j)), held = i > 0 && Math.abs(rate(i - 1)) <= 0.05, from = map[i] - t0 + (a - i * dt + shift) * rate(i); s.buffer = buffer;
+    for (let k = i; k < j; k++) s.playbackRate.setValueAtTime(rate(k), at(k)); g.gain.setValueAtTime(0, a); g.gain.linearRampToValueAtTime(1, a + Math.min(held ? 0.3 : 0.012, (b - a) / 3)); g.gain.setValueAtTime(1, Math.max(a + (b - a) / 3, b - 0.025)); g.gain.linearRampToValueAtTime(0, b); s.connect(g).connect(low); if (from >= 0 && from < buffer.duration) s.start(a, from), s.stop(b);
+    if (j < N - 2 && Math.abs(rate(j)) <= 0.05 && map[j] - t0 > 0.02 && map[j] - t0 < buffer.duration) { const q = c.createBufferSource(), e = c.createGain(); q.buffer = buffer; e.gain.setValueAtTime(0, Math.max(0, b - 0.012)); e.gain.linearRampToValueAtTime(1.5, b); e.gain.setValueAtTime(1.5, b + 0.07); e.gain.setTargetAtTime(0, b + 0.07, 0.07); q.connect(e).connect(tail); q.start(Math.max(0, b - 0.012), map[j] - t0 - 0.012); q.stop(b + 0.5); }
+    i = j;
+  }
+  /** 這個聲音要不要再疊上合成的：慢動作裡的落地、錄音裡聽不到的那一拍才要 */
+  return ([t, name]) => { const i = Math.min(N - 1, Math.max(0, Math.round(t / dt))), slow = !run(i) || rate(i) < 0.6 || (i > 0 && rate(i - 1) < 0.6); if (name === "slow" || name === "rewind") return true; if (name === "cheer") return map[N - 1] > t0 + buffer.duration + 1.5; return slow && !(name === "hit" && hits.some((h) => Math.abs(h - map[i]) < 0.09)); };
+}
+
+/** [[秒, 名稱, 參數]…] → 混好的 AudioBuffer（雙聲道 48 kHz）。own：影片原本的聲音 {buffer, t0, map, dt, hits} */
+export async function mix(events, seconds, own, shift = 0) {
   const rate = 48000, c = new OfflineAudioContext(2, Math.ceil(seconds * rate), rate), out = c.createGain(), v = new Voice(c, out); out.connect(c.destination);
   const hum = c.createBufferSource(), low = c.createBiquadFilter(), vol = c.createGain(), fade = Math.max(0.6, seconds - 0.5); hum.buffer = v.noise; hum.loop = true; low.type = "lowpass"; low.frequency.value = 420; // 場館的底噪
-  vol.gain.setValueAtTime(LOW, 0); vol.gain.linearRampToValueAtTime(0.03, 0.6); vol.gain.setValueAtTime(0.03, fade); vol.gain.linearRampToValueAtTime(LOW, seconds); hum.connect(low).connect(vol).connect(out); hum.start(0);
-  for (const [t, name, x] of events) if (t < seconds - 0.05) v[name](Math.max(0, t), x);
+  const base = own ? 0.006 : 0.03; vol.gain.setValueAtTime(LOW, 0); vol.gain.linearRampToValueAtTime(base, 0.6); vol.gain.setValueAtTime(base, fade); vol.gain.linearRampToValueAtTime(LOW, seconds); hum.connect(low).connect(vol).connect(out); hum.start(0);
+  const need = own ? original(c, out, own, shift) : () => true; for (const e of events) if (need(e) && e[0] - shift < seconds - 0.05) v[e[1]](Math.max(0, e[0] - shift), e[2]);
   const pcm = await c.startRendering(); for (let k = 0; k < 2; k++) { const d = pcm.getChannelData(k); for (let i = 0; i < d.length; i++) d[i] = 0.86 * Math.tanh(1.9 * d[i]); } // 推到社群影片常見的響度，尖峰用軟限幅收住
   return pcm;
 }
 
-/** 混音並編碼 → {codec, rate, channels, bitrate, config, samples}；這個瀏覽器不能編音訊就是 null */
-export async function render(events, seconds) {
+/** 混音並編碼（own：見 mix）→ {codec, rate, channels, bitrate, config, samples}；這個瀏覽器不能編音訊就是 null */
+export async function render(events, seconds, own) {
   const rate = 48000, channels = 2, bitrate = 128000, samples = []; if (!window.AudioEncoder || !window.OfflineAudioContext) return null;
   let kind = null, config = null, broken = null; for (const [codec, name] of [["mp4a.40.2", "aac"], ["opus", "opus"]]) if (!kind && (await AudioEncoder.isConfigSupported({ codec, sampleRate: rate, numberOfChannels: channels, bitrate })).supported) kind = [codec, name];
-  if (!kind) return null; const pcm = await mix(kind[1] === "aac" ? events.map(([t, ...x]) => [t - 0.03, ...x]) : events, seconds); // AAC 開頭會多出一小段空白，先把聲音提早
+  if (!kind) return null; const pcm = await mix(events, seconds, own, kind[1] === "aac" ? 0.03 : 0); // AAC 開頭會多出一小段空白，先把聲音提早
   const size = kind[1] === "aac" ? 1024 : 960; // 這兩種編碼每一包的取樣數是固定的
   const enc = new AudioEncoder({ error: (e) => { broken = e; }, output: (q, m) => {
     const d = new Uint8Array(q.byteLength), s = m?.decoderConfig?.description; q.copyTo(d); samples.push({ data: d, size }); // WebKit 回報的長度是整塊輸入的長度，不能用

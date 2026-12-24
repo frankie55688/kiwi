@@ -136,6 +136,20 @@ export class Replay {
     return { in: same ? a.v : null, out: b ? b.v : null };
   }
 
+  /** 影片播到第 v 秒（從分析範圍的開頭算起）時：k＝哪一台攝影機在拍（−1 = 重播、特寫），t＝比賽時間 */
+  atVideo(v) {
+    const m = this.meta, late = (k) => (k >= 0 && m.cameras && m.cameras[k] && m.cameras[k].delay_s) || 0;
+    this.cutsV ??= m.shown || (m.cuts || [[0, 0]]).map(([s, k], i, a) => [s + late(k < 0 && i ? a[i - 1][1] : k), k]);
+    let k = this.cutsV[0][1], last = Math.max(0, k); for (const [s, c] of this.cutsV) { if (s > v + 1e-4) break; k = c; if (c >= 0) last = c; }
+    return { t: v - late(last), k };
+  }
+
+  /** 影片第 v 秒的那一格，四個角要各搬多少（分析用的像素）才會對齊參考畫面：[dx, dy] × 左上、右上、右下、左下。相機沒動就是 null */
+  shake(v) {
+    const m = this.meta.moves, f = v * this.fps; if (!m || !m.length) return null; let a = 0, b = m.length; while (a < b) { const c = (a + b) >> 1; if (m[c][0] <= f) a = c + 1; else b = c; }
+    const p = m[Math.max(0, a - 1)], q = m[Math.min(m.length - 1, a)], u = q[0] > p[0] ? clamp((f - p[0]) / (q[0] - p[0]), 0, 1) : 0; return p.slice(1).map((x, i) => lerp(x, q[i + 1], u) / 10);
+  }
+
   /** 影片 → 回放：這個時刻是哪一台攝影機在拍（沒有就 0） */
   cameraAt(t) {
     const cuts = this.meta.cuts;

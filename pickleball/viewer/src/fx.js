@@ -123,7 +123,8 @@ export class Effects {
     return next ? next.t : s.landing_t ? Math.min(r.end_t, s.landing_t + 0.5) : r.end_t;
   }
 
-  update(t, dt, camera, { slow = 0 } = {}) {
+  /** big：疊在原影片上時畫大一點 */
+  update(t, dt, camera, { slow = 0, big = false } = {}) {
     const R = this.replay, b = R.ball(t, this.b), r = R.rallyAt(t);
     this.live = !!b && r && t >= r.start_t - 0.3 && t <= r.end_t + 0.4;
     this.ball.visible = this.glow.visible = this.blob.visible = this.trail.mesh.visible = this.arc.mesh.visible = this.live;
@@ -132,7 +133,7 @@ export class Effects {
       this.pos.y = Math.max(this.pos.y, BALL_R); this.ball.position.copy(this.pos);
       const v = this.vel.length(); this.axis = this.axis || new V3(); this.axis.set(this.vel.z, 0.15 * v, -this.vel.x).normalize();
       this.ball.quaternion.setFromAxisAngle(this.axis, t * 11);
-      const c = heat(b.mph); this.glow.position.copy(this.pos); this.glow.material.color.copy(c); this.glow.scale.setScalar(0.34 + 0.012 * b.mph); this.glow.material.opacity = 0.32 + 0.3 * smooth(20, 55, b.mph);
+      const c = heat(b.mph); this.glow.position.copy(this.pos); this.glow.material.color.copy(c); this.glow.scale.setScalar((0.34 + 0.012 * b.mph) * (big ? 1.6 : 1)); this.glow.material.opacity = (0.32 + 0.3 * smooth(20, 55, b.mph)) * (big ? 1.35 : 1); this.trail.uni.uWidth.value = big ? 0.085 : 0.052;
       this.blob.position.set(this.pos.x, 0.004, this.pos.z); this.blob.scale.setScalar(0.17 + 0.16 * this.pos.y); this.blob.material.uniforms.uA.value = 0.75 / (1 + 1.1 * this.pos.y);
       const s0 = r.start_t, n = 60, span = 0.42, pts = [], cs = [], us = [];
       for (let i = 0; i < n; i++) { const q = t - span * (1 - i / (n - 1)); if (q < s0) continue; const k = R.ball(q, { p: [0, 0, 0], v: [0, 0, 0] }); if (!k) continue; pts.push(toScene(k.p, new V3())); cs.push(heat(k.mph)); us.push(i / (n - 1)); }
@@ -141,7 +142,7 @@ export class Effects {
       if (s && s.rally === r.i) {
         const e = this.shotEnd(s);
         if (this.arcFor !== s) { this.arcFor = s; const [p, c2] = this.path(s.t, e, 110); this.arc.set(p, c2); }
-        this.arc.uni.uHead.value = clamp((t - s.t) / (e - s.t), 0, 1); this.arc.uni.uOpacity.value = 0.5 + 0.35 * slow; this.arc.uni.uWidth.value = 0.012 + 0.004 * slow;
+        this.arc.uni.uHead.value = clamp((t - s.t) / (e - s.t), 0, 1); this.arc.uni.uOpacity.value = 0.5 + 0.35 * slow + (big ? 0.2 : 0); this.arc.uni.uWidth.value = (0.012 + 0.004 * slow) * (big ? 2 : 1);
       } else this.arc.mesh.visible = false;
     }
     // 彈跳環：由時間直接算，倒轉、拖曳都正確

@@ -137,11 +137,45 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
                       "cuts": [[round(float(g / trk.fps), 3), int(view[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
                       "detector": trk.detector, "ball_visible": round(float(seen), 3),
                       "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
+                      "shown": shown(trk.cam, trk.fps), "moves": moves(trk.moves, trk.cam, trk.size),
                       "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves)}
     say(f"[3/4] 3D 重建：{len(result['rallies'])} 回合，{sum(len(r['shots']) for r in result['rallies'])} 拍")
     if heard := sound.verify(result, strength):
         say(f"      擊球聲：{heard['of']} 拍裡聽得到 {heard['heard']} 拍（隨便挑時刻只會碰巧對上 {heard['chance'] * 100:.0f}%）")
     return result
+
+
+def shown(cam: np.ndarray, fps: float) -> list[list]:
+    """影片的每一段是哪個機位拍的：[影片時間, 機位]（−1 = 重播、特寫）。分界放在兩幀正中間，拿影片的時間來查就不會差一格。"""
+    g = np.r_[0, np.where(np.diff(cam))[0] + 1]
+    return [[round(max(0.0, (float(q) - 0.5) / fps), 4), int(cam[q])] for q in g]
+
+
+def moves(raw: dict, cam: np.ndarray, size, tol: float = 0.3) -> list[list] | None:
+    """相機晃動或轉動時，每一幀要怎麼搬才會對齊參考畫面：[幀, 四個角各移動多少（0.1 像素；左上、右上、右下、左下）]，兩筆之間直線內插。
+    相機沒有動就是 None。"""
+    if not raw:
+        return None
+    w, h = size
+    corner = np.array([[0, 0, 1], [w, 0, 1], [w, h, 1], [0, h, 1.0]])
+    out = []
+    for run in np.split(np.arange(len(cam)), np.where(np.diff(cam))[0] + 1):
+        if cam[run[0]] < 0:
+            continue
+        q = np.stack([np.asarray(raw.get(int(g), np.eye(3)), float) @ corner.T for g in run])  # n × 3 × 4
+        d = ((q[:, :2] / q[:, 2:]).transpose(0, 2, 1) - corner[:, :2]).reshape(len(run), 8)
+        a = 0
+        out.append([int(run[0]), *np.round(d[0] * 10).astype(int).tolist()])
+        while a < len(run) - 1:  # 能用直線帶過的就不必每一幀都記
+            b = min(a + 1, len(run) - 1)
+            while b < min(a + 24, len(run) - 1):
+                u = np.arange(1, b + 1 - a)[:, None] / (b + 1 - a)
+                if np.abs(d[a] * (1 - u) + d[b + 1] * u - d[a + 1:b + 1]).max() > tol:
+                    break
+                b += 1
+            a = b
+            out.append([int(run[a]), *np.round(d[a] * 10).astype(int).tolist()])
+    return out
 
 
 def _snapshots(trk: Tracks, preview, every: float = 2.5, most: int = 24):
