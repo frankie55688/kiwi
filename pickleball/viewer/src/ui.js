@@ -23,7 +23,7 @@ const colorOf = (side) => `var(--${side})`;
 
 export class UI {
   constructor(root, replay, act, opts = {}) {
-    this.R = replay; this.act = act; root.classList.toggle("still", replay.meta.animated === false); this.root = root; this.opts = opts; this.tab = "tactics"; this.filter = 0; this.flags = {}; this.cam = "auto"; this.can = !!replay.meta.cameras?.[0]?.P; this.posed = Object.values(replay.pose || {}).some((p) => p.parts?.length); const [vw, vh] = replay.picture(0).size; document.body.style.setProperty("--vr", (vh / vw).toFixed(4)); // can：知道攝影機在哪裡，選了原影片就能疊上去
+    this.R = replay; this.act = act; this.still = replay.meta.animated === false; root.classList.toggle("still", this.still); /* still：沒有做 3D 動畫 */ this.root = root; this.opts = opts; this.tab = "tactics"; this.filter = 0; this.flags = {}; this.cam = "auto"; this.can = !!replay.meta.cameras?.[0]?.P; this.posed = Object.values(replay.pose || {}).some((p) => p.parts?.length); const [vw, vh] = replay.picture(0).size; document.body.style.setProperty("--vr", (vh / vw).toFixed(4)); // can：知道攝影機在哪裡，選了原影片就能疊上去
     const multi = replay.rallies.length > 1, wins = replay.match && multi;
     this.wins = !!wins; this.scored = !wins && replay.rallies.some((r) => r.serving && r.score_after && r.score_after.near + r.score_after.far > 0) && !replay.rallies.some((r) => r.partial && r.i === 0);
     root.innerHTML = `
@@ -62,7 +62,7 @@ export class UI {
   /** 看實際影片：定格和取景的開關；看 3D 動畫：從哪個鏡頭看 */
   chips() {
     const cam = ([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === this.cam}">${n}</button>`; const flip = ([k, n]) => `<button class="chip tg" data-flip="${k}" aria-pressed="${!!this.flags[k]}">${n}</button>`, all = ["paths", "整回合球路"]; if (!this.filming) return [...MODES, ...(this.can ? [["origin", "原機位"]] : [])].map(cam).join("") + flip(all);
-    return `${this.cam === "ar" ? [...(this.posed ? [["bones", "骨架"]] : []), all, ["stop", "精彩球定格"], ["deep", "定格時打開成 3D"], ["near", "推近球場"]].map(flip).join("") : ""}${cam(["video", "和 3D 左右對照"])}`;
+    return `${this.cam === "ar" ? [...(this.posed ? [["bones", "骨架"]] : []), all, ["stop", "精彩球定格"], ...(this.still ? [] : [["deep", "定格時打開成 3D"]]), ["near", "推近球場"]].map(flip).join("") : ""}${this.still ? "" : cam(["video", "和 3D 左右對照"])}`;
   }
   /** 現在在看的是實際影片（疊圖或左右對照），不是 3D 動畫 */
   get filming() { return this.cam === "ar" || this.cam === "video"; }
