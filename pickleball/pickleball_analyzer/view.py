@@ -17,7 +17,7 @@ import numpy as np
 from .calibrate import Calibration, line_image, refine
 from .camera import Camera
 from .court import COURT_CORNERS, NET_Y, Court
-from .finder import detect
+from .finder import NoCourt, detect
 from .video import thumb
 
 _WORK = 960  # 對齊時使用的影像寬度
@@ -226,8 +226,8 @@ class Scene:
         return -1, None
 
 
-def _build(group: list[np.ndarray], share: float, court, focal) -> View:
-    """一群畫面 → 機位（含校正）；看不到球場就丟出 RuntimeError。"""
+def _plate(group: list[np.ndarray], share: float) -> View:
+    """一群長得一樣的畫面 → 機位（還沒有校正）。"""
     # 先用沒對齊的中位數當參考，看看相機有沒有動
     v = View(group[0], static=False)
     Hs = [v.align(f) for f in group]
@@ -237,11 +237,16 @@ def _build(group: list[np.ndarray], share: float, court, focal) -> View:
         size = group[0].shape[1::-1]
         group = [cv2.warpPerspective(group[k], Hs[k], size, borderMode=cv2.BORDER_REPLICATE) for k in ok]
     clean = _median(group)
-    return View(clean, static=not moving, share=share, samples=group[:32], cal=calibrate(clean, court, focal))
+    return View(clean, static=not moving, share=share, samples=group[:32])
 
 
-def find_views(samples: list[np.ndarray], court: Court | None = None, focal: float | None = None) -> Scene:
-    """samples：平均取樣自整支影片的畫面。court：手動指定的角點（會再用球場線微調），這時只用最主要的機位。"""
+def find_views(samples: list[np.ndarray], court: Court | None = None, focal: float | None = None,
+               fixed: tuple[np.ndarray, Calibration] | None = None) -> Scene:
+    """samples：平均取樣自整支影片的畫面。找不到球場會丟出 NoCourt（附上找的那張乾淨畫面）。
+
+    court：手動指定的角點（會再用球場線微調），屬於線對得上的那個機位；其他機位照樣自動找。
+    fixed：(乾淨畫面, 校正)：使用者已經在這張畫面上指好球場，直接採用。
+    """
     n = len(samples)
     small = [thumb(f) for f in samples]
     tiny = np.stack([_tiny(f) for f in small])
@@ -249,31 +254,43 @@ def find_views(samples: list[np.ndarray], court: Court | None = None, focal: flo
     small = np.stack([_gfx(f) for f in small])
     badge = _find_badge(small, tiny, groups)
     live = np.array([badge is None or badge.shown(f) for f in small])
-    views, others, problem = [], [], None
+    plates, others = [], []
     for idx in groups:
         good = idx[live[idx]]
-        if len(good) < max(2, 0.04 * n) or len(views) >= 4:
-            if len(good) < 0.3 * len(idx) or len(good) < 2:
-                continue  # 重播、過場：和現場同一個機位，不能當成「其他畫面」
+        if len(good) >= max(2, 0.04 * n):
+            plates.append((_plate([samples[i] for i in good[:40]], len(good) / n), tiny[idx[0]]))
+        elif len(good) >= max(2, 0.3 * len(idx)):  # 太少的是重播、過場：和現場同一個機位，不能當成「其他畫面」
             others.append(tiny[idx[0]])
-            continue
+    mine = None  # 使用者指定球場的那個機位
+    if plates and fixed is not None:
+        look = _tiny(thumb(fixed[0]))
+        mine = max((v for v, _ in plates), key=lambda v: v.similar(look))
+        mine.cal = fixed[1]
+    elif plates and court is not None:
+        tries = [(calibrate(v.clean, court, focal), v) for v, _ in plates]
+        cal, mine = max(tries, key=lambda q: (q[0].reliable, q[1].share))
+        mine.cal = cal
+    views, problem = [], None
+    for v, look in plates:
         try:
-            v = _build([samples[i] for i in good[:40]], len(good) / n, court, focal)
-        except RuntimeError as e:
-            problem = e
-            others.append(tiny[idx[0]])
+            if len(views) >= 4:
+                raise NoCourt()
+            if v is not mine:
+                v.cal = detect(v.clean)
+        except NoCourt as e:
+            e.clean, problem = v.clean, problem or e
+            others.append(look)
             continue
         views.append(v)
     if not views:
-        raise RuntimeError(str(problem or "找不到拍到整個球場的鏡頭"))
-    if any(v.cal.reliable for v in views):  # 有可靠的機位，就不要用沒把握的；都沒把握時只留最常出現的那個
-        others += [_tiny(thumb(v.clean)) for v in views if not v.cal.reliable]
-        views = [v for v in views if v.cal.reliable]
-    else:
-        views = views[:1]
-    # 主鏡頭：優先用底線後方的機位，再看佔的時間
-    views.sort(key=lambda v: -(v.share * (0.3 + v.cal.support) * (2.0 if abs(v.cal.camera.center[1] - NET_Y) > 26 else 1.0)))
-    return Scene(views[:1] if court is not None else views, np.array(others) if others else None, badge)
+        raise problem or RuntimeError("找不到拍到整個球場的鏡頭")
+    sure = [v for v in views if v is mine or v.cal.reliable]
+    if sure:  # 有可靠的機位，就不要用沒把握的；都沒把握時只留最常出現的那個
+        others += [_tiny(thumb(v.clean)) for v in views if not (v is mine or v.cal.reliable)]
+    views = sure or views[:1]
+    # 主鏡頭：使用者指的那個；不然優先用底線後方的機位，再看佔的時間
+    views.sort(key=lambda v: (v is not mine, -(v.share * (0.3 + v.cal.support) * (2.0 if abs(v.cal.camera.center[1] - NET_Y) > 26 else 1.0))))
+    return Scene(views, np.array(others) if others else None, badge)
 
 
 def calibrate(clean: np.ndarray, court: Court | None = None, focal: float | None = None) -> Calibration:

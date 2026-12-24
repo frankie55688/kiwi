@@ -7,6 +7,7 @@
     await infer(名稱, 位址, 位元組, 張數)   跑一次神經網路
     watch(要不要) / keep()       產生預覽圖／先留著這一幀的預覽圖，等骨架算好再一起送出
     still(位址, 寬, 高)          一張 BGR 影像，跟著下一個事件一起送出
+    await answer()              等使用者回答（JSON）
     tell(JSON)                  進度與預覽資料
 """
 import asyncio
@@ -20,7 +21,8 @@ import numpy as np
 import _host
 import fast
 from pickleball_analyzer import events, pipeline, pose, video, view, vision
-from pickleball_analyzer.court import COURT_LENGTH, COURT_WIDTH, NET_Y
+from pickleball_analyzer.court import COURT_CORNERS, COURT_LENGTH, COURT_WIDTH, NET_Y
+from pickleball_analyzer.finder import Hint, NoCourt
 from pickleball_analyzer.players import person_boxes, tiles
 
 fast.install()
@@ -161,11 +163,27 @@ def _still(image: np.ndarray):
     _host.still(_addr(image), image.shape[1], image.shape[0])
 
 
+async def _place(clean: np.ndarray, corners):
+    """請使用者在乾淨的畫面上拖四個角。每放手一次，就用白線對齊給他看，直到他說可以。→ 校正"""
+    hint, cal = Hint(clean), None
+    _still(clean)
+    tell("ask", corners=None if corners is None else np.round(corners, 1).tolist(), size=clean.shape[1::-1])
+    while True:
+        m = json.loads(await _host.answer())
+        if m.get("corners"):
+            cal = hint.seat(m["corners"], m.get("snap", True))
+            tell("placed", id=m.get("id"), good=cal is not None, **({} if cal is None else {
+                "corners": np.round(cal.court.to_image(COURT_CORNERS), 1).tolist(), "support": round(cal.support, 3), **_outline(cal)}))
+        if m.get("done") and cal is not None:
+            return cal
+
+
 def _skeleton(q, M) -> list:
     return np.round(pose.to_image(q[0], M)[pose.PREVIEW], 1).tolist()
 
 
-async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0) -> dict:
+async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0, ask: bool = False) -> dict:
+    """ask：球場找到了也要請使用者確認（自動找的不對時用）。"""
     began = time.time()
     clock = lambda: round(time.time() - began, 1)
     film = Film(meta)
@@ -193,8 +211,15 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
         if f.seen:
             tell("look", t=f.t)
     _host.watch(False)
-    scene = view.find_views(samples)
-    del samples
+    try:
+        scene = view.find_views(samples)
+        main = scene.views[0]
+        clean, corners, sure = main.clean, main.cal.court.to_image(COURT_CORNERS), main.cal.reliable and not ask
+    except NoCourt as e:
+        clean, corners, sure = e.clean, e.guess, False
+    if not sure:
+        scene = view.find_views(samples, fixed=(clean, await _place(clean, corners)))
+    del samples, clean
     courts = [v.cal.court for v in scene.views]
     for k, v in enumerate(scene.views):
         _still(v.samples[0] if v.samples else v.clean)

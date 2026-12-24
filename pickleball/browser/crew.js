@@ -23,5 +23,7 @@ export class Crew {
   /** 開始分析；之後的事件都交給 hear */
   run(file, options, hear) { this.hear = hear; if (this.broken) return hear(this.broken); if (this.ready) hear({ kind: "ready" }); this.eng.postMessage({ file, options }); }
   drawn() { this.eng.postMessage({ drawn: 1 }); }
+  /** 回答分析程式的問題（球場的四個角） */
+  reply(answer) { this.eng.postMessage({ reply: answer }); }
   stop() { this.hear = () => {}; this.all.forEach((w) => w.terminate()); }
 }

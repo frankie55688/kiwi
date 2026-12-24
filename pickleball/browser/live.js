@@ -7,7 +7,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), lerp = (a, b, u) => a + 
 const side = (id) => (+id <= 2 ? "near" : "far");
 
 /** 四組對應點 → 3×3 轉換矩陣 */
-function homography(from, to) {
+export function homography(from, to) {
   const A = from.flatMap(([x, y], i) => { const [u, v] = to[i]; return [[x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]]; });
   for (let i = 0; i < 8; i++) {
     let p = i; for (let r = i + 1; r < 8; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
@@ -16,7 +16,7 @@ function homography(from, to) {
   }
   return [...A.map((r, i) => r[8] / r[i]), 1];
 }
-const apply = (m, x, y) => { const w = m[6] * x + m[7] * y + m[8]; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w]; };
+export const apply = (m, x, y) => { const w = m[6] * x + m[7] * y + m[8]; return [(m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w]; };
 function invert(m) {
   const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = f * g - d * i, C = d * h - e * g, D = a * A + b * B + c * C;
   return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map((v) => v / D);

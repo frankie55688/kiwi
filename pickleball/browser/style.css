@@ -16,8 +16,9 @@ button,input{font:inherit;color:inherit}button{background:none;border:0;padding:
 #stage>video,#peek{object-fit:contain;background:#000}
 #replay{transition:opacity .7s}#replay.wait{opacity:0}#replay iframe{pointer-events:none;background:#04080f}
 [data-view=home] #stage:after{content:"";position:absolute;inset:auto 0 0;height:46%;background:linear-gradient(transparent,rgba(6,14,26,.72) 58%,var(--bg));pointer-events:none}
+[data-view=fail] #live{opacity:.4;transition:opacity .4s}
 #mark{position:absolute;left:16px;top:13px;font:700 19px/1 var(--num);letter-spacing:.02em;text-shadow:0 1px 10px rgba(0,0,0,.6);pointer-events:none}
-[data-view=run] #mark,[data-view=clip] #mark,[data-view=done] #mark{display:none}
+[data-view=run] #mark,[data-view=clip] #mark,[data-view=place] #mark,[data-view=done] #mark{display:none}
 #cap{position:absolute;right:12px;top:12px;padding:3px 10px;border-radius:6px;background:rgba(5,13,25,.7);font-size:13px;color:#cfdcea;pointer-events:none}
 .full #replay{position:fixed;inset:0;z-index:20;animation:open .32s cubic-bezier(.2,.8,.2,1)}.full #replay iframe{pointer-events:auto}.full{overflow:hidden}
 @keyframes open{from{opacity:.2;transform:scale(.965)}}
@@ -51,6 +52,15 @@ summary:after{content:"";flex:none;width:9px;height:9px;border:solid var(--mute)
 details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:pretty}details ul{padding-left:19px}details li{margin:5px 0}
 .foot{border-top:1px solid var(--line);padding-top:16px;color:var(--dim);font-size:13.5px}
 
+/* 指出球場 */
+#court{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair}#court canvas{position:absolute;inset:0;width:100%;height:100%}
+.pin{position:absolute;left:0;top:0;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;pointer-events:none;outline:0}
+.pin:before{content:"";width:20px;height:20px;border-radius:50%;border:2.5px solid var(--ball);background:rgba(6,14,26,.35);box-shadow:0 0 0 1.5px rgba(4,10,20,.7);transition:transform .12s}.pin:after{content:"";position:absolute;width:4px;height:4px;border-radius:50%;background:#fff}
+.pin.on:before{transform:scale(1.7);background:none}.pin:focus-visible:before{border-color:#fff}
+#why2{margin:8px 0 4px;color:#c6d4e4;text-wrap:pretty}.fit{min-height:26px;color:var(--mute)}.fit.good{color:var(--ball)}
+.check{display:flex;align-items:center;gap:11px;min-height:48px;cursor:pointer}.check input{appearance:none;-webkit-appearance:none;flex:none;width:24px;height:24px;margin:0;border:2px solid var(--dim);border-radius:6px;display:grid;place-items:center;cursor:pointer}.check input:checked{background:var(--ball);border-color:var(--ball)}.check input:checked:after{content:"";width:6px;height:11px;border:solid #141b00;border-width:0 2.5px 2.5px 0;transform:translateY(-1px) rotate(45deg)}.check input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.fix{min-height:32px;padding:0 6px;color:var(--mute);font-size:14px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--dim)}
+
 /* 選範圍 */
 [data-for=clip]{padding-top:16px}
 #name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -77,7 +87,7 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
 @keyframes say{from{opacity:0;transform:translateY(8px)}}
 
 /* 結果 */
-[data-for=done],[data-for=fail]{padding-top:16px}
+[data-for=place],[data-for=done],[data-for=fail]{padding-top:16px}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:12px 0 18px}
 .stats div{padding:0 0 0 14px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border-left:0}
 .stats b{display:block;font:700 42px/1.05 var(--num);font-variant-numeric:tabular-nums}.stats b small{font-size:18px;font-weight:600;color:var(--mute);margin-left:3px}.stats span{color:var(--mute);font-size:14px}
@@ -90,7 +100,7 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
   #app{display:grid;grid-template-columns:minmax(0,1fr) 420px;height:100svh}
   #stage{height:100svh!important}#panel{overflow-y:auto;padding:0 28px 32px;background:var(--panel);border-left:1px solid var(--line)}
   [data-for=home]{margin-top:0!important;padding-top:clamp(28px,9vh,96px)}h1{font-size:52px}[data-view=home] #stage:after{display:none}
-  [data-for=clip],[data-for=run],[data-for=done],[data-for=fail]{padding-top:32px}
+  [data-for=clip],[data-for=run],[data-for=place],[data-for=done],[data-for=fail]{padding-top:32px}
   #mark{left:24px;top:22px;font-size:23px}#cap{right:20px;top:20px}#step,.title{font-size:32px}
 }
 @media (min-width:1280px){#app{grid-template-columns:minmax(0,1fr) 460px}}

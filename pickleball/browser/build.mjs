@@ -58,7 +58,7 @@ fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive:
 const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
 
 // 1. 我們自己的程式
-for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "store.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
+for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "store.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
 for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2"]) copy(path.join(APP, "web", f));
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
 if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段

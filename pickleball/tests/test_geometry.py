@@ -2,11 +2,12 @@
 import numpy as np
 import pytest
 
-from pickleball_analyzer.finder import detect
+from pickleball_analyzer.finder import Hint, NoCourt, detect
 from pickleball_analyzer.camera import Camera
-from pickleball_analyzer.court import Court, Lens, in_bounds, in_kitchen, service_box, zone_of
+from pickleball_analyzer.court import COURT_CORNERS, Court, Lens, in_bounds, in_kitchen, service_box, zone_of
 from pickleball_analyzer.synthetic import SynthCamera, _draw_net, _draw_static
-from scenes import CLOSE, attempt
+from pickleball_analyzer.view import find_views
+from scenes import CLOSE, attempt, error, scene
 
 CAMERAS = {
     "看台": SynthCamera(),
@@ -57,3 +58,39 @@ def test_court_is_found_in_random_scenes():
     """隨機的鏡位、顏色、隔壁球場、網球線、圍網……（完整的成功率用 tests/scenes.py 量）"""
     rows = [attempt(seed) for seed in range(5000, 5012)]
     assert sum(r["error"] is not None and r["error"] < CLOSE for r in rows) >= 11
+
+
+def test_corners_pointed_at_by_hand_snap_to_the_lines():
+    """使用者指的四個角：順序不拘、手指會歪一點（畫面寬度的 0.6%）。"""
+    right = 0
+    for seed in range(6000, 6010):
+        image, camera, _ = scene(seed)
+        rng = np.random.default_rng(seed)
+        corners = camera.project(np.c_[COURT_CORNERS, np.zeros(4)]) + rng.normal(0, 0.006 * image.shape[1], (4, 2))
+        found = Hint(image).seat(corners[rng.permutation(4)])
+        right += found.reliable and error(camera, found.court) < CLOSE
+    assert right >= 9
+
+
+def test_corners_without_lines_are_used_as_they_are():
+    hint = Hint(np.full((720, 1280, 3), (90, 140, 75), np.uint8))
+    truth = CAMERAS["看台"].corners()
+    found = hint.seat(truth[[2, 0, 3, 1]])
+    assert not found.reliable and np.abs(found.court.to_image(COURT_CORNERS) - truth).max() < 0.01
+    assert np.abs(found.camera.center - CAMERAS["看台"].position).max() < 1  # 相機的位置也要對：在近端底線後面
+    assert hint.seat([[100, 100], [500, 500], [500, 100], [300, 290]]) is None  # 凹進去的不是球場
+
+
+def test_a_court_pointed_at_by_hand_is_used():
+    """自動找不到時會說是哪張畫面；使用者在那張畫面上指好之後就用他的。"""
+    rng = np.random.default_rng(0)
+    blank = np.full((720, 1280, 3), (90, 140, 75), np.uint8)
+    blank[300:420, 500:760] = (60, 60, 160)
+    samples = [np.clip(blank + rng.normal(0, 3, blank.shape), 0, 255).astype(np.uint8) for _ in range(6)]
+    with pytest.raises(NoCourt) as problem:
+        find_views(samples)
+    clean = problem.value.clean
+    assert clean.shape == blank.shape
+    mine = Hint(clean).seat(CAMERAS["看台"].corners())
+    views = find_views(samples, fixed=(clean, mine)).views
+    assert len(views) == 1 and views[0].cal is mine

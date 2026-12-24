@@ -15,12 +15,20 @@ import numpy as np
 
 from .calibrate import (_H, _K, _L, _N, _W, Calibration, _line_id, _measure, _model, _normals, _project, _to_court, fit, grade,
                         line_image, soften)
-from .court import COURT_CORNERS
+from .camera import Camera
+from .court import COURT_CORNERS, Court
 
 WIDE = 960  # 在這個寬度上找；最後再回到原本的解析度微調
-_LOST = "找不到球場，請手動指定四個角點"
 _XS = np.array([_H, _W / 2, _W - _H])  # 縱線（底線到底線）的 x
 _YS = np.array([_H, _N - _K + _H, _N + _K - _H, _L - _H])  # 橫線的 y
+
+
+class NoCourt(RuntimeError):
+    """沒有找到球場。guess：最像的一個（遠左、遠右、近右、近左在畫面裡的位置），沒有就是 None；clean：找的是哪一張畫面。"""
+
+    def __init__(self, guess: np.ndarray | None = None):
+        super().__init__("找不到球場，請手動指定四個角點" if guess is None else "球場線不夠清楚，請手動指定四個角點")
+        self.guess, self.clean = guess, None
 
 
 # ---------------------------------------------------------------- 1. 白線
@@ -210,6 +218,11 @@ def pose(H: np.ndarray, f: float, size) -> tuple[np.ndarray, float]:
     return th, float(np.sqrt(r @ r / len(_AT)))
 
 
+def _backwards(C: np.ndarray) -> bool:
+    """球場轉 180 度長得一樣，所以約定：鏡頭在近端（y 大的那邊）；正對著網子拍的，鏡頭在右邊。C 是鏡頭位置，不符合就要轉。"""
+    return C[0] < _W / 2 if abs(C[1] - _N) < 0.7 * abs(C[0] - _W / 2) else C[1] < _N
+
+
 # ---------------------------------------------------------------- 4. 挑選
 def _rays(far=(0.5, 0.9, 1.3, 1.7)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """每條線越過端點之後的延長線（16 段）：真正的球場線到這裡就該停了。→ 點、法線、屬於哪一段。"""
@@ -386,9 +399,7 @@ def candidates(img: np.ndarray, top: int = 8) -> list[tuple[float, float, np.nda
         """假設 → 微調 → 記下來。"""
         try:
             th, miss = pose(H, f, size)
-            C = _to_court(th, size)[1].center
-            # 球場轉 180 度長得一樣：讓鏡頭在近端（y 大的那邊）；正對著網子拍的，讓鏡頭在右邊
-            if (C[0] < _W / 2) if abs(C[1] - _N) < 0.7 * abs(C[0] - _W / 2) else (C[1] < _N):
+            if _backwards(_to_court(th, size)[1].center):
                 th, miss = pose(H @ _TURN, f, size)
             th[7] = k1
             th = fit(soft, th, reach) if miss < 0.02 * w else th * np.nan
@@ -417,7 +428,7 @@ def candidates(img: np.ndarray, top: int = 8) -> list[tuple[float, float, np.nda
 
 
 def detect(frame: np.ndarray) -> Calibration:
-    """從一張畫面自動找出球場。找不到、或沒有把握，會丟出 RuntimeError。
+    """從一張畫面自動找出球場。找不到、或沒有把握，會丟出 NoCourt。
 
     從側面拍時，球場座標有 180° 的不確定（對稱），由 View 之間的比對決定。
     """
@@ -426,13 +437,115 @@ def detect(frame: np.ndarray) -> Calibration:
     small = cv2.resize(frame, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA) if sc < 1 else frame
     best = candidates(line_image(small))
     if not best:
-        raise RuntimeError(_LOST)
+        raise NoCourt()
     _, trust, th = best[0]
     if trust < 0.6:
-        raise RuntimeError("球場線不夠清楚，請手動指定四個角點")
+        raise NoCourt(_to_court(th, small.shape[1::-1])[0].to_image(COURT_CORNERS) / sc)
     th = th.copy()
     th[0] -= np.log(sc)
     soft = soften(line_image(frame))
     cal = grade(soft, fit(soft, th, (0.004, 0.003, 0.0025)))
     cal.trust = trust
     return cal
+
+
+# ---------------------------------------------------------------- 使用者自己指
+def _through(q: np.ndarray) -> np.ndarray:
+    """影像中的四個角 (n, 4, 2) → 單應矩陣 (n, 3, 3)。"""
+    A, b = np.zeros((len(q), 8, 8)), q.reshape(-1, 8, 1)
+    P = _flat(COURT_CORNERS)
+    A[:, 0::2, :3] = A[:, 1::2, 3:6] = P
+    A[:, 0::2, 6:] = -q[..., :1] * P[:, :2]
+    A[:, 1::2, 6:] = -q[..., 1:] * P[:, :2]
+    return np.concatenate([np.linalg.solve(A + 1e-12 * np.eye(8), b)[..., 0], np.ones((len(q), 1))], 1).reshape(-1, 3, 3)
+
+
+class Hint:
+    """使用者在一張乾淨的畫面上指出球場的四個角。手指不會很準，所以在附近找線對得最好的位置。"""
+
+    NEAR = 0.012  # 大概會差多少（畫面寬度的比例）
+
+    def __init__(self, frame: np.ndarray):
+        self.size = w, h = frame.shape[1], frame.shape[0]
+        self.scale = sc = min(1.0, WIDE / w)
+        self.full = soften(line_image(frame))
+        self.soft = soften(line_image(cv2.resize(frame, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA))) if sc < 1 else self.full
+        w = self.soft.shape[1]
+        thin = np.clip(self.soft - cv2.GaussianBlur(self.soft, (0, 0), 0.008 * w), 0, 18)  # 又細又亮的東西，淡到認不出是線的也算
+        self.glow = cv2.GaussianBlur(thin, (0, 0), 0.0022 * w)
+
+    def _bright(self, H: np.ndarray, bend: np.ndarray) -> np.ndarray:
+        """球場線畫在畫面上，平均有多亮。bend：鏡頭變形 k1 / f²。"""
+        h, w = self.glow.shape
+        p = np.einsum("nij,gj->ngi", H, _flat(_DENSE))
+        u = p[..., :2] / np.maximum(p[..., 2:], 1e-6)
+        u = u * (1 + bend[:, None, None] * (u**2).sum(-1, keepdims=True))
+        x, y = u[..., 0] * w + w / 2, u[..., 1] * w + h / 2
+        ins = (p[..., 2] > 0) & (x >= 0) & (x < w - 1) & (y >= 0) & (y < h - 1)
+        g, one = np.where(ins, self.glow[np.where(ins, y, 0).astype(int), np.where(ins, x, 0).astype(int)], 0), np.eye(8)[_DID]
+        vis = ins @ one
+        return np.where(vis > 2, np.sqrt(g @ one / np.maximum(vis, 1)), 0).sum(1) / np.maximum((vis > 2).sum(1), 1)
+
+    def _search(self, home: np.ndarray):
+        """在四個角附近亂數試，每一輪留下最好的、範圍縮小。→ [(分數, 單應矩陣, 焦距, 變形)]，好的在前，太像的只留一個。"""
+        rng, near = np.random.default_rng(0), self.NEAR
+        base, bend = home[None], np.zeros(1)
+        for i, (span, m) in enumerate(((1, 700), (0.6, 600), (0.35, 500), (0.2, 400), (0.1, 300))):
+            at = rng.integers(len(base), size=m)
+            at[:len(base)] = np.arange(len(base))
+            new = np.arange(m) >= len(base)
+            q = base[at] + rng.normal(0, span * near, (m, 4, 2)) * new[:, None, None]
+            k = np.where(new, np.clip(bend[at] + (rng.normal(0, 0.1 * span, m) if i else rng.uniform(-0.35, 0.05, m)), -0.4, 0.1), bend[at])
+            u = q
+            for _ in range(5):  # 去除變形
+                u = q / np.maximum(1 + k[:, None, None] * (u**2).sum(-1, keepdims=True), 0.2)
+            H = _through(u)
+            off, f = metric(H)
+            s = self._bright(H, k) - 0.6 * np.minimum(off, 1) - 6 * np.maximum(np.abs(q - home).max((1, 2)) - 1.2 * near, 0)
+            o = np.argsort(-s, kind="stable")[:24]
+            base, bend = q[o], k[o]
+        own = [a for a in range(len(o)) if a == 0 or (np.abs(base[:a] - base[a]).max((1, 2)) > 0.004).all()]
+        return [(s[o[a]], H[o[a]], f[o[a]], bend[a]) for a in own]
+
+    def seat(self, corners, snap: bool = True) -> Calibration | None:
+        """四個角（順序不拘）→ 校正；圍不成球場時回傳 None。哪兩個角在同一條底線上，由球場線和相機幾何決定。
+
+        snap：附近有對得上的白線就貼上去；沒有，或是 False，就完全照使用者指的位置。
+        """
+        w, h = self.size
+        c = np.asarray(corners, float).reshape(4, 2)
+        m = c - c.mean(0)
+        c = c[np.argsort(np.arctan2(m[:, 1], m[:, 0]))]  # 在畫面裡順時針
+        e = np.roll(c, -1, 0) - c
+        if (e[:, 0] * np.roll(e, -1, 0)[:, 1] - e[:, 1] * np.roll(e, -1, 0)[:, 0] < 2e-4 * w * w).any():  # 要是凸的，也不能擠成一直線
+            return None
+        c = (c - [w / 2, h / 2]) / w
+        ways = [self._search(np.roll(c, k, 0)) for k in (0, 1)]
+        k = int(ways[1][0][0] > ways[0][0][0])
+        size, best = self.soft.shape[1::-1], None
+        for _, H, f, bend in ways[k][:3] if snap else ():
+            try:
+                th = pose(H, f, size)[0]
+                if _backwards(_to_court(th, size)[1].center):
+                    th = pose(H @ _TURN, f, size)[0]
+                th[7] = bend * f**2
+                th = fit(self.soft, th, (0.006, 0.004, 0.004))
+                cal = grade(self.soft, th)
+                at = (cal.court.to_image(COURT_CORNERS) - [size[0] / 2, size[1] / 2]) / size[0]
+            except (np.linalg.LinAlgError, ValueError):
+                continue
+            moved = min(np.abs(np.roll(at, t, 0) - np.roll(c, k, 0)).max() for t in (0, 2))
+            if best is None or cal.support - 6 * moved > best[0]:
+                best = cal.support - 6 * moved, th
+        if best:
+            th = best[1]
+            th[0] -= np.log(self.scale)
+            cal = grade(self.full, fit(self.full, th, (0.004, 0.003, 0.0025)))
+            seen = clues(th, self.full)
+            if cal.error_px < 2 and (cal.support > 0.55 or cal.support > 0.25 and seen is not None and judge(seen)[1] > 0.5):
+                return cal
+        q = np.roll(c, k, 0) * w + [w / 2, h / 2]
+        cam = Camera(Court(q), self.size)
+        if _backwards(cam.center):
+            cam = Camera(Court(np.roll(q, 2, 0)), self.size)
+        return Calibration(cam.court, cam, float("nan"), 0.0)

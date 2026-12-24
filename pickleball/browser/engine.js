@@ -48,7 +48,7 @@ async function boot() {
     next: (...at) => film.next(cv, py._module, ...at),
     watch: (on) => { film.live = on; },
     keep: () => { const s = film.take(); if (s) held.set(film.t, s); },
-    infer, still, tell: report,
+    infer, still, tell: report, answer: () => (said.length ? Promise.resolve(said.shift()) : new Promise((ok) => { listen = ok; })),
   });
   await py.runPythonAsync("import sys; sys.path.insert(0, '/app'); import browser");
 }
@@ -66,7 +66,7 @@ function join(port) {
 }
 
 const why = (e) => { const s = String(e?.message || e).trim().split("\n"); return s.at(-1).replace(/^(?:\w+\.)*\w*(?:Error|Exception): /, ""); }; // Python 的錯誤只留最後一行
-let started, asked = {};
+let started, asked = {}, listen = null; const said = []; // 使用者的回答
 // 還在選範圍：先打開影片、給幾張小圖。新的要求會取代舊的
 async function peek({ file, times, width, height, tag }) {
   const kind = times.length ? "one" : "strip", me = (asked[kind] = {}), stale = () => asked[kind] !== me;
@@ -78,6 +78,7 @@ async function peek({ file, times, width, height, tag }) {
 }
 self.onmessage = async ({ data }) => {
   if (data.drawn) { if (film) film.busy = false; return; } // 主執行緒畫完了，可以拍下一張
+  if (data.reply) { const text = JSON.stringify(data.reply); if (listen) { const go = listen; listen = null; go(text); } else said.push(text); return; }
   if (data.peek) return peek(data.peek);
   if (data.ports) { data.ports.forEach(join); started = boot(); started.then(() => tell("ready"), (e) => tell("failed", { stage: "boot", why: why(e), detail: String(e?.stack || e) })); return; }
   try {
