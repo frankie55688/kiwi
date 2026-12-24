@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 #include <vector>
 
 using namespace cv;
@@ -114,10 +115,14 @@ void spots(const Mat& mask, const std::vector<Point>& on, const Mat& weight, con
   std::vector<int> ok;
   for (int i = 0; i < n; i++)
     if (all.area[i] >= 2 && std::max(all.box[i].width, all.box[i].height) <= max_side) ok.push_back(i);
+  auto first = [](const Regions& r, int i, int j) {  // 大的優先，一樣大就由上到下、由左到右
+    const Rect &p = r.box[i], &q = r.box[j];
+    return std::make_tuple(-r.area[i], p.y, p.x) < std::make_tuple(-r.area[j], q.y, q.x);
+  };
   if (static_cast<int>(ok.size()) > limit) {  // 雜訊太多時只留最明顯的
-    std::vector<std::pair<float, int>> peak;
-    for (int i : ok) { double v; minMaxLoc(weight(all.box[i]), nullptr, &v); peak.emplace_back(static_cast<float>(v), i); }
-    std::stable_sort(peak.begin(), peak.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<std::pair<double, int>> peak;
+    for (int i : ok) { double v; minMaxLoc(weight(all.box[i]), nullptr, &v); peak.emplace_back(v, i); }
+    std::sort(peak.begin(), peak.end(), [&](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : first(all, a.second, b.second); });
     ok.clear();
     for (int k = 0; k < limit; k++) ok.push_back(peak[k].second);
   }
@@ -129,12 +134,15 @@ void spots(const Mat& mask, const std::vector<Point>& on, const Mat& weight, con
     todo.push_back(std::move(s));
   };
   for (int i : ok) take(all.labels, all.box[i], i + 1, 0, 0);
-  int split = 0;
-  for (int i = 0; i < n && split < 12; i++) {  // 比球大的斑點：用更高的門檻再切開
+  std::vector<int> wide;  // 比球大的斑點：用更高的門檻再切開
+  for (int i = 0; i < n; i++) {
+    const int side = std::max(all.box[i].width, all.box[i].height), thin = std::min(all.box[i].width, all.box[i].height);
+    if (((all.area[i] >= 2 && thin > big) || side > 2 * big) && side <= 5 * max_side) wide.push_back(i);
+  }
+  std::sort(wide.begin(), wide.end(), [&](int a, int b) { return first(all, a, b); });
+  if (wide.size() > 12) wide.resize(12);
+  for (int i : wide) {
     const Rect r = all.box[i];
-    const int side = std::max(r.width, r.height), thin = std::min(r.width, r.height);
-    if (!((all.area[i] >= 2 && thin > big && side <= 5 * max_side) || (side > 2 * big && side <= 5 * max_side))) continue;
-    split++;
     float top = 0;
     for (int y = r.y; y < r.br().y; y++)
       for (int x = r.x; x < r.br().x; x++)
@@ -147,7 +155,7 @@ void spots(const Mat& mask, const std::vector<Point>& on, const Mat& weight, con
     part.find(m2, on2);
     std::vector<int> order(part.box.size());
     for (size_t k = 0; k < order.size(); k++) order[k] = static_cast<int>(k);
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return part.area[a] > part.area[b]; });
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return first(part, a, b); });
     for (size_t k = 0; k < std::min<size_t>(4, order.size()); k++) {
       const int j = order[k];
       if (part.area[j] >= 3 && std::max(part.box[j].width, part.box[j].height) <= max_side) take(part.labels, part.box[j], j + 1, r.x, r.y);
@@ -324,18 +332,65 @@ void median(const Mat& stack, Mat& out) {
   }
 }
 
-// 解碼出來的一幀（YUV 或 RGBA）→ 分析用的 BGR：轉色彩、轉正、裁掉黑邊、縮放
+// 全範圍（0–255）的亮度或色度 → 一般影片的範圍（16–235、16–240）。手機的螢幕錄影是全範圍
+void narrow(Mat& m, int gain, int add) {
+  const v_uint16x8 g = v_setall_u16(static_cast<uint16_t>(gain)), k = v_setall_u16(static_cast<uint16_t>(add));
+  const int w = m.cols * m.channels();
+  for (int y = 0; y < m.rows; y++) {
+    uint8_t* p = m.ptr<uint8_t>(y);
+    int x = 0;
+    for (; x <= w - 16; x += 16) {
+      v_uint16x8 lo, hi;
+      v_expand(v_load(p + x), lo, hi);
+      v_store(p + x, v_pack(v_shr<8>(v_add(v_mul_wrap(lo, g), k)), v_shr<8>(v_add(v_mul_wrap(hi, g), k))));
+    }
+    for (; x < w; x++) p[x] = static_cast<uint8_t>((p[x] * gain + add) >> 8);
+  }
+}
+
+// 解碼出來的一幀（YUV 或 RGBA）→ 分析用的 BGR：裁掉黑邊、縮放、轉色彩、轉正。
+// P：0 色彩編號、1 順時針轉幾度、2–5 範圍（轉正之後的比例）、6–7 輸出大小、10 是不是全範圍
 void film(const Mat& raw, Mat& out) {
-  static Mat bgr, turned;  // 每幀重複使用，不用一直配置記憶體
-  cvtColor(raw, bgr, I(0));
-  const int quarter = I(1) / 90;
-  if (quarter) rotate(bgr, turned, quarter == 1 ? ROTATE_90_CLOCKWISE : quarter == 2 ? ROTATE_180 : ROTATE_90_COUNTERCLOCKWISE);
-  const Mat& f = quarter ? turned : bgr;
-  const int x0 = cvRound(P[2] * f.cols), y0 = cvRound(P[3] * f.rows), x1 = cvRound(P[4] * f.cols), y1 = cvRound(P[5] * f.rows);
-  const Mat c = f(Rect(x0, y0, x1 - x0, y1 - y0));
-  const Size size(I(6), I(7));
-  if (c.size() == size) c.copyTo(out);
-  else resize(c, out, size, 0, 0, size.width < c.cols ? INTER_AREA : INTER_LINEAR);
+  static Mat bgr, y, u, v, uv;  // 每幀重複使用，不用一直配置記憶體
+  const bool yuv = raw.channels() == 1, planar = I(0) == COLOR_YUV2BGR_I420;
+  const int quarter = I(1) / 90, w = raw.cols, h = yuv ? raw.rows * 2 / 3 : raw.rows;
+  const double fx[2] = {P[2], P[4]}, fy[2] = {P[3], P[5]};
+  // 轉正之前的範圍
+  double x[2], z[2];
+  for (int k = 0; k < 2; k++) {
+    x[k] = quarter == 0 ? fx[k] : quarter == 1 ? fy[k] : quarter == 2 ? 1 - fx[1 - k] : 1 - fy[1 - k];
+    z[k] = quarter == 0 ? fy[k] : quarter == 1 ? 1 - fx[1 - k] : quarter == 2 ? 1 - fy[1 - k] : fx[k];
+  }
+  Rect r(cvRound(x[0] * w), cvRound(z[0] * h), 0, 0);
+  r.width = cvRound(x[1] * w) - r.x, r.height = cvRound(z[1] * h) - r.y;
+  const Size size = quarter % 2 ? Size(I(7), I(6)) : Size(I(6), I(7));
+  const int how = size.width < r.width ? INTER_AREA : INTER_LINEAR;
+  const Mat* f = &bgr;
+  if (yuv) {
+    r.x &= ~1, r.y &= ~1, r.width &= ~1, r.height &= ~1;
+    const Size half(w / 2, h / 2);
+    const Rect c(r.x / 2, r.y / 2, r.width / 2, r.height / 2);
+    uint8_t* tail = raw.data + size_t(w) * h;
+    const bool scale = size != r.size(), even = size.width % 2 == 0 && size.height % 2 == 0;
+    const Size to = scale && even ? size : r.size();  // 先縮小再轉色彩比較快
+    auto part = [&](const Mat& m, Mat& o, Size s) { if (m.size() == s) m.copyTo(o); else resize(m, o, s, 0, 0, how); };
+    part(Mat(h, w, CV_8U, raw.data)(r), y, to);
+    if (planar) {
+      part(Mat(half, CV_8U, tail)(c), u, to / 2), part(Mat(half, CV_8U, tail + half.area())(c), v, to / 2);
+      merge(std::vector<Mat>{u, v}, uv);
+    } else part(Mat(half, CV_8UC2, tail)(c), uv, to / 2);
+    if (I(10)) narrow(y, 220, 16 * 256 + 128), narrow(uv, 225, 128 * 256 - 128 * 225 + 128);
+    cvtColorTwoPlane(y, uv, bgr, COLOR_YUV2BGR_NV12);
+    static Mat fit;
+    if (bgr.size() != size) resize(bgr, fit, size, 0, 0, how), f = &fit;
+  } else {
+    const Mat c = raw(r);
+    static Mat fit;
+    if (r.size() != size) resize(c, fit, size, 0, 0, how), cvtColor(fit, bgr, I(0));
+    else cvtColor(c, bgr, I(0));
+  }
+  if (quarter) rotate(*f, out, quarter == 1 ? ROTATE_90_CLOCKWISE : quarter == 2 ? ROTATE_180 : ROTATE_90_COUNTERCLOCKWISE);
+  else f->copyTo(out);
 }
 
 // 縮圖，以及它和上一張差多少（明顯變化的像素數；−1 = 沒有上一張）

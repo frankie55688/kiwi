@@ -133,6 +133,24 @@ def _keypoints(kps: dict, keys: np.ndarray, g: int, cam: np.ndarray, reach: int)
     return out
 
 
+def _near_ball(trk, boxes: np.ndarray, pad_s: float = 0.16) -> np.ndarray:
+    """每一格：球是不是在這位球員附近（前後 pad_s 秒內）。擊球時球常被擋住，所以短的空檔用前後內插。"""
+    n, ok = trk.n, np.isfinite(trk.ball[:, 0])
+    near = np.zeros(n, bool)
+    if ok.sum() < 2:
+        return ~near
+    g = np.arange(n)
+    x, y = (np.interp(g, g[ok], trk.ball[ok, k]) for k in (0, 1))
+    left = np.maximum.accumulate(np.where(ok, g, -10**9))
+    right = np.minimum.accumulate(np.where(ok, g, 10**9)[::-1])[::-1]
+    h = boxes[:, 3] - boxes[:, 1]
+    with np.errstate(invalid="ignore"):
+        near = (x > boxes[:, 0] - 0.35 * h) & (x < boxes[:, 2] + 0.35 * h) & (y > boxes[:, 1] - 0.5 * h) & (y < boxes[:, 3] + 0.15 * h)
+    near |= right - left > 0.6 * trk.fps  # 很久沒看到球：不知道在誰附近
+    k = int(pad_s * trk.fps)
+    return np.convolve(near, np.ones(2 * k + 1), "same") > 0
+
+
 class Crops:
     """決定要看哪些瞬間、裁切出每位球員，再把模型的輸出換回影像座標。"""
 
@@ -145,7 +163,9 @@ class Crops:
         self.want &= trk.cam >= 0
         self.end = int(np.where(self.want)[0][-1]) if self.want.any() else -1
         self.keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
-        self.out, self.seen = {p: [] for p in trk.boxes}, []
+        self.out, self.seen, self.turn = {p: [] for p in trk.boxes}, [], 0
+        self.busy = {p: _near_ball(trk, b) for p, b in trk.boxes.items()}
+
 
     def needs(self, g: int) -> bool:
         """要不要看第 g 幀（要由前往後問）。"""
@@ -154,10 +174,11 @@ class Crops:
         return bool(ok)
 
     def of(self, g: int, frame: np.ndarray) -> tuple[list, list[np.ndarray]]:
-        """第 g 幀 → (每張裁切圖是誰, 裁切圖)。"""
+        """第 g 幀 → (每張裁切圖是誰, 裁切圖)。離球很遠的球員只要一半的次數就夠了。"""
         trk, meta, crops, H = self.trk, [], [], self.trk.moves.get(g)
+        self.turn += 1
         for p, boxes in trk.boxes.items():
-            if not np.isfinite(boxes[g, 0]):
+            if not np.isfinite(boxes[g, 0]) or (self.turn % 2 == 0 and not self.busy[p][g]):
                 continue
             kp = _keypoints(trk.kps[p], self.keys[p], g, trk.cam, int(0.25 * trk.fps)) if p in trk.kps and len(self.keys[p]) else None
             cx, cy, side, ang = crop_box(boxes[g], kp)

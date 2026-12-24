@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>匹克球 3D 分析</title>
+<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，做成可以自由換視角的 3D 回放；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#060e1a">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="home">
+<main id="app">
+  <section id="stage" aria-label="畫面">
+    <video id="clip" playsinline muted preload="auto" hidden></video>
+    <canvas id="live" role="img" aria-label="程式正在影片上找到的東西" hidden></canvas>
+    <div id="replay" hidden></div>
+    <p id="mark">pickle.replay</p>
+    <p id="cap" hidden></p>
+  </section>
+
+  <section id="panel">
+    <div data-for="home">
+      <h1>把比賽影片<br>變成 3D 回放</h1>
+      <p class="lead">選一段影片，<wbr><span id="here">這台裝置</span>會自己算出<wbr>每一拍的球速、<wbr>過網高度和落點。</p>
+      <label class="go" id="pick"><input id="file" type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv">選擇影片</label>
+      <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
+      <p class="bad" id="cannot" role="alert" hidden></p>
+      <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
+      <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機固定不動、橫著拍。1080p、每秒 60 格最理想。</li><li>一次選一兩個回合最快，太長的影片可以分段做。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
+      <details><summary>YouTube、Instagram 的影片</summary><p>網頁不能直接讀別的網站的影片，所以貼連結沒有用。請用手機的「螢幕錄影」把那一段錄下來，再從這裡選那支錄影。播放器的按鈕和標題會擋住畫面，錄之前先讓它們消失。</p></details>
+      <details><summary>數字準不準</summary><p>用 24 場模擬比賽測試，每 100 拍約漏掉 0.2 拍，擊球者 99% 正確。球速平均差 2 公里／時以內，落點平均差 3 公分以內。真實影片會受畫質、角度和遮擋影響，誤差比較大，所以每個數字都附上程式自己估計的誤差範圍。</p></details>
+      <p class="foot">請只分析你有權使用的影片。</p>
+    </div>
+
+    <div data-for="clip" hidden>
+      <h2 id="name"></h2>
+      <div class="trim" id="trim" hidden><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="at"></div>
+        <div class="h" data-h="a" role="slider" tabindex="0" aria-label="起點"></div><div class="h" data-h="b" role="slider" tabindex="0" aria-label="終點"></div></div>
+      <div class="said"><span id="len"></span><span id="eta"></span></div>
+      <p class="note" id="hint">拖動兩端，留下要分析的回合。</p>
+      <p class="bad" id="err" role="alert" hidden></p>
+      <button class="go" id="begin">開始分析</button>
+      <button class="lnk" id="other">換一支影片</button>
+    </div>
+
+    <div data-for="run" hidden>
+      <div class="big"><strong id="step">準備中</strong><span><b id="pct">0</b>%</span></div>
+      <div class="line"><p id="left" class="note" role="status">第一次使用要下載約 50 MB 的分析程式</p><button class="lnk" id="cancel">取消</button></div>
+      <ol id="found" aria-live="polite"></ol>
+    </div>
+
+    <div data-for="done" hidden>
+      <h2 class="title" id="score"></h2>
+      <div class="stats" id="stats"></div>
+      <button class="go" id="open">打開完整回放</button>
+      <div class="two"><button class="alt" id="save">存成網頁檔</button><button class="alt" id="poster">存成海報</button></div>
+      <p class="note" id="told" role="status"></p>
+      <button class="lnk" id="again">分析另一段</button>
+    </div>
+
+    <div data-for="fail" hidden>
+      <h2 class="title">這段沒有完成</h2>
+      <p id="why"></p>
+      <button class="go" id="retry">再試一次</button>
+      <button class="lnk" id="back">換一支影片</button>
+    </div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

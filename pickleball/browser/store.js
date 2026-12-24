@@ -1,0 +1,35 @@
+// 分析紀錄：只存在這台裝置的瀏覽器裡（IndexedDB）。存不了的時候（例如無痕視窗）就先放在記憶體。
+const wait = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+
+export class Store {
+  runs = new Map(); data = new Map(); db = null;
+
+  async open() {
+    try {
+      const r = indexedDB.open("pickle.replay", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("runs", { keyPath: "id" }); r.result.createObjectStore("data"); r.result.createObjectStore("kv"); };
+      this.db = await wait(r);
+      for (const run of await wait(this.box("runs").getAll())) this.runs.set(run.id, run);
+    } catch { this.db = null; }
+    return this;
+  }
+
+  box(name, mode = "readonly") { return this.db.transaction(name, mode).objectStore(name); }
+  list() { return [...this.runs.values()].sort((a, b) => b.made - a.made); }
+
+  /** run：清單上要顯示的東西；text：完整結果（JSON 文字）；big：光繪照片 */
+  async add(run, text, big) {
+    this.runs.set(run.id, run); this.data.set(run.id, [text, big]);
+    if (this.db) try { await wait(this.box("data", "readwrite").put([text, big], run.id)); await wait(this.box("runs", "readwrite").put(run)); this.data.delete(run.id); } catch { /* 空間不夠：這次先留在記憶體 */ }
+  }
+
+  async read(id) { return this.data.get(id) ?? (this.db ? wait(this.box("data").get(id)) : null) ?? []; }
+
+  async remove(id) {
+    this.runs.delete(id); this.data.delete(id);
+    if (this.db) try { await wait(this.box("runs", "readwrite").delete(id)); await wait(this.box("data", "readwrite").delete(id)); } catch { /* 下次再清 */ }
+  }
+
+  async get(key, or) { try { return (this.db && (await wait(this.box("kv").get(key)))) ?? or; } catch { return or; } }
+  async set(key, value) { try { if (this.db) await wait(this.box("kv", "readwrite").put(value, key)); } catch { /* 不重要 */ } }
+}

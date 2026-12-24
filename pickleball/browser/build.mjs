@@ -1,6 +1,6 @@
 // 打包瀏覽器版 → dist/（一個靜態網站，不需要伺服器程式）。
 //
-//   npm install && ./build_cv.sh && node build.mjs [--models 資料夾] [--numpy numpy.whl] [--cv 資料夾] [--out dist]
+//   npm install && ./build_cv.sh && node build.mjs [--models 資料夾] [--numpy numpy.whl] [--cv 資料夾] [--demo 結果.json] [--out dist]
 //
 // Python 原始碼（標準函式庫只取用得到的模組）放進 python.json；NumPy 的編譯模組本來就是 WebAssembly；
 // 模型權重放在 .wasm 檔的自訂區段裡，這樣任何靜態網頁空間都能放。
@@ -58,13 +58,16 @@ fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive:
 const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
 
 // 1. 我們自己的程式
-for (const f of ["film.js", "zip.js", "cvbind.mjs", "engine.js", "index.html", "app.js", "style.css"]) if (fs.existsSync(path.join(HERE, f))) copy(path.join(HERE, f));
+for (const f of ["index.html", "style.css", "app.js", "live.js", "store.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2"]) copy(path.join(HERE, f));
+for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2"]) copy(path.join(APP, "web", f));
+copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
+if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段
 for (const f of ["cvlite.mjs", "cvlite.wasm"]) copy(path.join(CV, f));
 await build({ entryPoints: [path.join(HERE, "net.js")], bundle: true, format: "iife", target: "es2022", outfile: path.join(OUT, "net.js"), logLevel: "warning", minifyWhitespace: true, legalComments: "inline" });
 const pkg = (name) => need.resolve.paths(name).map((p) => path.join(p, name)).find((p) => fs.existsSync(p));
 const pyodide = fs.realpathSync(pkg("pyodide")), litert = path.join(pkg("@litertjs/core"), "wasm"), bunny = pkg("mediabunny");
 for (const f of ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm"]) copy(path.join(pyodide, f));
-for (const f of ["litert_wasm_internal.js", "litert_wasm_internal.wasm"]) copy(path.join(litert, f));
+for (const f of ["", "compat_"].flatMap((k) => [`litert_wasm_${k}internal.js`, `litert_wasm_${k}internal.wasm`])) copy(path.join(litert, f)); // compat：Safari 沒有 relaxed SIMD，會改載入這一份
 copy(path.join(bunny, "dist/bundles/mediabunny.min.mjs"), "mediabunny.mjs");
 
 // 2. 模型

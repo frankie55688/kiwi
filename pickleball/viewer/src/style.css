@@ -86,6 +86,8 @@ button,input{font:inherit;color:inherit}button{background:none;border:0;padding:
 .btn{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;background:var(--raise);color:var(--ink);font-weight:600;font-size:14.5px;cursor:pointer}
 .btn:active{background:#1a3155}
 #boot{position:absolute;inset:0;display:grid;place-items:center;background:#04080f;color:var(--mute);font-size:14px;transition:opacity .5s}
+.hero #app{grid-template:minmax(0,1fr)/minmax(0,1fr)!important}.hero #stage{grid-area:1/1!important;cursor:default}.hero #deck,.hero #side,.hero .bug,.hero .tag,.hero .tele,.bare .card,.bare .end{display:none!important}
+.intro .tag,.intro .card,.intro #cals,.intro #ink{opacity:0}.intro #wipe{pointer-events:none}.intro #wipe:after{display:none}.intro #wipe:before{background:var(--ball);box-shadow:0 0 22px 5px rgba(232,255,60,.55)}
 @media (min-width:900px){
 #app{grid-template:minmax(0,1fr) auto/minmax(0,1fr) 380px}#stage{grid-area:1/1}#deck{grid-area:2/1}#side{grid-area:1/2/3/3;border-left:1px solid var(--line)}
 #tl{height:96px}.bar .clock{display:block}.card{left:20px;bottom:20px;right:auto;width:430px}.bug{left:20px;top:20px}.tag{right:20px;top:20px}.tele{display:block;right:20px;bottom:20px}.end{left:20px;bottom:20px;right:auto;width:430px}

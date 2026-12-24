@@ -11,9 +11,18 @@ const tell = (kind, data = {}) => postMessage({ kind, ...data }), held = new Map
 
 // Python 送來的進度；有預覽圖的話一起交給主執行緒
 function report(text) {
-  const m = JSON.parse(text), shot = m.kind === "frame" ? film.take() : m.kind === "pose" ? held.get(m.t) : null;
-  if (shot) held.delete(m.t), postMessage({ ...m, shot }, [shot]);
+  const m = JSON.parse(text), shot = m.kind === "frame" || m.kind === "look" ? film.take() : m.kind === "pose" ? held.get(m.t) : null;
+  if (stills.length) { const pics = stills.splice(0); postMessage({ ...m, pics }, pics); }
+  else if (shot) held.delete(m.t), postMessage({ ...m, shot }, [shot]);
   else postMessage(m);
+}
+
+// Python 裡的 BGR 影像 → 可以交給主執行緒畫的圖
+const stills = [];
+function still(ptr, w, h) {
+  const from = py._module.HEAPU8, img = new ImageData(w, h), to = img.data, c = new OffscreenCanvas(w, h);
+  for (let i = 0, p = ptr; i < to.length; i += 4, p += 3) { to[i] = from[p + 2]; to[i + 1] = from[p + 1]; to[i + 2] = from[p]; to[i + 3] = 255; }
+  c.getContext("2d").putImageData(img, 0, 0); stills.push(c.transferToImageBitmap());
 }
 
 async function get(name, as) {
@@ -39,7 +48,7 @@ async function boot() {
     next: (...at) => film.next(cv, py._module, ...at),
     watch: (on) => { film.live = on; },
     keep: () => { const s = film.take(); if (s) held.set(film.t, s); },
-    infer, tell: report,
+    infer, still, tell: report,
   });
   await py.runPythonAsync("import sys; sys.path.insert(0, '/app'); import browser");
 }

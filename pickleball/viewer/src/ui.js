@@ -25,7 +25,7 @@ export class UI {
     root.innerHTML = `
       <section id="stage" aria-label="3D 球場"><video id="vid" playsinline muted hidden></video><canvas id="gl"></canvas>
         <div id="over"><svg id="ink" aria-hidden="true"></svg><div id="cals"></div>
-          <div class="bug">${opts.back ? `<a class="bk" href="${esc(opts.back)}" aria-label="回到分析清單"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg></a>` : ""}<div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored ? "" : "hidden"}>0</b></div>
+          <div class="bug">${opts.back || opts.embed ? `<${opts.embed ? 'button data-a="back"' : `a href="${esc(opts.back)}"`} class="bk" aria-label="${opts.embed ? "關閉" : "回到分析清單"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg></${opts.embed ? "button" : "a"}>` : ""}<div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored ? "" : "hidden"}>0</b></div>
             <div class="rl"><span data-k="rl"></span></div></div>
           <div class="tag" data-k="tag"></div>
           <div class="end off"><strong></strong><span></span></div>

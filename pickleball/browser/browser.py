@@ -6,9 +6,11 @@
     prepare(x0, y0, x1, y1, w, h, k)  之後的畫面先裁切、縮放；縮圖是 1/k
     await infer(名稱, 位址, 位元組, 張數)   跑一次神經網路
     watch(要不要) / keep()       產生預覽圖／先留著這一幀的預覽圖，等骨架算好再一起送出
+    still(位址, 寬, 高)          一張 BGR 影像，跟著下一個事件一起送出
     tell(JSON)                  進度與預覽資料
 """
 import asyncio
+import collections
 import json
 import time
 
@@ -154,6 +156,11 @@ def _outline(cal) -> dict:
     return {"lines": out, "net": [np.round(n, 1).tolist() for n in net]}
 
 
+def _still(image: np.ndarray):
+    image = np.ascontiguousarray(image)
+    _host.still(_addr(image), image.shape[1], image.shape[0])
+
+
 def _skeleton(q, M) -> list:
     return np.round(pose.to_image(q[0], M)[pose.PREVIEW], 1).tolist()
 
@@ -166,10 +173,13 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     first = min(int(max(0.0, start) * film.fps), max(0, film.count - 2))
     count = max(2, min(film.count, int(np.ceil(end * film.fps)) if end else film.count) - first)
     parts, looks = video.spread(count, film.fps, windows=3, seconds=2.0), []
+    _host.watch(True)
     for s, length in parts:
         q = video.Look()
         async for f in film.run(first + s, length):
             q.add(f.image, f.change, f.t)
+            if f.seen:
+                tell("look", t=f.t)
         looks.append(q)
         tell("progress", stage="probe", value=len(looks) / len(parts))
     info = video.conclude(looks, "video", film.size, count, film.fps, first, end is not None, None, max_width)
@@ -180,11 +190,16 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     async for f in film.at(first + pick):
         samples.append(f.image)
         tell("progress", stage="court", value=0.6 * len(samples) / len(pick))
+        if f.seen:
+            tell("look", t=f.t)
+    _host.watch(False)
     scene = view.find_views(samples)
     del samples
     courts = [v.cal.court for v in scene.views]
     for k, v in enumerate(scene.views):
-        tell("court", view=k, count=len(courts), support=round(v.cal.support, 3), share=round(v.share, 2), **_outline(v.cal), took=clock())
+        _still(v.samples[0] if v.samples else v.clean)
+        _still(v.clean)  # 把每個人都抹掉的球場
+        tell("court", view=k, count=len(courts), support=round(v.cal.support, 3), share=round(v.share, 2), eye=np.round(v.cal.camera.center, 1).tolist(), **_outline(v.cal), took=clock())
     # 3. 球的顏色
     ball_px = [vision._ball_px(c, info.size)[0] for c in courts]
     vision._init(scene, ball_px, "external", None)
@@ -202,6 +217,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     net = Net(6)
     persons, every, last_people = Persons(net, courts, info.size), max(1, int(round(info.fps / people_hz))), -10**9
     balls, people, seen, moves, repeats, when, line, g = {}, {}, {}, {}, [], {}, video.Timeline(info), -1
+    trail = collections.deque(maxlen=int(0.5 * info.fps))  # 最近半秒最像球的位置（預覽用）
     _host.watch(True)
     async for f in film.run(first, None if first + count >= film.count else count):
         spot = line.place(f.change, f.t)
@@ -220,11 +236,12 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
             if g - last_people >= every:
                 last_people = g
                 await persons(k, frame, lambda d, g=g: people.__setitem__(g, d))
+        c = balls.get(g)
+        best = c[np.argsort(-vision.BallSense(colors[k]).score(c, ball_px[k]))[:3], :2] if c is not None and len(c) else []
+        trail.append([k, *np.round(best[0], 1).tolist()] if len(best) else None)
         if f.seen or g % 40 == 0:
-            c = balls.get(g)
-            best = c[np.argsort(-vision.BallSense(colors[k]).score(c, ball_px[k]))[:3], :2] if c is not None and len(c) else []
             near = max((q for q in people if q <= g), default=None)
-            tell("frame", g=g, view=k, value=min(1.0, g / max(info.n, 1)), balls=np.round(best, 1).tolist() if len(best) else [], H=None if H is None else np.round(H, 6).ravel().tolist(),
+            tell("frame", g=g, view=k, value=min(1.0, g / max(info.n, 1)), balls=np.round(best, 1).tolist() if len(best) else [], trail=[q[1:] if q and q[0] == k else None for q in trail], H=None if H is None else np.round(H, 6).ravel().tolist(),
                  people=[[round(d.x1), round(d.y1), round(d.x2), round(d.y2)] for d in people[near]] if near is not None and k >= 0 and seen.get(near) == k else [])
     await net.wait()
     tell("tracked", frames=g + 1, took=clock())
@@ -233,19 +250,22 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     raw = vision.Raw(info.fps, g + 1, info.size, balls, people, seen, repeats, moves, colors, "efficientdet-lite2")
     trk = vision.assemble(raw, scene)
     del raw, balls, people
-    tell("linked", seen=round(float(np.isfinite(trk.ball[~trk.dup, 0]).mean()), 3), players=len(trk.feet), took=clock())
+    tell("linked", seen=round(float(np.isfinite(trk.ball[~trk.dup, 0]).mean()), 3), players=len(trk.feet), took=clock(), frames=trk.n,
+         path=[[int(g), int(trk.cam[g]), *np.round(trk.ball[g], 1).tolist()] for g in np.where(np.isfinite(trk.ball[:, 0]))[0]])
     # 5. 骨架：只看有球在飛的那幾段，而且只解碼用得到的幀
     pad = int(0.5 * trk.fps)
     spans = [(a - pad, b + pad) for a, b in events.visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam)]
     todo, net = pose.Crops(trk, spans, pose_hz), Net(24)
     want = {t: g for g, t in when.items() if todo.needs(g)}
-    waiting, bodies = {}, {}  # 有預覽圖的幀：還差幾個人、已經算好的人
+    waiting, bodies, last = {}, {}, {}  # 有預覽圖的幀：還差幾個人、已經算好的人；每個人最近一次的骨架
 
     def posed(meta):
         def ready(out):  # 每張：39×5、39×3、信心
             q = pose.read_pose(out[:195], out[195:312], float(out[312]))
             todo.add([meta], [q])
             g, p, M, _ = meta
+            if q[2] > 0.5:
+                last[p] = g, q, M
             if g in waiting:
                 waiting[g] -= 1
                 if q[2] > 0.5:
@@ -257,9 +277,13 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
         if waiting[g]:
             return
         del waiting[g]
+        now = bodies.pop(g, {})
+        for p, (h, q, M) in last.items():  # 離球遠的人隔一次才看：用剛剛那一次的
+            if p not in now and abs(g - h) <= 0.1 * trk.fps and trk.cam[h] == trk.cam[g]:
+                now[p] = _skeleton(q, M)
         path = trk.ball[max(0, g - int(0.6 * trk.fps)):g + 1]
         H = trk.moves.get(g)
-        tell("pose", g=g, t=when[g], view=int(trk.cam[g]), value=len(done) / len(want), bodies={str(p): v for p, v in bodies.pop(g, {}).items()}, H=None if H is None else np.round(H, 6).ravel().tolist(),
+        tell("pose", g=g, t=when[g], view=int(trk.cam[g]), value=len(done) / len(want), bodies={str(p): v for p, v in now.items()}, H=None if H is None else np.round(H, 6).ravel().tolist(),
              ball=[None if not np.isfinite(q[0]) else np.round(q, 1).tolist() for q in path])
 
     done = set()
@@ -280,7 +304,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
         await net.wait()
     _host.watch(False)
     trk.skeletons = {} if todo.hopeless else todo.result()
-    tell("posed", took=clock(), path=[[int(g), int(trk.cam[g]), *np.round(trk.ball[g], 1).tolist()] for g in np.where(np.isfinite(trk.ball[:, 0]))[0]], frames=trk.n)
+    tell("posed", took=clock(), looks=sum(len(v) for v in todo.out.values()))
     # 6. 3D 解碼、規則、統計
     result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="")
     result["meta"]["processing_s"] = clock()

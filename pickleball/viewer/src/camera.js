@@ -112,6 +112,9 @@ export class Director {
       if (k === "top") this.up.set(0, 0, -1);
       if (focus && focus.w > 0) { const p2 = new V3(), l2 = new V3(), f2 = this.orbit(focus, p2, l2), w = ease(focus.w); this.arc(pos, look, p2, l2, w); fov = lerp(fov, f2, w); this.up.set(0, 1, 0); this.basis = null; }
     }
+    if (this.flight && !this.free) { // 從原來的位置飛到新的鏡位
+      const f = this.flight; f.u += dt / f.dur; const w = ease(clamp(f.u, 0, 1)), p = f.pos.clone(), l = f.look.clone(); this.arc(p, l, pos, look, w); pos.copy(p); look.copy(l); fov = lerp(f.fov, fov, w); this.basis = null; this.first = true; if (f.u >= 1) this.flight = null;
+    }
     if (key !== this.lastKey || this.first) { snap = true; this.lastKey = key; }
     const k = snap || focus || key === "free" || key.startsWith("pov") ? 1 : 1 - Math.exp(-dt * 7);
     this.pos.lerp(pos, k); this.look.lerp(look, k); this.fov = lerp(this.fov, fov, k); this.first = false;
@@ -156,6 +159,8 @@ export class Director {
     f.target.x = clamp(f.target.x - (c * dx + s * dy) * k, -6, 6); f.target.z = clamp(f.target.z + (s * dx - c * dy) * k, -10, 10);
   }
 
-  set(mode) { this.mode = mode; this.free = null; this.first = true; }
+  set(mode) { this.mode = mode; this.free = null; this.flight = null; this.first = true; }
+  /** 接下來的 dur 秒，從現在的位置平順地飛到下一個鏡位 */
+  depart(dur) { this.flight = { u: 0, dur, pos: this.pos.clone(), look: this.look.clone(), fov: this.fov }; }
 }
 export { smooth };

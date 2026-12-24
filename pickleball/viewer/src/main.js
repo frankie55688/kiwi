@@ -23,6 +23,7 @@ export async function start(data, opts = {}) {
     paths: () => { S.paths = !S.paths; ui.set("paths", S.paths); fx.overview(S.r, S.paths); }, sound: () => { const on = sound.toggle(); ui.set("sound", on, on ? "sound" : "mute"); },
     camera: (k) => { if (k === "video") return compare(opts.video); uncompare(); if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
     rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); },
+    back: () => parent.postMessage({ close: 1 }, "*"),
     seek: (u, live) => { if (live && S.play) { S.resume = true; pause(true); } go(lerp(S.r.start_t, S.r.end_t, u)); }, release: () => { if (S.resume) { S.resume = false; play(); } }, video: (f) => compare(f),
   };
   const ui = new UI(root, R, act, opts), stage = new Stage(ui.gl, { reduced, preserve: !!opts.preserve }), sound = new Sound();
@@ -41,7 +42,7 @@ export async function start(data, opts = {}) {
 
   /** 時間前進；精彩球前放慢，到了擊球瞬間定格 */
   function advance(dt) {
-    const r = S.r, show = dir.mode === "auto" && !dir.free && !S.video && !reduced; let rate = S.rate;
+    const r = S.r, show = dir.mode === "auto" && !dir.free && !dir.flight && !S.video && !reduced; let rate = S.rate;
     if (S.hold) { S.hold.u += dt / S.hold.dur; if (S.hold.u >= 1) { S.hold.h.after = 1; S.hold = null; } return; }
     if (show) for (const h of H[r.i]) {
       const d = h.t - S.t;
@@ -49,12 +50,12 @@ export async function start(data, opts = {}) {
       else if (d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
     }
     S.t += dt * rate;
-    if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2) { const n = R.rallies[r.i + 1]; if (n) go(n.start_t); else { pause(); S.wait = 0; } } }
+    if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2) { const n = R.rallies[r.i + 1] || (S.hero && R.rallies[0]); if (n) go(n.start_t); else { pause(); S.wait = 0; } } }
   }
 
   /** 目前的定格狀態（給鏡頭用） */
   function focus() {
-    if (dir.mode !== "auto" || dir.free || S.video) return null;
+    if (dir.mode !== "auto" || dir.free || dir.flight || S.video) return null;
     if (S.hold) return { ...S.hold.h, u: S.hold.u, w: 1 };
     for (const h of H[S.r.i]) { const d = h.t - S.t; if (!S.done.has(h) && d > 0 && d < h.pre && S.play) { if (h.az0 == null || h.stamp !== S.r.i) { h.az0 = dir.azimuthTo(h.at); h.stamp = S.r.i; h.side = 1; } return { ...h, u: 0, w: 1 - d / h.pre }; } if (S.done.has(h) && d <= 0 && d > -0.22 && S.play) return { ...h, u: 1, w: 1 + d / 0.22 }; }
     return null;
@@ -67,6 +68,19 @@ export async function start(data, opts = {}) {
   }
   function uncompare() { if (!S.video) return; S.video = false; ui.vid.pause(); ui.vid.hidden = ui.wipe.hidden = true; wipeTo(S.wipe); }
   function wipeTo(u) { S.wipe = clamp(u, 0.02, 0.98); ui.wipe.style.left = `${S.wipe * 100}%`; ui.gl.style.clipPath = S.video && dir.mode === "origin" && !dir.free ? `inset(0 0 0 ${S.wipe * 100}%)` : ""; }
+
+  /** 開場：原影片播放中，3D 重建從右往左蓋過去，然後鏡頭離開原機位飛起來 */
+  function intro() {
+    const c = R.meta.cameras && R.meta.cameras[0]; if (!opts.video || !c || !c.P || reduced) return play();
+    go(R.rallies[0].start_t); compare(opts.video); wipeTo(0.98); ui.stage.classList.add("intro"); S.intro = 0; let gone = false;
+    const begin = () => { if (gone) return; gone = true; play(); }; ui.vid.addEventListener("seeked", begin, { once: true }); setTimeout(() => { if (!gone && ui.vid.readyState < 2) { S.intro = null; uncompare(); ui.stage.classList.remove("intro"); act.camera("auto"); } begin(); }, 2500);
+    ui.vid.currentTime = S.t + (c.delay_s || 0) + ((R.meta.source && R.meta.source.start_s) || 0);
+  }
+  function unveil(dt) {
+    if (S.intro == null || !S.play) return; if (!S.video) return endIntro(); // 使用者自己動了鏡頭
+    S.intro += dt; wipeTo(lerp(0.98, 0.02, smooth(0.9, 3.5, S.intro))); if (S.intro > 3.9) { endIntro(); dir.depart(2.6); uncompare(); dir.mode = "auto"; ui.camera("auto"); }
+  }
+  function endIntro() { S.intro = null; ui.stage.classList.remove("intro"); }
 
   // ---- 量測標註
   const P = new V3(), project = (p) => { P.copy(p).project(stage.camera); return P.z > 1 ? null : { x: (P.x * 0.5 + 0.5) * stage.w, y: (-P.y * 0.5 + 0.5) * stage.h }; };
@@ -109,7 +123,7 @@ export async function start(data, opts = {}) {
     const f = focus(); dir.outro = S.wait > 0 || (over && !S.play && S.t >= r.end_t - 0.005) ? { r, u: (dir.outro ? dir.outro.u : 0) + dt } : null; let slow = f ? f.w : 0; if (f) f.root = f.kind === "hit" && f.s.player ? (players.find((p) => p.id === f.s.player) || players[0]).root : f.at;
     S.slow = lerp(S.slow || 0, slow, 0.2); fx.update(S.t, dt, stage.camera, { slow: S.slow }); dir.update(S.t, dt, f);
     if (S.video) { const k = Math.max(0, R.cameraAt(S.t)), c = R.meta.cameras[k], vt = S.t + ((c && c.delay_s) || 0) + ((R.meta.source && R.meta.source.start_s) || 0); if (Math.abs(ui.vid.currentTime - vt) > (S.play ? 0.09 : 0.008) && !ui.vid.seeking) ui.vid.currentTime = vt; if (S.play && ui.vid.paused) { ui.vid.playbackRate = S.rate; ui.vid.play().catch(() => 0); } wipeTo(S.wipe); }
-    annotate(); ui.timeline(S.t, r); ui.telemetry(S.t, b); stage.render(performance.now() / 1000, S.slow);
+    unveil(dt); annotate(); ui.timeline(S.t, r); ui.telemetry(S.t, b); stage.render(performance.now() / 1000, S.slow);
   }
 
   // ---- 手勢：單指環繞、兩指縮放平移、點兩下回導播
@@ -141,7 +155,12 @@ export async function start(data, opts = {}) {
     if (S.play) stage.adapt(dt); frame(dt);
   }
   ui.camera("auto"); ui.playing(false); setTimeout(() => { if (dir.mode === "auto" && !dir.free) ui.tag.style.opacity = 0; }, 2600); frame(0); ui.boot.style.opacity = 0; setTimeout(() => ui.boot.remove(), 500);
-  if (opts.auto !== false) play();
+  if (opts.embed) { // 嵌在別的網頁裡（瀏覽器版）：hero = 只留 3D 畫面，bare = 連下方的數字卡也不要
+    const hero = (on) => { S.hero = on; document.body.classList.toggle("hero", on); layout(); };
+    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.intro) intro(); });
+    if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); requestAnimationFrame(() => parent.postMessage({ ready: 1 }, "*"));
+  }
+  if (opts.intro) intro(); else if (opts.auto !== false) play();
   requestAnimationFrame(loop);
   return { S, R, act, ui, stage, dir, fx, players, frame, go, play, pause, H, layout };
 }

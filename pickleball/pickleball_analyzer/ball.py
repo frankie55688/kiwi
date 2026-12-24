@@ -28,14 +28,15 @@ def _blobs(mask: np.ndarray, weight: np.ndarray, lab: np.ndarray, fg: np.ndarray
     side = np.maximum(s[:, 2], s[:, 3])
     ok = np.where((s[:, 4] >= 2) & (side <= max_side))[0]
     if len(ok) > limit:  # 雜訊太多時只留最明顯的
-        peak = [weight[y:y + h, x:x + w].max() for x, y, w, h, _ in s[ok]]
-        ok = ok[np.argsort(peak)[::-1][:limit]]
+        peak = [-weight[y:y + h, x:x + w].max() for x, y, w, h, _ in s[ok]]
+        ok = ok[np.lexsort((s[ok, 0], s[ok, 1], -s[ok, 4], peak))[:limit]]  # 一樣明顯的，大的優先
     todo = [(*s[i, :4], labels[s[i, 1]:s[i, 1] + s[i, 3], s[i, 0]:s[i, 0] + s[i, 2]] == i + 1) for i in ok]
-    for i in np.where((s[:, 4] >= 2) & (np.minimum(s[:, 2], s[:, 3]) > big) & (side <= 5 * max_side) | (side > 2 * big) & (side <= 5 * max_side))[0][:12]:
+    wide = np.where((s[:, 4] >= 2) & (np.minimum(s[:, 2], s[:, 3]) > big) & (side <= 5 * max_side) | (side > 2 * big) & (side <= 5 * max_side))[0]
+    for i in wide[np.lexsort((s[wide, 0], s[wide, 1], -s[wide, 4]))[:12]]:
         x, y, w, h = s[i, :4]
         inner = np.where(labels[y:y + h, x:x + w] == i + 1, weight[y:y + h, x:x + w], 0.0)
         m2, l2, s2, _ = cv2.connectedComponentsWithStats((inner > 0.72 * inner.max()).astype(np.uint8), connectivity=8)
-        for j in np.argsort(-s2[1:, 4])[:4] + 1:
+        for j in np.lexsort((s2[1:, 0], s2[1:, 1], -s2[1:, 4]))[:4] + 1:
             a, b, c, d, area = s2[j]
             if area >= 3 and max(c, d) <= max_side:
                 todo.append((x + a, y + b, c, d, l2[b:b + d, a:a + c] == j))
