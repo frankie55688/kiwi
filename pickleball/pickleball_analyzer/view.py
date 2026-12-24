@@ -42,11 +42,12 @@ class View:
     pts: np.ndarray = field(default=None, repr=False)
     _ref: np.ndarray = field(default=None, repr=False)
     _tiny: np.ndarray = field(default=None, repr=False)
+    gfx: np.ndarray = field(default=None, repr=False)
 
     def __post_init__(self):
         self.scale = min(1.0, _WORK / self.clean.shape[1])
         self._ref = self._small(self.clean)
-        self._tiny = _tiny(thumb(self.clean))
+        self._tiny, self.gfx = _tiny(thumb(self.clean)), _gfx(thumb(self.clean))
         if self.pts is None:
             p = cv2.goodFeaturesToTrack(self._ref, 260, 0.01, 14, blockSize=5)
             self.pts = np.zeros((0, 1, 2), np.float32) if p is None else p
@@ -163,6 +164,17 @@ class Badge:
         a, b = a - a.mean(), b - b.mean()
         return float((a * b).sum()) > 0.55 * float(np.linalg.norm(a) * np.linalg.norm(b)) + 1e-3
 
+    def veiled(self, small: np.ndarray, clean: np.ndarray) -> bool:
+        """圖層旁邊的背景還在，只是變暗了：播放器的標題、按鈕蓋在上面（錄手機螢幕時常見），不是重播。clean：這個機位的乾淨畫面。"""
+        x0, y0, x1, y1 = self.box
+        a, b = (np.delete(f[y0:y1], np.s_[max(0, x0 - 4):x1 + 4], axis=1).astype(np.float32) for f in (small, clean))
+        lit = b > 25
+        if lit.sum() < 400:
+            return False
+        a, b = a[lit], b[lit]
+        k = float(np.median(a / b))
+        return k < 0.85 and float(np.median(np.abs(a - k * b))) < 0.12 * k * float(np.median(b)) + 2.0
+
 
 _GFX = 480  # 找圖層時使用的影像寬度
 
@@ -209,10 +221,11 @@ class Scene:
     def locate(self, frame: np.ndarray, last: tuple[int, np.ndarray] | None = None, small: np.ndarray | None = None) -> tuple[int, np.ndarray | None]:
         """這一幀屬於第幾個機位，以及對齊到參考畫面的變換；(-1, None) = 不是現場的球場畫面。last：上一幀的結果；small：這一幀的縮圖。"""
         small = thumb(frame) if small is None else small
-        if self.badge is not None and not self.badge.shown(_gfx(small)):
-            return -1, None
         t = _tiny(small)
         sim = np.array([v.similar(t) for v in self.views])
+        if self.badge is not None and not self.badge.shown(g := _gfx(small)) and not (
+                sim.max() > 0.5 and self.badge.veiled(g, self.views[int(np.argmax(sim))].gfx)):
+            return -1, None
         if self.others is not None and len(self.others) and float((self.others * t).sum((1, 2)).max()) > max(0.6, sim.max()):
             return -1, None
         order = list(np.argsort(-sim))

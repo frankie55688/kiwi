@@ -29,6 +29,7 @@ FTPS_TO_MPH = 3600 / 5280
 FAST_MPH = 28.0  # 快攻與慢球的分界
 ATTACK_MPH = 22.0  # 在網前、目標在對方廚房區之後，超過這個速度就算主動加速
 KITCHEN_LINE_FT = 4.0  # 離廚房線這個距離以內算「在網前」
+SPEED_FLOOR = 0.4, 0.015  # 球速再怎麼準也有的誤差 (mph, 比例)：球的阻力、旋轉和模型不完全一樣
 
 SHOT_TYPES = ("serve", "return", "drop", "drive", "dink", "speed-up", "counter", "block", "reset", "volley",
               "lob", "smash", "groundstroke")
@@ -126,7 +127,7 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
         net = next((b for b in ev[i + 1:nxt] if b.kind == "net"), None)
         cord = next((b for b in ev[i + 1:nxt] if b.kind == "cord"), None)
         speed = float(np.linalg.norm(e.v_out)) * FTPS_TO_MPH if e.v_out is not None else 0.0
-        sd = (e.speed_sd or 0.0) * FTPS_TO_MPH
+        sd = float(np.linalg.norm([(e.speed_sd or 0.0) * FTPS_TO_MPH, SPEED_FLOOR[0], SPEED_FLOOR[1] * speed]))
         clear = None if e.net_z is None or net else (e.net_z - float(net_height(e.net_x))) * 12
         clear_sd = (e.net_z_sd or 0.0) * 12
         aim_t, aim = (fly_to_ground(flight) if flight is not None else (e.t, e.pos)) if land is None else (land.t, land.pos)

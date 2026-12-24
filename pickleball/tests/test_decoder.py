@@ -6,6 +6,7 @@ from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
 from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
+from pickleball_analyzer.pipeline import analyze_tracks
 from pickleball_analyzer.sync import estimate_delays
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 
@@ -56,3 +57,19 @@ def test_dead_ball_is_trimmed():
     assert len(flights) == 5 and len(kept) == 6
     alive, flights = settle(events[:4], [Flight(e.t, 0.8) for e in events[:3]])
     assert len(alive) == 4 and len(flights) == 3
+
+
+def test_a_serve_struck_out_of_sight():
+    """擊球前後半秒被擋住：發球一定在底線後、腰部以下，靠後面看得到的飛行推回去。"""
+    d = simulate_tracks(7103, shots_range=(5, 9))
+    serves = [min(d["gt"]["shots"], key=lambda s: abs(s["t"] - r["t0"])) for r in d["gt"]["rallies"]]
+    for s in serves:
+        d["traj"][int((s["t"] - 1.5) * d["fps"]):int((s["t"] + 0.2) * d["fps"])] = np.nan
+    cams = [Camera(Court(c.corners()), (c.width, c.height)) for c in d["cams"]]
+    r = analyze_tracks(cams, d["traj"], d["feet"], d["fps"], cam=d["cam"], workers=2)
+    for s in serves:
+        got = min((x["shots"][0] for x in r["rallies"]), key=lambda x: abs(x["t"] - s["t"]))
+        x, y, z = got["contact"]
+        assert got["type"] == "serve" and got["t"] == pytest.approx(s["t"], abs=0.06)
+        assert abs(y - 22) > 21 and 0.2 < z < 4
+        assert abs(got["speed_mph"] - s["speed_mph"]) < 3 * got["speed_sd_mph"]

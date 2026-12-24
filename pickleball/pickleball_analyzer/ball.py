@@ -264,6 +264,7 @@ class LinkConfig:
     beam: int = 4
     accel_px: float = 3.0  # 平滑飛行時的加速度（含量測誤差），以 30 fps 計
     turn: float = 6.0  # 擊球、落地造成的轉折最多扣這麼多
+    leap: float = 25.0  # 兩段軌跡之間的距離，球再快也到不了
 
 
 def scores(c: np.ndarray, color: BallColor, ball_px: tuple[float, float]) -> np.ndarray:
@@ -303,8 +304,41 @@ def find_static(cands: list[np.ndarray], fps: float, tol: float) -> list[np.ndar
 
 def link(cands: list[np.ndarray], score: list[np.ndarray], fps: float, max_speed_px: float, cfg: LinkConfig | None = None,
          skip: np.ndarray | None = None) -> np.ndarray:
-    """找出總分最高的軌跡組合。回傳每幀選中的候選編號（−1 = 沒有）。skip：重複幀，不算漏失。"""
-    cfg = cfg or LinkConfig()
+    """找出總分最高的軌跡組合。回傳每幀選中的候選編號（−1 = 沒有）。skip：重複幀，不算漏失。
+
+    球被擋住的時候，別的東西（播放器的縮圖、看板）會乘虛而入，自成一小段。它和前後兩段之間的距離快得不可能，
+    所以拿掉它，再找一次：那段時間裡也許有比較不明顯、但接得起來的球。
+    """
+    cfg, score = cfg or LinkConfig(), list(score)
+    for _ in range(4):
+        pick, false = _link(cands, score, fps, max_speed_px, cfg, skip)
+        if len(false) == 0:
+            break
+        for f in false:
+            score[f] = np.array(score[f], float)
+            score[f][pick[f]] = -9.0
+        pick[false] = -1
+    return pick
+
+
+def _chain(ends: np.ndarray, weight: np.ndarray, vmax: float, cfg: LinkConfig) -> np.ndarray:
+    """ends：(段數, 起訖, [幀, x, y])。前後接得起來、總分最高的那些段落。→ 要不要留下 (段數,)"""
+    n = len(ends)
+    best, back = np.array(weight, float), np.full(n, -1)
+    for j in range(1, n):
+        gap, move = ends[j, 0, 0] - ends[:j, 1, 0], np.hypot(*(ends[j, 0, 1:] - ends[:j, 1, 1:]).T)
+        before = best[:j] - np.where(move > 1.2 * vmax * gap, cfg.leap, 0.0)
+        i = j - 1 - int(np.argmax(before[::-1]))
+        if before[i] > 0:
+            best[j], back[j] = weight[j] + before[i], i
+    keep, j = np.zeros(n, bool), int(np.argmax(best)) if n else -1
+    while j >= 0:
+        keep[j], j = True, back[j]
+    return keep
+
+
+def _link(cands, score, fps, max_speed_px, cfg, skip) -> tuple[np.ndarray, np.ndarray]:
+    """→ (每幀選中的候選, 其中哪幾幀屬於不可能的段落)"""
     n = len(cands)
     skip = np.zeros(n, bool) if skip is None else skip
     clock = np.cumsum(~skip)  # 真正經過的（不重複）幀數
@@ -352,11 +386,17 @@ def link(cands: list[np.ndarray], score: list[np.ndarray], fps: float, max_speed
             idle[f + 1], idle_node[f + 1] = tot.max(), ptr[f] + int(np.argmax(tot))
     out = np.full(n, -1)
     if ptr[-1] == 0:
-        return out
-    K, F, PAR = np.concatenate(K), np.concatenate(F), np.concatenate(PAR)
-    node = idle_node[n]
+        return out, np.zeros(0, int)
+    P, S, K, F, PAR = (np.concatenate(q) for q in (P, S, K, F, PAR))
+    node, tracks = idle_node[n], []
     while node >= 0:
-        out[F[node]] = K[node]
-        q = PAR[node]
-        node = q if q >= 0 else -2 - q
-    return out
+        t = [node]
+        while PAR[t[-1]] >= 0:
+            t.append(PAR[t[-1]])
+        tracks.append(np.array(t[::-1]))
+        out[F[t]] = K[t]
+        node = -2 - PAR[t[-1]]
+    tracks.reverse()
+    ends = np.array([[[F[q], *P[q]] for q in (t[0], t[-1])] for t in tracks]).reshape(-1, 2, 3)
+    keep = _chain(ends, np.array([S[t[-1]] - idle[F[t[0]]] for t in tracks]), vmax, cfg)
+    return out, np.concatenate([F[t] for t, k in zip(tracks, keep) if not k] or [np.zeros(0, int)])

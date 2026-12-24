@@ -61,6 +61,8 @@ class DecoderConfig:
     model_err_ft: float = 0.04  # 物理模型本身的誤差（側旋、風、球晃動），離鏡頭越近對應越多像素
     reach_xy: tuple = (2.2, 1.8)  # 擊球點相對腳的標準差 (ft)
     contact_z: tuple = (2.9, 1.6)
+    serve_z: tuple = (2.5, 0.7)
+    before_s: float = 0.35  # 第一次看到球的時候，可能已經打出去這麼久了（擊球那一刻被擋住）
     spin_sd: tuple = (0.13, 0.05)  # 旋轉造成的（垂直, 側向）力占重力比例的標準差
 
 
@@ -321,6 +323,7 @@ def _bounce(m, C, c, var_z, gain):
     return m2 * B, C2, c + 0.5 * m[:, 2] ** 2 / S
 
 
+_LOW = 0.2  # 擊球點最低 (ft)：球的半徑 0.12，球拍還要有空間
 _CORD_Z = 0.12  # 擦網時球心比網帶高多少（球的半徑）
 _CORD_KEEP, _CORD_ADD, _CORD_SD = np.array([0.75, 0.55, 0.0]), np.array([0.0, 0.0, 3.0]), np.array([6.0, 9.0, 7.0])  # 擦網後的速度
 _TAP_V, _TAP_SD = np.array([0.0, 0.0, 6.0]), np.array([20.0, 30.0, 14.0])  # 死球後隨手一拍：哪個方向都可能
@@ -511,7 +514,7 @@ class RallyDecoder:
 
     def _hit_prior(self, h, f, serve=False):
         """擊球先驗：擊球者 h 的狀態 (K, v_out) 的平均值與資訊矩陣對角線。serve：回合的第一拍。"""
-        serve = bool(serve and h >= len(self.pids))  # 看不到發球者時，只知道他一定在底線附近
+        serve = bool(serve and (h >= len(self.pids) or self._at_baseline(h, f)))  # 看不到發球者時，只知道他一定在底線附近
         key = (int(h), int(f), serve)
         if key in self._prior_cache:
             return self._prior_cache[key]
@@ -530,6 +533,9 @@ class RallyDecoder:
             if serve:
                 mu, sd = [10.0, COURT_LENGTH + 1.0 if fwd < 0 else -1.0, 2.8], [6.0, 2.0, 1.0]
         if mu is not None:
+            if serve and h < len(self.pids):  # 發球一定在腰部以下擊球
+                w = np.array([1.0 / sd[2] ** 2, 1.0 / cfg.serve_z[1] ** 2])
+                mu, sd = [*mu[:2], (w @ [mu[2], cfg.serve_z[0]]) / w.sum()], [*sd[:2], w.sum() ** -0.5]
             out = np.array([*mu, 0.0, 32.0 * fwd, 8.0]), 1.0 / np.array([*sd, 16.0, 26.0, 13.0]) ** 2
         self._prior_cache[key] = out
         return out
@@ -580,7 +586,11 @@ class RallyDecoder:
 
     def _search(self, s, e):
         cfg, fps = self.cfg, self.fps
-        knots = np.concatenate([[s], knot_candidates(self.traj, s, e, fps, self.sigma, self.cam), [e]]).astype(int)
+        lead = s  # 第一次看到球之前的現場畫面
+        while lead > max(0, s - cfg.before_s * fps) and (self._live is None or self._live[lead - 1]):
+            lead -= 1
+        early = np.arange(s, lead, -max(1, int(round(fps / 40))))[:0:-1]
+        knots = np.concatenate([early, [s], knot_candidates(self.traj, s, e, fps, self.sigma, self.cam), [e]]).astype(int)
         nk, nh = len(knots), self.H
         skip = np.concatenate([[0.0], np.cumsum(self._skip_costs()[self._vis])])[np.searchsorted(self._vis, knots)]
         # 每個候選時刻、每位球員的擊球先驗
@@ -598,9 +608,10 @@ class RallyDecoder:
         deep = cfg.cost_kitchen_volley * np.array([[self._in_kitchen(L, f) for f in knots] for L in range(nh)])
         priors = (mu, var, ok, idle, deep)
         mu0, var0 = mu.copy(), var.copy()  # 回合的第一拍
-        for L in range(len(self.pids), nh):
-            pr = self._hit_prior(L, knots[0], True)
-            mu0[L], var0[L] = pr[0], 1.0 / pr[1]
+        for L in range(nh):
+            for i in np.where(ok[L])[0]:
+                pr = self._hit_prior(L, knots[i], True)
+                mu0[L, i], var0[L, i] = pr[0], 1.0 / pr[1]
         begins = self._begins(knots)
         inbox: list[list] = [[] for _ in range(nk)]
         store = {k: [] for k in ("cost", "lab", "par", "knot", "new")}
@@ -628,9 +639,10 @@ class RallyDecoder:
                         inbox[i].append((np.array([[*mu[h, i, :2], 3.3, 0, 0, 0]]), np.diag(np.array(_RELEASE_SD) ** 2)[None],
                                          np.array([idle_c + cfg.cost_release]), np.array([self.DROP + h]),
                                          np.array([idle_n]), np.array([True])))
-                inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_C,
-                                 np.array([idle_c + cfg.cost_hit + (0.0 if begins[i] else cfg.cost_unknown_start + 6.0)]),
-                                 np.array([self.START]), np.array([idle_n]), np.array([True])))
+                if knots[i] >= s:
+                    inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_C,
+                                     np.array([idle_c + cfg.cost_hit + (0.0 if begins[i] else cfg.cost_unknown_start + 6.0)]),
+                                     np.array([self.START]), np.array([idle_n]), np.array([True])))
             if not inbox[i]:
                 continue
             m, C, c, lab, par, new = (np.concatenate([a[q] for a in inbox[i]]) for q in range(6))
@@ -790,7 +802,8 @@ class RallyDecoder:
             if len(q):
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
                 over = np.maximum((NET_Y - 1.0 - mh[:, 1]) * (1.0 if sc == 0 else -1.0) - (0.0 if sc == 0 else 2.0), 0.0)  # 手伸過網子
-                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]] + np.minimum(30.0, 0.8 * over**2)
+                deep_in = np.minimum(mh[:, 2] - _LOW, 0.0) / 0.25  # 打到地面以下
+                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]] + np.minimum(30.0, 0.8 * over**2 + 0.5 * deep_in**2)
                            + np.where(after_hit[q], deep[h, kk[q]], 0.0),
                            shot[q] + h, par[q])
             q = np.where(self.lab_dead[src] & (h < len(self.pids)) & ok[h, kk])[0]
@@ -852,10 +865,15 @@ class _Refiner:
         if end is not None:
             self.ev.append((end, "end", -1))
         self.n = len(self.ev)
+        f, kind, lab = self.ev[0]
+        self.served = kind == "hit" and (lab % dec.H >= len(dec.pids) or dec._at_baseline(lab % dec.H, f))
         fr = np.array([a[0] for a in self.ev])
         self.obs = dec._vis[(dec._vis >= fr[0]) & (dec._vis <= fr[-1])]
         self.uv, self.tobs, self.sig, self.P = dec.traj[self.obs], dec.when[self.obs] / self.fps, dec.sig[self.obs], dec.Pf[self.obs]
         self.t0 = fr / self.fps
+        r = np.searchsorted(dec._vis, fr)  # 事件的時刻有多不確定（幀）：看不到球的空檔裡，可能是其中任何一刻
+        gap = np.where(r > 0, dec._vis[np.minimum(r, len(dec._vis) - 1)] - dec._vis[np.maximum(r - 1, 0)], 2 * (dec._vis[0] - fr))
+        self.tsd = np.hypot(1.2, 0.29 * np.where(np.isin(fr, dec._vis), 0, gap))
         self.X = np.zeros((self.n, _NV))
         for i, (f, kind, lab) in enumerate(self.ev):
             nv = dec._nv[f]
@@ -933,7 +951,7 @@ class _Refiner:
     def _knot_res(self, i, A, B, C):
         """事件點 i 的先驗殘差 (..., R)（A、C 是前後事件點，可能為 None）。"""
         _, kind, lab = self.ev[i]
-        r = [((B[..., 3] - self.t0[i]) * self.fps / 1.2)[..., None], B[..., 4:6] / self.d.cfg.spin_sd]
+        r = [((B[..., 3] - self.t0[i]) * self.fps / self.tsd[i])[..., None], B[..., 4:6] / self.d.cfg.spin_sd]
         if kind == "bounce":
             r.append(B[..., 2:3] / 0.05)
             if A is not None and C is not None:
@@ -949,6 +967,9 @@ class _Refiner:
             r.append((B[..., :3] - mu[:3]) * w[:3])
             over = NET_Y - 1.0 - B[..., 1:2] if self.d.lab_side[lab] == 0 else B[..., 1:2] - NET_Y - 1.0
             r.append(1.25 * np.maximum(over, 0.0))
+            r.append(np.minimum(B[..., 2:3] - _LOW, 0.0) / 0.15)
+            if i == 0 and self.served:  # 發球者站在底線後面
+                r.append(np.maximum(COURT_LENGTH - 0.5 - B[..., 1:2] if self.d.lab_side[lab] == 0 else B[..., 1:2] - 0.5, 0.0) / 0.7)
             if C is not None:
                 r.append((self.v_out(B, C, i) - mu[3:]) * w[3:])
         elif kind in ("catch", "tap"):
