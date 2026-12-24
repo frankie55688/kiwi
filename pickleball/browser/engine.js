@@ -45,7 +45,7 @@ async function boot() {
     prepare: (...a) => film.prepare(...a),
     seek: (a, b, only) => film.seek(a, b, only ? new Set(JSON.parse(only)) : null),
     at: (times) => film.at(JSON.parse(times)),
-    next: (...at) => film.next(cv, py._module, ...at),
+    next: (...at) => film.next(cv, py._module, ...at), full: (ptr) => film.full(cv, py._module, ptr),
     watch: (on) => { film.live = on; },
     hear: (a, b) => film.hear(a, b, decode), sound: (ptr, n) => film.sound(py._module, ptr, n),
     keep: () => { const s = film.take(); if (s) held.set(film.t, s); },

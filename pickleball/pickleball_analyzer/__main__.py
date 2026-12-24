@@ -78,7 +78,7 @@ def cmd_analyze(a):
                 print("找回合中…")
             clip, found = survey(a.video, a.out, start, **get, always=bool(a.rally), know=lambda title, n: note({"long": n, "title": title}))
         if found and a.rally == "all":
-            return _whole(a, clip, found, get, court=court, detector=a.detector, names=names, focal=a.focal, fps=a.fps, annotate=a.annotate)
+            return _whole(a, clip, found, get, court=court, detector=a.detector, names=names, focal=a.focal, fps=a.fps, annotate=a.annotate, skeletons=a.animation)
         if found and not a.rally:  # 給網頁服務：太長了，先問要哪一段
             return note({"choose": {"file": clip.path, "full": clip.full, "length": found.length, "rallies": found.rallies, "deaf": found.deaf, "at": found.at}})
         if found:
@@ -94,7 +94,7 @@ def cmd_analyze(a):
         note({"file": clip.path, "title": clip.title, "cut": [clip.start, clip.end]})
         res = analyze(clip.path, court=court, out_dir=a.out, detector=a.detector, names=names, start=clip.start, end=clip.end,
                       title=a.title or clip.title or "匹克球回放", annotate=a.annotate, focal=a.focal, fps=a.fps,
-                      track_cache=a.track_cache, rally_scoring=a.rally_scoring, known=_known(a.known), **tell)
+                      track_cache=a.track_cache, rally_scoring=a.rally_scoring, known=_known(a.known), skeletons=a.animation, **tell)
     except FetchError as e:
         sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail and not a.progress else str(e))
     except (RuntimeError, ValueError) as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
@@ -234,7 +234,7 @@ def cmd_synth(a):
 def cmd_viewer(a):
     from .viewer import write_viewer
 
-    with open(a.replay) as f:
+    with open(a.replay, encoding="utf-8") as f:
         write_viewer(json.load(f), a.out)
     print(f"已輸出 {a.out}")
 
@@ -283,6 +283,7 @@ def main(argv=None):
     s.add_argument("--names", help="球員名字（近左,近右,遠左,遠右），以逗號分隔")
     s.add_argument("--title")
     s.add_argument("--annotate", action="store_true", help="輸出標註影片 annotated.mp4")
+    s.add_argument("--animation", action=argparse.BooleanOptionalAction, default=True, help="要不要做 3D 動畫；--no-animation 只要影片和數據，快很多")
     s.add_argument("--focal", type=float, help="焦距（像素）；預設由球場自動推算")
     s.add_argument("--rally-scoring", action="store_true", help="每球得分制（預設為發球方得分制）")
     s.add_argument("--fps", type=float, help="強制指定幀率（預設由時間戳推算）")

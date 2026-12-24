@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 numpy>=1.26
 opencv-python-headless>=4.10
 # 選用（沒裝也能跑，只是真人影片的球員辨識會差很多、也不能貼連結）：

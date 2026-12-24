@@ -22,7 +22,7 @@ SOURCE_FPS = (23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60, 100, 119.88,
 @dataclass
 class VideoInfo:
     path: str
-    fps: float  # 時間格的頻率（片源的真實幀率）
+    fps: float  # 片源的真實幀率（重複幀不算）
     size: tuple[int, int]  # 分析用的影像大小（可能比原始影片小）
     scale: float  # 分析用影像 / 原始影像
     count: int  # 容器裡的幀數（估計值）
@@ -36,6 +36,7 @@ class VideoInfo:
     start_s: float = 0.0  # 時間格 0 是檔案的第幾秒
     gain: float = 1.0  # 補曝光：亮度乘幾倍
     end_s: float | None = None  # 只看到檔案的第幾秒；None = 到底，或是沒有時間戳、只能數張數
+    skip: int = 1  # 每幾張看一張，見 pace()
 
     def prepare(self, f: np.ndarray) -> np.ndarray:
         """原始影片的一幀 → 分析用的影像（裁掉黑邊、縮放、補曝光）。"""
@@ -52,7 +53,17 @@ class VideoInfo:
     @property
     def n(self) -> int:
         """時間格總數（估計值）。"""
-        return int(np.ceil(self.count * self.ratio))
+        return int(np.ceil(self.count * self.ratio / self.skip))
+
+    @property
+    def rate(self) -> float:
+        """時間格的頻率：每秒分析幾張。"""
+        return self.fps / self.skip
+
+
+def pace(fps: float) -> int:
+    """每幾張看一張就夠了：每秒看 25～30 張。球的飛行只有幾個未知數，實測 50 fps 只看一半，每一拍是誰打的、什麼球都一樣，球速差 1～2 km/h，時間卻省一半。"""
+    return max(1, int(round(fps / 30)))
 
 
 def _open(path: str, first: int = 0) -> cv2.VideoCapture:
@@ -122,9 +133,14 @@ class Look:
     def __init__(self):
         self.ts, self.change, self.dark, self.white = [], [], [], []
 
-    def add(self, f: np.ndarray, change: float | None, seconds: float):
+    @property
+    def wants(self) -> bool:
+        """下一張要不要看畫面。其他的只看時間戳和變化。"""
+        return len(self.ts) % 48 == 0
+
+    def add(self, f: np.ndarray | None, change: float | None, seconds: float):
         """change：Motion 的結果；seconds：時間戳。"""
-        if len(self.ts) % 48 == 0:
+        if self.wants:
             g = f.max(2)
             self.dark.append((np.percentile(g[::4], 97, axis=0) < 26, np.percentile(g[:, ::4], 97, axis=1) < 26))
             self.white.append(float(np.percentile(g[::4, ::4], 99.5)))
@@ -146,6 +162,7 @@ def spread(count: int, nominal: float, windows: int = 3, seconds: float = 4.0) -
 def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, nominal: float, first: int = 0, end: float | None = None,
              fps: float | None = None, max_width: int = 1920) -> VideoInfo:
     """由幾小段畫面判斷幀率、重複幀的節奏、黑邊。count：要分析幾幀；end：只看到第幾秒。"""
+    head = next((q.ts[0] for q in looks if q.ts), 0.0)  # 影片從第幾秒開始。要在丟掉太短的片段之前看：螢幕錄影的第一格常常停住一下，最前面那段只讀得到一格
     looks = [q for q in looks if len(q.ts) > 2]
     if not looks:
         raise RuntimeError("影片太短或無法讀取")
@@ -172,8 +189,8 @@ def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, 
     W, H = (crop[2] - crop[0], crop[3] - crop[1]) if crop else source
     scale = min(1.0, max_width / max(W, H))
     return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, max(count, len(real)) if end is None else count, float(file_fps),
-                     float(ratio), change, timed, first, crop, tuple(source), float(ts[0]) if timed else first / nominal,
-                     1.0 if white >= DIM else min(BRIGHT / white, 3.5), end if timed else None)
+                     float(ratio), change, timed, first, crop, tuple(source), float(head) if timed else first / nominal,
+                     1.0 if white >= DIM else min(BRIGHT / white, 3.5), end if timed else None, pace(src))
 
 
 def _index(cap: cv2.VideoCapture, seconds: float, nominal: float, count: int) -> int:
@@ -254,6 +271,8 @@ class Timeline:
         self.where: dict[int, np.ndarray] = {}  # 畫面突然大變的時間格 → 變的是哪些地方（changed）
         self.recent, self.real, self.was = deque(maxlen=8), 0.0, False  # 最近幾張各差多少；上一張真的新畫面差多少；上一張是不是重複幀
         self.small = None  # 上一張的縮圖
+        self.slot, self.fresh = -1, False  # 最近一個時間格；那之後有沒有新的畫面
+        self.hole, self.late = -9, False  # 最近空著的時間格；最近看的那一張是不是比時間格晚
 
     def _same(self, change: float | None, usual: float) -> bool:
         """這一張只是把上一張再放一次。壓縮過的影片，重複幀也會有一點雜訊，所以還要和最近的動作比：比平常、也比上一張新畫面小很多，而且不會連續兩張（可能是動作真的變小）。"""
@@ -264,7 +283,7 @@ class Timeline:
         return self.was
 
     def place(self, change: float | None, seconds: float, small: np.ndarray | None = None) -> tuple[int, bool] | None:
-        """→ (時間格編號, 是否為重複幀)；None = 內容和上一張相同，不用分析。change：和上一張差多少（Motion）；seconds：這一幀的時間戳；small：分析範圍的縮圖。"""
+        """→ (時間格編號, 是否為重複幀)；None = 不用分析：內容和上一張相同，或是這個時間格已經有了（或要空著）。change：和上一張差多少（Motion）；seconds：這一幀的時間戳；small：分析範圍的縮圖。"""
         info, before = self.info, self.small
         self.i += 1
         q = sorted(self.recent, reverse=True)
@@ -288,16 +307,26 @@ class Timeline:
             g = max(int(round((seconds - self.t0) * info.fps)), self.last + 1)
         else:
             g = self.i
-        self.last = g
+        self.last, s = g, g // info.skip
         if change is not None and not dup:
-            self.moved[g] = change
+            at = -(-g // info.skip)  # 沒看的那幾張之間變了多少，算在下一個時間格上
+            self.moved[at] = max(change, self.moved.get(at, 0.0))
             if sudden and small is not None and before is not None:
-                self.where[g] = changed(before, small)
-        return g, dup
+                self.where[at] = changed(before, small)
+        self.fresh |= not dup
+        if s == self.slot or s == self.hole:
+            return None
+        late = g % info.skip > 0
+        if late and not self.late and s - 1 != self.hole:  # 該看的那一張掉了：這一格空著。拿晚一點的來頂替，時間會差，球速就不準
+            self.hole = s
+            return None
+        self.late = late  # 連續兩格都這樣，是幀率變低了（手機在暗處），之後每一張都一樣晚，那就沒關係
+        self.slot, dup, self.fresh = s, not self.fresh, False
+        return s, dup
 
 
 def frames(info: VideoInfo, line: Timeline | None = None):
-    """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.fps。line：想在讀完之後看 Timeline 記下的東西，就自己給一個。"""
+    """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.rate。line：想在讀完之後看 Timeline 記下的東西，就自己給一個。"""
     cap, line, moved, k = _open(info.path, info.first), line or Timeline(info), Motion(), 0
     whole = info.first + info.count >= int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     while whole or info.end_s or line.i + 1 < info.count:

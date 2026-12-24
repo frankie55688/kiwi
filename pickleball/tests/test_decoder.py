@@ -6,7 +6,7 @@ import pytest
 
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
-from pickleball_analyzer.decoder import _Refiner
+from pickleball_analyzer.decoder import _NV, _Refiner, _solve_chain
 from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
@@ -158,3 +158,16 @@ def test_the_timing_search_walks_all_the_way_down(monkeypatch, truth):
     traj, cam, feet = np.zeros((200, 2)), np.repeat([0, 1], 100), {1: np.tile([10.0, 40.0], (200, 1))}
     got = sync.by_play(np.zeros((2, 3, 4)), traj, cam, feet, 50.0, np.ones(2), 0, 1, workers=1)
     assert got[0] == (truth if truth != -40 else 0)  # 超出合理範圍的不採用
+
+
+@pytest.mark.parametrize("n", [2, 4, 5, 9, 44])
+def test_the_chain_solver_gives_the_same_answer(n):
+    """每個事件只和前後兩個有關：逐塊消去要和整個矩陣一起解的答案一樣。"""
+    rng, H = np.random.default_rng(n), np.zeros((n * _NV, n * _NV))
+    for i in range(n):
+        q = slice(max(0, i - 1) * _NV, min(n, i + 2) * _NV)
+        J = rng.normal(size=(30, q.stop - q.start))
+        H[q, q] += J.T @ J
+    H[3, 3] += 1e8  # 起點的時刻固定
+    g = rng.normal(size=n * _NV)
+    assert np.allclose(_solve_chain(H, g), np.linalg.solve(H, g), atol=1e-9)

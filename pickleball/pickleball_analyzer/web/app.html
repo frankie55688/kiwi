@@ -74,6 +74,7 @@ input::placeholder{color:#64798f}
 .said{display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:14px;padding:4px 2px 0}.said b{color:var(--ink);font-weight:600}
 .span{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
 .span .in input{height:46px}
+.also{display:flex;gap:12px;align-items:center;margin-top:16px;cursor:pointer}.also input{width:22px;height:22px;accent-color:var(--ball);flex:none}.also small{display:block;color:var(--mute);font-size:14px}
 .go{display:block;width:100%;height:54px;margin-top:16px;border-radius:9px;background:var(--ball);color:#141b00;font-weight:700;font-size:18px;transition:transform .1s,filter .15s}
 .go:hover{filter:brightness(1.07)}.go:active{transform:scale(.985)}.go:disabled{filter:saturate(.25) brightness(.7);cursor:default}
 .lnk{color:var(--mute);font-size:14px;min-height:44px;padding:0 4px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--dim)}.lnk:hover{color:var(--ink)}
@@ -122,6 +123,7 @@ details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin
       <button type="button" class="lnk" id="other">換一支影片</button></div>
     <details id="part"><summary>只分析其中一段</summary><div class="span" style="margin-top:4px"><div><label class="t" for="a">從</label><div class="in"><input id="a" inputmode="numeric" placeholder="1:20" autocomplete="off"></div></div><div><label class="t" for="b">到</label><div class="in"><input id="b" inputmode="numeric" placeholder="1:50" autocomplete="off"></div></div></div></details>
     <p class="bad" id="err" role="alert" hidden></p>
+    <label class="also"><input type="checkbox" id="anim"><span>也做 3D 動畫<small>時間大約要兩倍；不做也有完整的影片和數據</small></span></label>
     <button class="go" id="go">開始分析</button>
   </form></div>
   <div id="right">
@@ -204,14 +206,14 @@ async function strip(src, dur, ratio) {
 $("#form").onsubmit = async (e) => {
   e.preventDefault(); if (busy) return; fail(); const go = $("#go"); busy = go.disabled = true;
   try {
-    if (file) await upload(go); else { if (!$("#url").value.trim()) { $("#url").focus(); throw new Error("先貼上影片連結，或選一支影片。"); } go.textContent = "加入中…"; await api("/api/jobs", { url: $("#url").value, start: $("#a").value, end: $("#b").value }); $("#url").value = ""; }
+    if (file) await upload(go); else { if (!$("#url").value.trim()) { $("#url").focus(); throw new Error("先貼上影片連結，或選一支影片。"); } go.textContent = "加入中…"; await api("/api/jobs", { url: $("#url").value, start: $("#a").value, end: $("#b").value, anim: $("#anim").checked }); $("#url").value = ""; }
     drop(); $("#a").value = $("#b").value = ""; await refresh(); $("#now").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (x) { fail(x); }
   busy = go.disabled = false; label();
 };
 function upload(go) {
   return new Promise((res, rej) => {
-    const x = new XMLHttpRequest(), all = !trim || (trim.a < 0.05 && trim.b > trim.n - 0.05); x.open("POST", "/api/upload"); x.setRequestHeader("X-App", "pickle.replay"); x.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    const x = new XMLHttpRequest(), all = !trim || (trim.a < 0.05 && trim.b > trim.n - 0.05); x.open("POST", "/api/upload"); x.setRequestHeader("X-App", "pickle.replay"); x.setRequestHeader("X-File-Name", encodeURIComponent(file.name)); if ($("#anim").checked) x.setRequestHeader("X-Anim", "1");
     if (!all) { x.setRequestHeader("X-Start", trim.a.toFixed(2)); x.setRequestHeader("X-End", trim.b.toFixed(2)); }
     x.upload.onprogress = (e) => { go.textContent = e.lengthComputable ? `上傳中 ${Math.round((100 * e.loaded) / e.total)}%` : "上傳中…"; };
     x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status < 300 ? res(d) : rej(new Error(d.error || "上傳失敗，請再試一次。")); }; x.onerror = () => rej(new Error("上傳中斷了。請確認手機和電腦連著同一個 Wi-Fi，再試一次。")); x.send(file);

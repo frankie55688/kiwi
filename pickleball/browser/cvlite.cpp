@@ -420,6 +420,71 @@ void film(const Mat& raw, Mat& out) {
   else f->copyTo(out);
 }
 
+// = ball._grow：每個候選接在前面哪個節點後面，總分最高。cand：[幀, x, y, 分數]，照幀的順序；clock：真正經過的幀數
+// → nodes：[x, y, 總分, 第幾個候選, 前一節點]；idle：到每一幀為止 [最好的總分, 它的節點]
+void grow(const Mat& cand, const Mat& clock, Mat& nodes, Mat& idle) {
+  struct Node { double x, y, vx, vy, s, t; int c, from; };
+  const double start = P[0], sa = P[1], vmax = P[2], gap = P[3], turn = P[4], miss = P[5];
+  const int n = clock.rows, beam = I(6), rows = cand.rows;
+  const double *T = clock.ptr<double>(), *C = cand.ptr<double>();
+  std::vector<Node> all;
+  std::vector<int> ptr(n + 1, 0);
+  std::vector<std::pair<double, int>> top;
+  idle.create(n + 1, 2, CV_64F);
+  double* D = idle.ptr<double>();
+  D[0] = 0, D[1] = -1;
+  for (int f = 0, q = 0; f < n; f++) {
+    double best = D[2 * f], node = D[2 * f + 1];
+    const double pass = best - start - 4;
+    int e = q, f0 = f;
+    while (e < rows && C[4 * e] == f) e++;
+    while (f0 > 0 && T[f] - T[f0 - 1] <= gap) f0--;
+    const int a = ptr[f0], b = ptr[f];
+    double most = best, who = node;
+    auto add = [&](const Node& v) {
+      if (v.s > most) most = v.s, who = double(all.size());
+      all.push_back(v);
+    };
+    for (int c = q; c < e; c++) {
+      const double s = best - start + C[4 * c + 3];
+      if (s > pass) add({C[4 * c + 1], C[4 * c + 2], NAN, NAN, s, T[f], c, -2 - int(node)});
+    }
+    for (int c = q; c < e && b > a; c++) {
+      const double x = C[4 * c + 1], y = C[4 * c + 2], sc = C[4 * c + 3];
+      top.clear();
+      for (int j = a; j < b; j++) {
+        const Node& p = all[j];
+        const double dt = T[f] - p.t, most_ = p.s + sc - miss * (dt - 1);
+        if (most_ <= pass || (int(top.size()) == beam && most_ <= top.front().first)) continue;  // 就算一點都不用轉彎也不夠好
+        const double vx = (x - p.x) / dt, vy = (y - p.y) / dt, v = std::hypot(vx, vy);
+        if (v > vmax) continue;
+        double acc2;
+        if (std::isnan(p.vx)) acc2 = v / (0.5 * vmax), acc2 *= acc2;
+        else {
+          const double ax = vx - p.vx, ay = vy - p.vy, w = sa * std::sqrt(1 + 1.5 / dt);
+          acc2 = (ax * ax + ay * ay) / (w * w);
+        }
+        const double s = most_ - turn * (1 - std::exp(-0.5 * acc2 / turn));
+        if (s <= pass || (int(top.size()) == beam && s <= top.front().first)) continue;
+        const auto worse = [](const std::pair<double, int>& u, const std::pair<double, int>& w) { return u.first > w.first; };  // 堆積的最前面是目前最差的
+        if (int(top.size()) == beam) std::pop_heap(top.begin(), top.end(), worse), top.pop_back();
+        top.push_back({s, j}), std::push_heap(top.begin(), top.end(), worse);
+      }
+      for (const auto& t : top) {
+        const Node p = all[t.second];
+        const double dt = T[f] - p.t;
+        add({x, y, (x - p.x) / dt, (y - p.y) / dt, t.first, T[f], c, t.second});
+      }
+    }
+    ptr[f + 1] = int(all.size());
+    D[2 * f + 2] = most, D[2 * f + 3] = who;
+    q = e;
+  }
+  nodes.create(int(all.size()), 5, CV_64F);
+  double* N = nodes.ptr<double>();
+  for (const Node& v : all) *N++ = v.x, *N++ = v.y, *N++ = v.s, *N++ = v.c, *N++ = v.from;
+}
+
 // 縮圖，以及它和上一張差多少（明顯變化的像素數；−1 = 沒有上一張）
 void glance(const Mat& frame, int k, bool fresh, Mat& small) {
   static Mat last, d;
@@ -480,13 +545,18 @@ void run(int op, int n) {
     case 35: setRNGSeed(I(0)); return;
     case 36: nearest(a, b, o); return put(o);
     case 37: differ(a, b, o); return put(o);
-    case 38:  // 「和上一張差多少」用補曝光之前的畫面算，和 video.py 一樣
-      film(a, o), glance(o, I(8), I(9) != 0, o2);
-      if (P[11] > 1) o.convertTo(o, -1, P[11]), o2.convertTo(o2, -1, P[11]);
-      put(o); return put(o2);
+    case 38:  // 縮圖，以及和上一張差多少（用補曝光之前的畫面算，和 video.py 一樣）。輸出大小給縮圖的大小
+      film(a, o), glance(o, 1, I(9) != 0, o2);
+      if (P[11] > 1) o2.convertTo(o2, -1, P[11]);
+      return put(o2);
+    case 43:  // 分析用的整張畫面
+      film(a, o);
+      if (P[11] > 1) o.convertTo(o, -1, P[11]);
+      return put(o);
     case 39: find_ball(a, b, o); return put(o);
     case 40: find_moving(a, b, c, d, in(4), o); return put(o);
     case 41: median(a, o); return put(o);
+    case 42: { Mat idle; grow(a, b, o, idle); put(o); return put(idle); }
     default: CV_Error(Error::StsNotImplemented, "unknown function");
   }
 }

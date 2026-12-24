@@ -1,10 +1,13 @@
 // 打包瀏覽器版 → dist/（一個靜態網站，不需要伺服器程式）。
 //
-//   npm install && ./build_cv.sh && node build.mjs [--models 資料夾] [--numpy numpy.whl] [--cv 資料夾] [--demo 結果.json] [--out dist]
+//   npm install && ./build_cv.sh && node build.mjs [--app] [--models 資料夾] [--numpy numpy.whl] [--cv 資料夾] [--demo 結果.json] [--out dist]
+//
+// --app：做成可以「加入主畫面」的 App（圖示、全螢幕、離線可用）。要放在自己的 https 網址上才有作用。
 //
 // Python 原始碼（標準函式庫只取用得到的模組）放進 python.json；NumPy 的編譯模組本來就是 WebAssembly；
 // 模型權重放在 .wasm 檔的自訂區段裡，這樣任何靜態網頁空間都能放。
 import { execFileSync } from "child_process";
+import { createHash } from "crypto";
 import { build } from "esbuild";
 import fs from "fs";
 import { createRequire } from "module";
@@ -106,6 +109,14 @@ const libs = inNumpy.filter((f) => f.endsWith(".so"));
 put("python.json", JSON.stringify({ stdlib: text(std, [...inZip.filter((f) => std[f]), ...extra]), files: { ...text(files, Object.keys(files)), ...text(wheel, inNumpy.filter((f) => f.endsWith(".py"))) }, lock: { info: JSON.parse(fs.readFileSync(path.join(pyodide, "pyodide-lock.json"))).info, packages: {} } }));
 libs.forEach((f, i) => put(`numpy${i}.wasm`, wheel[f]));
 put("files.json", JSON.stringify({ numpy: libs.map((f, i) => [`numpy${i}.wasm`, f]) }));
+if (process.argv.includes("--app")) { // 4. 加入主畫面的 App
+  for (const f of ["icon-192.png", "icon-512.png", "mask-512.png", "apple-180.png"]) copy(path.join(HERE, "icons", f));
+  put("app.webmanifest", JSON.stringify({ id: "./", name: "匹克球影片分析", short_name: "匹克球分析", lang: "zh-Hant", start_url: "./", scope: "./", display: "standalone", orientation: "any", background_color: "#060e1a", theme_color: "#060e1a", icons: [["icon-192.png", "192x192", "any"], ["icon-512.png", "512x512", "any"], ["mask-512.png", "512x512", "maskable"]].map(([src, sizes, purpose]) => ({ src, sizes, purpose, type: "image/png" })) }));
+  const page = path.join(OUT, "index.html"), head = `<link rel="manifest" href="app.webmanifest">\n<link rel="apple-touch-icon" href="apple-180.png">\n<meta name="mobile-web-app-capable" content="yes">\n<meta name="apple-mobile-web-app-capable" content="yes">\n<meta name="apple-mobile-web-app-title" content="匹克球分析">\n<meta name="apple-mobile-web-app-status-bar-style" content="black">\n</head>`;
+  fs.writeFileSync(page, fs.readFileSync(page, "utf8").replace("</head>", head).replace("</body>", `<script>navigator.serviceWorker?.register("sw.js").catch(() => {})</script>\n</body>`));
+  const hash = (f) => createHash("sha256").update(fs.readFileSync(path.join(OUT, f))).digest("hex").slice(0, 12), all = Object.fromEntries(fs.readdirSync(OUT).filter((f) => f !== "sw.js").sort().map((f) => [f, hash(f)]));
+  put("sw.js", fs.readFileSync(path.join(HERE, "sw.js"), "utf8").replace("{} /* build.mjs 填 */", JSON.stringify(all)));
+}
 const sizes = fs.readdirSync(OUT).map((f) => [f, fs.statSync(path.join(OUT, f)).size]).sort((a, b) => b[1] - a[1]);
 for (const [f, n] of sizes) console.log(f.padEnd(30), (n / 1e6).toFixed(2), "MB");
 console.log("共", (sizes.reduce((a, [, n]) => a + n, 0) / 1e6).toFixed(1), "MB,", sizes.length, "個檔案");

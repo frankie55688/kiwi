@@ -847,6 +847,24 @@ _EPS = np.array([1e-3, 1e-3, 1e-3, 1e-4, 1e-4, 1e-4])  # 數值微分步長 (x, 
 _NV = len(_EPS)
 
 
+def _solve_chain(H, g):
+    """= np.linalg.solve(H, g)。每個事件只和前後兩個事件有關，所以 H 只有對角線附近有值：兩個事件一塊，逐塊消去就好，不必當成滿的矩陣解。"""
+    m, n = 2 * _NV, len(g)
+    if n <= 2 * m:
+        return np.linalg.solve(H, g)
+    at = [slice(q, min(q + m, n)) for q in range(0, n, m)]
+    D, y, out = H[at[0], at[0]], g[at[0]], np.empty(n)
+    keep = []  # 每一塊消去之後：D⁻¹ × 右邊那一塊、D⁻¹ y
+    for a, b in zip(at, at[1:]):
+        q = np.linalg.solve(D, np.column_stack([H[a, b], y]))
+        keep.append((q[:, :-1], q[:, -1]))
+        D, y = H[b, b] - H[b, a] @ q[:, :-1], g[b] - H[b, a] @ q[:, -1]
+    x = out[at[-1]] = np.linalg.solve(D, y)
+    for a, (U, z) in zip(at[-2::-1], keep[::-1]):
+        x = out[a] = z - U @ x
+    return out
+
+
 class _Refiner:
     """以事件點 (x, y, z, t, 升力, 側力) 為參數的非線性最小平方；後兩個屬於「從這一點出發的那一段」。
 
@@ -939,16 +957,25 @@ class _Refiner:
 
     def _net(self, A, B, i):
         """過網瞬間的 (z, x)。"""
-        lo, hi, up = A[..., 3], B[..., 3], (B[..., 1] > A[..., 1])[..., None]
-        for _ in range(4):  # 每輪取樣 9 點，線性內插出穿越網子平面的時刻
-            t = lo[..., None] + (hi - lo)[..., None] * np.linspace(0, 1, 9)
-            X = self._pos(A, B, i, t)
-            j = np.clip(((X[..., 1] < NET_Y) == up).sum(-1) - 1, 0, 7)[..., None]
-            lo, hi = np.take_along_axis(t, j, -1)[..., 0], np.take_along_axis(t, j + 1, -1)[..., 0]
-        a, b = (np.take_along_axis(X, k[..., None], -2)[..., 0, :] for k in (j, j + 1))
-        f = np.clip((NET_Y - a[..., 1]) / (b[..., 1] - a[..., 1] + 1e-12), 0, 1)[..., None]
-        q = a + f * (b - a)
-        return q[..., 2], q[..., 0]
+        v0, acc, up = self._v0(A, B, i), self._acc(A, B), (B[..., 1] > A[..., 1])[..., None]
+        T = np.maximum(B[..., 3] - A[..., 3], 1e-3)[..., None]
+
+        def at(dt, c):  # 只算第 c 個座標
+            b, h, _ = drag_basis(dt, self.kap[i])
+            q = np.clip(dt / T, 0.0, 1.0) * (len(_U) - 1)
+            k = np.minimum(q.astype(int), len(_U) - 2)
+            d = self.dx[i, :, c]
+            return A[..., c, None] + b * v0[..., c, None] + h * acc[..., c, None] + d[k] + (d[k + 1] - d[k]) * (q - k)
+
+        lo, step = np.zeros_like(T), T / 8
+        for _ in range(3):  # 每輪取樣 9 點，找出穿越網子平面的那一格
+            t = lo + step * np.arange(9)
+            y = at(t, 1)
+            j = np.clip(((y < NET_Y) == up).sum(-1) - 1, 0, 7)[..., None]
+            lo, step = np.take_along_axis(t, j, -1), step / 8
+        a, b = np.take_along_axis(y, j, -1), np.take_along_axis(y, j + 1, -1)
+        t = lo + 8 * step * np.clip((NET_Y - a) / (b - a + 1e-12), 0, 1)
+        return at(t, 2)[..., 0], at(t, 0)[..., 0]
 
     def _knot_res(self, i, A, B, C):
         """事件點 i 的先驗殘差 (..., R)（A、C 是前後事件點，可能為 None）。"""
@@ -1074,7 +1101,7 @@ class _Refiner:
             self._linearize()
             cost, H, g = self._system(self.X)
             for _ in range(5):
-                step = -np.linalg.solve(H + lam * np.diag(np.diag(H) + 1e-6), g).reshape(self.n, _NV)
+                step = -_solve_chain(H + lam * np.diag(np.diag(H) + 1e-6), g).reshape(self.n, _NV)
                 step[:, 3] = np.clip(step[:, 3], -0.4 / self.fps, 0.4 / self.fps)
                 step[:, :3] = np.clip(step[:, :3], -6, 6)
                 X2 = self.X + step

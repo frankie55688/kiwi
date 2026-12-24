@@ -337,12 +337,11 @@ def _chain(ends: np.ndarray, weight: np.ndarray, vmax: float, cfg: LinkConfig) -
     return keep
 
 
-def _link(cands, score, fps, max_speed_px, cfg, skip) -> tuple[np.ndarray, np.ndarray]:
-    """→ (每幀選中的候選, 其中哪幾幀屬於不可能的段落)"""
+def _grow(cands, score, clock, skip, sa, vmax, cfg):
+    """每個候選接在前面哪個節點後面，總分最高。→ 節點的 (位置, 分數, 候選, 幀, 前一節點)、到每一幀為止最好的總分與它的節點。
+
+    clock：真正經過的幀數；sa：每幀速度通常變多少；vmax：每幀最多移動多遠。手機版換成 C++（browser/fast.py）。"""
     n = len(cands)
-    skip = np.zeros(n, bool) if skip is None else skip
-    clock = np.cumsum(~skip)  # 真正經過的（不重複）幀數
-    sa, vmax = cfg.accel_px * (30.0 / fps) ** 2 + 1.2, max_speed_px * 30.0 / fps
     P, V, S, K, F, PAR = ([] for _ in range(6))  # 節點：位置、速度、分數、候選、幀、前一節點
     ptr, idle, idle_node = np.zeros(n + 1, int), np.zeros(n + 1), np.full(n + 1, -1)
     total = 0
@@ -384,10 +383,20 @@ def _link(cands, score, fps, max_speed_px, cfg, skip) -> tuple[np.ndarray, np.nd
         ptr[f + 1] = ptr[f] + len(p)
         if len(tot) and tot.max() > idle[f + 1]:
             idle[f + 1], idle_node[f + 1] = tot.max(), ptr[f] + int(np.argmax(tot))
-    out = np.full(n, -1)
-    if ptr[-1] == 0:
-        return out, np.zeros(0, int)
     P, S, K, F, PAR = (np.concatenate(q) for q in (P, S, K, F, PAR))
+    return P, S, K, F, PAR, idle, idle_node
+
+
+def _link(cands, score, fps, max_speed_px, cfg, skip) -> tuple[np.ndarray, np.ndarray]:
+    """→ (每幀選中的候選, 其中哪幾幀屬於不可能的段落)"""
+    n = len(cands)
+    skip = np.zeros(n, bool) if skip is None else skip
+    clock = np.cumsum(~skip)  # 真正經過的（不重複）幀數
+    sa, vmax = cfg.accel_px * (30.0 / fps) ** 2 + 1.2, max_speed_px * 30.0 / fps
+    P, S, K, F, PAR, idle, idle_node = _grow(cands, score, clock, skip, sa, vmax, cfg)
+    out = np.full(n, -1)
+    if len(S) == 0:
+        return out, np.zeros(0, int)
     node, tracks = idle_node[n], []
     while node >= 0:
         t = [node]

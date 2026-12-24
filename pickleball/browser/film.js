@@ -3,7 +3,7 @@ import { ALL_FORMATS, AudioSampleSink, BlobSource, BufferTarget, EncodedAudioPac
 
 const HDR = { hlg: 1, "arib-std-b67": 1, pq: 2, smpte2084: 2, "smpte-st-2084": 2 };
 const CODE = { I420: 101, I420A: 101, NV12: 91, RGBA: 3, RGBX: 3, BGRA: 1, BGRX: 1 }; // OpenCV 的色彩轉換編號
-const U8 = 0, U8x4 = 24, FILM = 38;
+const U8 = 0, U8x4 = 24, FILM = 38, FULL = 43;
 
 export class Film {
   static async open(file) {
@@ -163,27 +163,35 @@ export class Film {
     return k || -1;
   }
 
-  // 下一幀寫進 mem.HEAPU8 的 ptr，縮圖寫進 small，info（兩個 float64）= 和上一張差多少（−1 = 沒有上一張）、有沒有預覽圖。
+  // 下一幀的縮圖寫進 mem.HEAPU8 的 small，info（兩個 float64）= 和上一張差多少（−1 = 沒有上一張）、有沒有預覽圖。
   // cv：cvlite 模組。回傳時間戳（秒），−1 = 沒有了
-  async next(cv, mem, ptr, small, info) {
+  async next(cv, mem, small, info) {
     const f = await this.ahead;
     this.drop(this.shot);
     this.shot = f?.shot || null; this.t = f?.t;
     if (!f) return -1;
+    if (this.now) this.spare = this.now.buf; // 這一張的原始資料要留到讀下一張，整張畫面用到才轉換
+    this.now = f;
     this.ahead = this.pull();
     this.ahead.catch(() => {}); // 錯誤留到下一次 next() 再丟出來
-    const size = f.buf.byteLength, at = (cv._space(size + 16) + 15) & ~15;
-    cv.HEAPU8.set(new Uint8Array(f.buf), at);
-    this.spare = f.buf;
-    cv.HEAP32.set([at, f.yuv ? (f.h * 3) / 2 : f.h, f.w, f.yuv ? U8 : U8x4], cv._in_desc() >> 2);
-    cv.HEAPF64.set([f.code, f.turn, ...f.view, this.fresh ? 1 : 0, f.full, this.gain, f.hdr], cv._params() >> 3);
+    const [, , , , w, h, k] = f.view;
+    this.turn(cv, mem, FILM, [Math.floor(w / k), Math.floor(h / k)], small);
     this.fresh = false;
-    if (cv._call(FILM, 1) !== 2) throw new Error(cv.UTF8ToString(cv._error_text()));
-    const d = cv.HEAP32.subarray(cv._out_desc() >> 2, (cv._out_desc() >> 2) + 8), heap = mem.HEAPU8;
-    heap.set(cv.HEAPU8.subarray(d[0], d[0] + d[1] * d[2] * 3), ptr);
-    heap.set(cv.HEAPU8.subarray(d[4], d[4] + d[5] * d[6] * 3), small);
     mem.HEAPF64.set([cv.HEAPF64[cv._results() >> 3], this.shot ? 1 : 0], info >> 3);
     return f.t;
+  }
+
+  // 現在這一張，整張轉成分析用的大小
+  full(cv, mem, ptr) { this.turn(cv, mem, FULL, this.now.view.slice(4, 6), ptr); }
+
+  turn(cv, mem, op, [w, h], ptr) {
+    const f = this.now, at = (cv._space(f.buf.byteLength + 16) + 15) & ~15;
+    cv.HEAPU8.set(new Uint8Array(f.buf), at);
+    cv.HEAP32.set([at, f.yuv ? (f.h * 3) / 2 : f.h, f.w, f.yuv ? U8 : U8x4], cv._in_desc() >> 2);
+    cv.HEAPF64.set([f.code, f.turn, ...f.view.slice(0, 4), w, h, 1, this.fresh ? 1 : 0, f.full, this.gain, f.hdr], cv._params() >> 3);
+    if (cv._call(op, 1) !== 1) throw new Error(cv.UTF8ToString(cv._error_text()));
+    const [from, rows, cols] = cv.HEAP32.subarray(cv._out_desc() >> 2);
+    mem.HEAPU8.set(cv.HEAPU8.subarray(from, from + rows * cols * 3), ptr);
   }
 }
 

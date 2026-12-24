@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -142,7 +143,8 @@ def annotate_video(info: VideoInfo, trk: Tracks, result: dict, out_path: str):
         uv = q[:, :2] / np.maximum(q[:, 2:3], 1e-6)
         return trk.courts[k].lens.distort(uv) if trk.courts[k].lens else uv
 
-    for i, frame, _ in frames(info):
+    for n, frame, _ in frames(replace(info, skip=1)):  # 輸出原本的每一張，不是只有分析過的
+        i = n // info.skip
         if i >= trk.n:
             break
         k = int(trk.cam[i])
@@ -151,8 +153,8 @@ def annotate_video(info: VideoInfo, trk: Tracks, result: dict, out_path: str):
             continue
         if i in trk.moves:
             frame = cv2.warpPerspective(frame, trk.moves[i].astype(float), (w, h))
-        t = i / info.fps - cams[k].get("delay_s", 0.0)  # 這個機位的畫面比回放時間晚多少
-        f = min(max(int(round(t * info.fps)), 0), trk.n - 1)
+        t = n / info.fps - cams[k].get("delay_s", 0.0)  # 這個機位的畫面比回放時間晚多少
+        f = min(max(int(round(t * info.rate)), 0), trk.n - 1)
         for a, b in court_lines():
             _path(frame, trk.courts[k].to_image(np.linspace(a, b, 24)), LINE, 1, glow=False)
         feet = {p: xy[f] for p, xy in trk.feet.items() if np.isfinite(xy[f]).all()}

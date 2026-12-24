@@ -190,14 +190,15 @@ def wear(crop: np.ndarray, lm: np.ndarray, hidden: np.ndarray) -> np.ndarray:
 class Crops:
     """決定要看哪些瞬間、裁切出每位球員，再把模型的輸出換回影像座標。"""
 
-    def __init__(self, trk, spans: list[tuple[int, int]], hz: float):
-        """spans：幀的範圍；hz：每秒看幾次。"""
+    def __init__(self, trk, spans: list[tuple[int, int]], hz: float, ask: dict[int, list[int]] | None = None):
+        """spans：幀的範圍；hz：每秒看幾次。ask：另外還要看哪幾幀的哪幾個人（見 hitter.moments）。"""
         self.trk, self.step, self.last = trk, max(1, int(round(trk.fps / hz))), -10**9
         self.want = np.zeros(trk.n, bool)
         for a, b in spans:
             self.want[max(0, a):b + 1] = True
         self.want &= trk.cam >= 0
-        self.end = int(np.where(self.want)[0][-1]) if self.want.any() else -1
+        self.ask, self.all = ask or {}, set()  # all：每個人都要看的幀
+        self.end = max(int(np.where(self.want)[0][-1]) if self.want.any() else -1, *self.ask, -1)
         self.keys = {p: np.array(sorted(k)) for p, k in trk.kps.items()}
         self.out, self.seen, self.turn = {p: [] for p in trk.boxes}, [], 0
         self.busy = {p: _near_ball(trk, b) for p, b in trk.boxes.items()}
@@ -205,16 +206,19 @@ class Crops:
 
     def needs(self, g: int) -> bool:
         """要不要看第 g 幀（要由前往後問）。"""
-        ok = g < self.trk.n and self.want[g] and not self.trk.dup[g] and g - self.last >= self.step
-        self.last = g if ok else self.last
-        return bool(ok)
+        if g >= self.trk.n or self.trk.dup[g] or self.trk.cam[g] < 0:
+            return False
+        if self.want[g] and g - self.last >= self.step:
+            self.last = g
+            self.all.add(g)
+        return g in self.all or g in self.ask
 
     def of(self, g: int, frame: np.ndarray) -> tuple[list, list[np.ndarray]]:
         """第 g 幀 → (每張裁切圖是誰, 裁切圖)。離球很遠的球員只要一半的次數就夠了。"""
         trk, meta, crops, H = self.trk, [], [], self.trk.moves.get(g)
         self.turn += 1
         for p, boxes in trk.boxes.items():
-            if not np.isfinite(boxes[g, 0]) or (self.turn % 2 == 0 and not self.busy[p][g]):
+            if not np.isfinite(boxes[g, 0]) or (p not in self.ask.get(g, ()) and (g not in self.all or (self.turn % 2 == 0 and not self.busy[p][g]))):
                 continue
             kp = _keypoints(trk.kps[p], self.keys[p], g, trk.cam, int(0.25 * trk.fps)) if p in trk.kps and len(self.keys[p]) else None
             cx, cy, side, ang = crop_box(boxes[g], kp)
@@ -242,21 +246,25 @@ class Crops:
         """太小、太糊、或根本不是真人：骨架不可信。"""
         return len(self.seen) >= 200 and np.median(self.seen) < MIN_SCORE
 
+    def looks(self) -> dict[tuple[int, int], np.ndarray]:
+        """看得清楚的每一眼：(幀, 球員) → 關節在畫面上的位置。"""
+        return {} if self.hopeless else {(g, p): uv for p, v in self.out.items() for g, uv, _, s in v if s > 0.5}
+
     def result(self) -> dict[int, RawPose]:
-        rows = {p: sorted(v, key=lambda r: r[0]) for p, v in self.out.items() if len(v) >= 5}
+        rows = {} if self.hopeless else {p: sorted(v, key=lambda r: r[0]) for p, v in self.out.items() if len(v) >= 5}
         return {p: RawPose(np.array([r[0] for r in v]), np.array([r[1] for r in v], np.float32), np.array([r[2] for r in v], np.float32),
                            np.array([r[3] for r in v], np.float32), np.array(self.wear[p], np.float32).reshape(-1, 4, 3)) for p, v in rows.items()}
 
 
 def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float = 25.0, kind: str = "full", workers: int | None = None,
-           progress=None, watch=None) -> dict[int, RawPose]:
-    """在 spans（幀的範圍）裡，每秒 hz 次估計每位球員的骨架。watch(幀編號, 影像)：每處理一幀呼叫一次（給預覽用）。"""
+           progress=None, watch=None, ask: dict[int, list[int]] | None = None) -> Crops:
+    """在 spans（幀的範圍）裡，每秒 hz 次估計每位球員的骨架，加上 ask 指定的那幾眼。watch(幀編號, 影像)：每處理一幀呼叫一次（給預覽用）。"""
     from .vision import make_pool
 
     landmark_model(kind)  # 先下載好，避免每個工作行程各下載一次
-    todo = Crops(trk, spans, hz)
+    todo = Crops(trk, spans, hz, ask)
     if todo.end < 0:
-        return {}
+        return todo
     workers = workers or min(8, os.cpu_count() or 1)
     pool, jobs = make_pool(workers, (kind,), _init_net), deque()
     meta, crops = [], []
@@ -284,13 +292,13 @@ def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float =
                 meta, crops = [], []
                 collect(3 * workers)
                 if todo.hopeless:
-                    return {}
+                    break
         if crops:
             jobs.append((meta, pool.submit(_run, np.stack(crops))))
         collect(0)
     finally:
         pool.shutdown(cancel_futures=True)
-    return todo.result()
+    return todo
 
 
 # ---------------------------------------------------------------- 換算到球場座標

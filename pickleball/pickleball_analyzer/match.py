@@ -325,7 +325,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         "meta": {**{k: copy.deepcopy(v) for k, v in base.items() if k not in ("cameras", "cuts", "shown", "moves", "jumps", "sound")},
                  "title": title or base["title"], "fps": round(fps, 3), "frames": int(round(max(q["end_t"] for q in rallies) * fps)) + 1,
                  "source": {**base["source"], "start_s": 0.0}, "cameras": cams, "cuts": cuts, "shown": shown, "moves": moves if shaky else None, **({"jumps": jumps} if jumps else {}),
-                 "ball_visible": share("ball_visible"), "live_view": share("live_view"), "camera_moves": any(r["meta"].get("camera_moves") for r in parts),
+                 "ball_visible": share("ball_visible"), "live_view": share("live_view"), "camera_moves": any(r["meta"].get("camera_moves") for r in parts), "animated": all(r["meta"].get("animated", True) for r in parts),
                  "calibration": {"lines_matched": round(float(np.mean([r["meta"]["calibration"]["lines_matched"] for r in parts])), 3), "error_px": round(float(np.mean(err)), 2) if err else None},
                  "sound": {"heard": sum(s["sound_ms"] is not None for s in asked), "of": len(asked), "rest": sum(len(q["shots"]) for q in rallies) - len(asked), "chance": round(float(np.average([s["chance"] for s in heard], weights=[s["of"] for s in heard])), 3),
                            "lag_ms": int(np.median([s["lag_ms"] for s in heard]))} if heard else None,

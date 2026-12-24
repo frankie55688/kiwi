@@ -50,6 +50,43 @@ def test_source_rate_behind_repeated_frames(tmp_path):
     assert info.fps == pytest.approx(30.0, rel=0.01)
 
 
+def test_only_half_the_pictures_of_a_fast_video_are_analysed():
+    """60 fps 只看一半；時間格每 1/30 秒一格。跳過的那張和沒跳過的都算進「變了多少」。"""
+    info = video.VideoInfo("", 60.0, (1920, 1080), 1.0, 240, 60.0, change=1500.0, skip=video.pace(60.0))
+    line, got = video.Timeline(info), [i for i in range(240)]
+    seen = [(i, at) for i in got if (at := line.place(9000.0 if i == 101 else 1500.0, i / 60.0))]
+    assert info.rate == 30.0 and info.n == 120
+    assert [i for i, _ in seen] == list(range(0, 240, 2)) and [g for _, (g, _) in seen] == list(range(120))
+    assert not any(dup for _, (_, dup) in seen) and max(line.moved, key=line.moved.get) == 51  # 第 101 張才變，所以是第 51 格（第 102 張）和前一格不同
+    assert [video.pace(f) for f in (24.0, 25.0, 29.97, 50.0, 59.94, 120.0, 240.0)] == [1, 1, 1, 2, 2, 4, 8]
+
+
+def test_a_dropped_picture_leaves_its_slot_empty():
+    """該看的那一張掉了，不能拿下一張頂替：晚了 1/60 秒，球速會算錯。"""
+    info = video.VideoInfo("", 60.0, (1920, 1080), 1.0, 240, 60.0, change=1500.0, skip=2)
+    line, lost = video.Timeline(info), {20, 41, 70}
+    got = {at[0]: i for i in range(120) if i not in lost and (at := line.place(1500.0, i / 60.0))}
+    assert got == {i // 2: i for i in range(0, 120, 2) if i not in lost}
+
+
+def test_the_phone_drops_to_half_the_rate():
+    """暗處自動降到 30 fps，而且剛好都落在「不看」的那一半：還是每一格都要有，只有換節奏的那一格空著。"""
+    info = video.VideoInfo("", 60.0, (1920, 1080), 1.0, 240, 60.0, change=1500.0, skip=2)
+    line, times = video.Timeline(info), [i / 60.0 for i in range(60)] + [i / 60.0 for i in range(61, 180, 2)]
+    assert [at[0] for t in times if (at := line.place(1500.0, t))] == [g for g in range(90) if g != 30]
+
+
+def test_a_held_first_picture_does_not_move_the_start():
+    """手機螢幕錄影的第一張常常停很久，最前面那一小段只讀得到一張。影片還是從第 0 秒開始，不是從下一小段開始。"""
+    looks = []
+    for first, n in ((0.0, 1), (12.0, 60), (24.0, 60)):
+        q = video.Look()
+        for i in range(n):
+            q.add(np.full((90, 160, 3), 128, np.uint8), 1500.0, first + i / 60.0)
+        looks.append(q)
+    assert video.conclude(looks, "", (160, 90), 1600, 60.0).start_s == 0.0
+
+
 def test_a_repeated_frame_with_compression_noise_is_still_a_repeat():
     """50 fps 的片源放在 60 fps 的檔案裡。重複的那張有時會有一點點雜訊；當成新畫面的話，後面好幾張都會放錯時間格。"""
     rng = np.random.default_rng(0)

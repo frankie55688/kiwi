@@ -303,7 +303,7 @@ def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers:
         learned = [pool.submit(_learn, b, learn_gap(info.fps)) for b in video.bursts(info, count=6 if len(courts) == 1 else 12)]
         colors = color_models([j.result() for j in learned], scene, ball_px)
         tell(0.05)
-        every = max(1, int(round(info.fps / people_hz)))
+        every = max(1, int(round(info.rate / people_hz)))
         balls, people, repeats, moves, seen = {}, {}, [], {}, {}
         jobs, batch, last_people = deque(), [], -10**9
 
@@ -338,7 +338,7 @@ def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers:
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     tell(1.0)
-    return Raw(info.fps, last + 1, info.size, balls, people, seen, repeats, moves, colors, detector, line.moved, line.where)
+    return Raw(info.rate, last + 1, info.size, balls, people, seen, repeats, moves, colors, detector, line.moved, line.where)
 
 
 def _settle(people: dict, ball: np.ndarray, cam: np.ndarray, cameras: list[Camera], fps: float, known: list | None = None, workers: int | None = None, jumps=()):

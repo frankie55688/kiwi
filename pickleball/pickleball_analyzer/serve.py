@@ -65,6 +65,7 @@ class Job:
     at: float | None = None  # 連結指定從第幾秒開始
     full: bool = True  # file 就是最好的畫質；False：只是找回合用的小檔
     whole: bool = False  # 整場分析中：沒有別的事，就接著分析這支長影片的下一個回合
+    anim: bool = False  # 要不要做 3D 動畫（比較久）
     made: str = ""  # 合併好的那一份（replay.json）是由哪幾段做成的
 
 
@@ -128,7 +129,7 @@ class Jobs:
                         return j
                     self.remove(j)  # 上次沒成功：重來
         file = os.path.join("..", job.id, job.file) if job.full and job.file else ""  # 手上的檔案就能分析：共用同一個檔案，不佔兩倍空間
-        part = self.new(title=job.title, source=job.source, url=job.url, file=file, start=start, end=end, parent=job.id)
+        part = self.new(title=job.title, source=job.source, url=job.url, file=file, start=start, end=end, parent=job.id, anim=job.anim)
         self.start(part)
         return part
 
@@ -249,6 +250,7 @@ class Jobs:
         start, end = job.cut or (job.start, job.end)
         cmd = [sys.executable, "-m", "pickleball_analyzer", "analyze", os.path.join(folder, job.file) if job.file else job.url, "-o", folder, "--progress"]
         cmd += [f"--title={job.title}"] if job.title else []
+        cmd += [] if job.anim else ["--no-animation"]
         cmd += [f"--start={start}"] if start is not None else []
         cmd += [f"--end={end}"] if end is not None else ["--ask"]  # 沒說到哪裡為止：太長的話先列出回合來問
         cmd += ["--cookies", self.cookies] if self.cookies and not job.file else []
@@ -524,7 +526,7 @@ class Handler(BaseHTTPRequestHandler):
                 start, end = _span(data.get("start"), data.get("end"))
             except ValueError as e:
                 return self._error(400, str(e))
-            job = self.jobs.new(title="", source="link", url=link, start=start, end=end)
+            job = self.jobs.new(title="", source="link", url=link, start=start, end=end, anim=bool(data.get("anim")))
             self.jobs.start(job)
             return self._json(self.jobs.view(job), 201)
         if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry|pick|all|stop)", path):
@@ -565,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(413, "檔案是空的，或太大了")
         if shutil.disk_usage(self.jobs.root).free < size + (1 << 30):
             return self._error(507, "電腦的硬碟空間不夠")
-        job = self.jobs.new(title=os.path.splitext(name)[0][:80], source="file", file="video" + ext, start=start, end=end)
+        job = self.jobs.new(title=os.path.splitext(name)[0][:80], source="file", file="video" + ext, start=start, end=end, anim=bool(self.headers.get("X-Anim")))
         left = size
         try:
             with open(self.jobs.path(job.id, job.file), "wb") as f:

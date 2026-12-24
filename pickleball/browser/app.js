@@ -97,14 +97,14 @@ function kept(what) { const list = (what.reels = reels(what)); return list.some(
 async function hand(k) { const me = result, q = me?.reels?.[k], [blob] = q ? await store.read(q[0]).catch(() => []) : []; if (me === result) ask({ clip: k, file: blob ?? null }); }
 
 // ---- 選影片、選範圍
-let file = null, trim = null, src = "", crew = null; // trim：選範圍的介面，知道影片多長之後才有
+let file = null, trim = null, src = "", crew = null, head = null; // trim：選範圍的介面，知道影片多長之後才有
 $("#file").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) choose(f); };
 $("#other").onclick = $("#other2").onclick = $("#back").onclick = $("#fresh").onclick = () => { dismiss(); home(); $("#file").click(); };
 for (const k of ["dragenter", "dragover"]) addEventListener(k, (e) => { e.preventDefault(); body.classList.add("over"); });
 for (const k of ["dragleave", "drop"]) addEventListener(k, (e) => { e.preventDefault(); body.classList.remove("over"); });
 addEventListener("drop", (e) => { const f = [...(e.dataTransfer?.files || [])].find((q) => q.type.startsWith("video/") || /\.(mov|mp4|mkv|webm|m4v)$/i.test(q.name)); if (f && ["home", "clip", "done", "fail"].includes(body.dataset.view)) choose(f); });
 
-function dismiss() { if (state) release(); crew?.stop(); crew = null; live.stop(); place.close(); clip.onerror = null; clip.pause(); clip.removeAttribute("src"); clip.load(); if (src) URL.revokeObjectURL(src); src = ""; file = trim = book = sweep = null; bad = new Map(); picker.close(); shape = 0; if (!demo) close(); }
+function dismiss() { if (state) release(); crew?.stop(); crew = head = null; live.stop(); place.close(); clip.onerror = null; clip.pause(); clip.removeAttribute("src"); clip.load(); if (src) URL.revokeObjectURL(src); src = ""; file = trim = book = sweep = null; bad = new Map(); picker.close(); shape = 0; if (!demo) close(); }
 const THUMBS = 8;
 function choose(f) {
   close(); demo = false; dismiss(); file = f; src = URL.createObjectURL(f); clip.src = src; $("#name").textContent = f.name.replace(/\.\w+$/, ""); $("#trim").hidden = $("#hunt").hidden = true; $("#len").textContent = "讀取影片中…"; $("#eta").textContent = ""; $("#err").hidden = true; $("#begin").disabled = true; $("#peek").hidden = true; view("clip");
@@ -123,13 +123,17 @@ function ready() {
   me.open(file); // 播放器讀不懂的影片，由分析程式告訴我們有多長
 }
 const picker = new Picker($("[data-for=clip]"), {
-  jump, cost: (s) => pace.total(s), about, strip: (from, to) => crew?.peek({ file, times: [], tag: THUMBS, width: 90, height: 116, from, to }),
+  jump, cost: (s) => (queueMicrotask(choice), pace.total(s)), about, strip: (from, to) => crew?.peek({ file, times: [], tag: THUMBS, width: 90, height: 116, from, to }),
   verb: () => (had() ? "看這個回合" : null), all: () => all(),
 });
+/** 要不要做 3D 動畫：兩種各要多久 */
+function choice() { const s = trim ? trim.b - trim.a : 0; for (const b of $("#anim").children) { const own = !!b.dataset.v === !!pace.anim; b.setAttribute("aria-checked", own); b.tabIndex = own ? 0 : -1; if (s) b.lastElementChild.textContent = `約 ${about(pace.total(s, !!b.dataset.v))}`; } }
+$("#anim").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; pace.anim = !!b.dataset.v; store.set("anim", pace.anim); choice(); if (trim) picker.paint(); };
+$("#anim").onkeydown = (e) => { if (!/^Arrow/.test(e.key)) return; e.preventDefault(); const b = $("#anim [aria-checked=false]"); b.click(); b.focus(); };
 /** 知道影片多長、多寬了（瀏覽器的播放器和分析程式誰先說都可以） */
 function known(n, k) {
   if (trim) return; if (!(n >= 1.5)) return oops("這支影片太短了，至少要有一個來回。");
-  shape = k; trim = picker; $("#begin").disabled = false; try { clip.currentTime = 0.05; } catch { /* 還沒準備好 */ } size(); if (picker.open(n)) book = record(n), crew.scout(file); if (!$("#peek").hidden) glance(0);
+  shape = k; trim = picker; $("#begin").disabled = false; try { clip.currentTime = 0.05; } catch { /* 還沒準備好 */ } size(); if (picker.open(n)) book = record(n), crew.scout(file); if (!$("#peek").hidden) glance(0); early();
 }
 /** 回到選回合的畫面 */
 function next() { close(); view("clip"); if (!crew || crew.broken) ready(); if (picker.share < 1) crew.scout(file); mark(); picker.again(); }
@@ -194,10 +198,11 @@ clip.ontimeupdate = () => { if (!trim) return; picker.tick(clip.currentTime); if
 
 // ---- 每個階段要多久：先用測試機量到的 a ＋ b × 影片秒數，做過一次之後改用這台裝置自己的速度
 const pace = {
-  plan: { boot: [3, 0], probe: [2, 0], court: [2.4, 0.02], ball: [10.5, 0], frame: [0, 0.62], link: [0.6, 0.18], pose: [0, 1.25], decode: [2, 0.55] }, speed: await store.get("speed", {}),
-  of(k, s) { const [a, b] = this.plan[k]; return (a + b * s) * (this.speed[k] ?? this.speed.all ?? 1); }, total(s) { return Object.keys(this.plan).reduce((t, k) => t + this.of(k, s), 0); },
+  plan: { boot: [3, 0], probe: [2, 0], court: [8, 0], ball: [6, 0], frame: [0, 0.72], link: [0.6, 0.16], pose: [0, 1.25], decode: [2, 0.33] }, speed: await store.get("speed2", {}),
+  of(k, s, anim = this.anim) { const [a, b] = this.plan[k]; return k === "pose" && !anim ? 0 : (a + b * s) * (this.speed[k] ?? this.speed.all ?? 1); }, total(s, anim) { return Object.keys(this.plan).reduce((t, k) => t + this.of(k, s, anim), 0); },
+  anim: await store.get("anim", false), // 要不要做 3D 動畫：每個人的動作要另外量，只有動畫用得到
   learn(k, s, took) { const now = took / ((this.plan[k][0] + this.plan[k][1] * s) || 1); if (Number.isFinite(now)) this.speed[k] = clamp(this.speed[k] ? 0.4 * this.speed[k] + 0.6 * now : now, 0.05, 20); },
-  save() { const v = Object.entries(this.speed).filter(([k]) => k !== "all").map(([, x]) => x); this.speed.all = v.reduce((a, b) => a + b, 0) / v.length; store.set("speed", this.speed); },
+  save() { const v = Object.entries(this.speed).filter(([k]) => k !== "all").map(([, x]) => x); this.speed.all = v.reduce((a, b) => a + b, 0) / v.length; store.set("speed2", this.speed); },
 };
 const ORDER = Object.keys(pace.plan), SAY = { boot: "準備中", probe: "讀影片", court: "找球場", ball: "認球", frame: "追球與球員", link: "連成球路", pose: "看動作", decode: "還原 3D" };
 
@@ -215,16 +220,28 @@ $("#cancel").onclick = () => { if (!book || !picker.list.length) return dismiss(
 /** 同一段再分析一次；ask：這次由使用者指出球場 */
 function again(ask = false) { if (!file || !trim) return home(); if (state) release(); close(); crew?.stop(); crew = new Crew(light ? 1 : undefined); start(ask); }
 $("#redo").onclick = $("#redo2").onclick = () => again(true); $("#found").onclick = (e) => { if (e.target.closest(".fix")) again(true); };
+/** 分析的設定 */
+const wish = (ask) => ({ start: trim.a, end: trim.b < trim.n - 0.05 ? trim.b : null, max_width: light ? 960 : 1280, bones: pace.anim, dress: !!book, ask, home: book?.book.home ?? null, late: book?.book.late ?? null, quiet: !!sweep && book.parts.length > 0 });
+/** 短影片一選好就先在背景開始算，按下「開始分析」的時候已經做好一部分。之後改了範圍或選項就重來 */
+function early() {
+  if (head || !crew || !trim || light || book || trim.a > 0 || trim.b < trim.n - 0.05) return;
+  const h = (head = { me: crew, log: [], t0: performance.now(), say: null, wish: JSON.stringify(wish(false)) }), own = crew.hear;
+  crew.run(file, wish(false), (d) => {
+    d.at = performance.now(); if (h.say) return h.say(d); if (["thumb", "opened", "rallies"].includes(d.kind) || d.stage === "open") return own(d);
+    d.shot?.close(); delete d.shot; h.log.push(d); // 預覽圖先不要：沒有人回答「畫完了」，分析程式就不會再拍
+  });
+}
 async function start(ask = false) {
-  if (!file || !trim) return; const s = trim.b - trim.a, me = crew; clip.pause(); $("#found").replaceChildren(); $("#pct").textContent = "0"; live.start(); view("run"); lane(); $("#cancel").textContent = sweep ? "停下來" : "取消";
-  $("#cut").hidden = true; state = { s, ask, t0: performance.now(), k: "boot", at: performance.now(), v: 0, shown: 0, took: {}, ready: false, seen: 0, load: sweep ? load(s) : null }; tick();
+  if (!file || !trim) return; let go = head; head = null; if (go && (ask || go.me !== crew || go.wish !== JSON.stringify(wish(false)))) go = null, crew.stop(), (crew = new Crew(light ? 1 : undefined));
+  const s = trim.b - trim.a, me = crew; clip.pause(); $("#found").replaceChildren(); $("#pct").textContent = "0"; live.start(); view("run"); lane(); $("#cancel").textContent = sweep ? "停下來" : "取消";
+  $("#cut").hidden = true; state = { s, ask, t0: go?.t0 ?? performance.now(), from: performance.now(), k: "boot", at: go?.t0 ?? performance.now(), v: 0, shown: 0, took: {}, ready: false, seen: 0, load: sweep ? load(s) : null }; tick();
   noted(); if (!lock || lock.released) awake(); const run = state;
-  me.run(file, { start: trim.a, end: trim.b < trim.n - 0.05 ? trim.b : null, max_width: light ? 960 : 1280, ask, home: book?.book.home ?? null, late: book?.book.late ?? null, quiet: !!sweep && book.parts.length > 0 }, (d) => (me === crew && run === state ? hear(d) : d.shot?.close())); // 整場分析時，第一個回合認不出球場會停下來問；之後的用同一個位置，真的看不到就跳過
+  const say = (d) => (me === crew && run === state ? hear(d) : d.shot?.close()); if (go) { go.log.forEach(say); go.say = say; me.drawn(); } else me.run(file, wish(ask), say); // 整場分析時，第一個回合認不出球場會停下來問；之後的用同一個位置，真的看不到就跳過
 }
 /** 做到哪裡了：網頁萬一被系統關掉，下次打開才知道 */
 const noted = () => store.mark({ pct: Math.floor(100 * state.shown), ...(sweep ? { all: picker.list.length, nth: picker.now + 1 } : {}) });
 function stage(k) { // 換到下一個階段，順便記下上一個花了多久
-  if (state.k === k || ORDER.indexOf(k) < ORDER.indexOf(state.k)) return; const now = performance.now(); state.took[state.k] = (now - state.at) / 1000; state.k = k; state.at = now; state.v = 0;
+  if (state.k === k || ORDER.indexOf(k) < ORDER.indexOf(state.k)) return; const now = state.now ?? performance.now(); state.took[state.k] = (now - state.at) / 1000; state.k = k; state.at = now; state.v = 0;
 }
 function tick() {
   if (!state) return; requestAnimationFrame(tick); if (state.wait) return; const { s, k } = state, i = ORDER.indexOf(k), used = (performance.now() - state.at) / 1000;
@@ -236,18 +253,18 @@ function tick() {
 }
 /** 整場的工作量（秒）：[全部, 做完的, 後面還沒開始的] */
 function load(s) { let all = 0, did = 0; picker.list.forEach((r, i) => { const c = pace.total(Math.min(picker.n, r.end) - Math.max(0, r.start)); all += c; if (i !== picker.now && (book.parts.some((p) => near(p.start, r.start)) || [...bad.keys()].some((t) => near(t, r.start)))) did += c; }); return [all, did, Math.max(0, all - did - pace.total(s))]; }
-function found(html) { const e = document.createElement("li"), t = (performance.now() - state.t0) / 1000; e.innerHTML = `<span>${mmss(t)}</span><p>${html}</p>`; $("#found").prepend(e); }
+function found(html) { const e = document.createElement("li"), t = ((state.now ?? performance.now()) - state.t0) / 1000; e.innerHTML = `<span>${mmss(t)}</span><p>${html}</p>`; $("#found").prepend(e); }
 const N = (v) => `<b>${v}</b>`;
 /** OpenCV 的 8 位元 Lab → CSS 顏色 */
 const lab = ([l, a, b]) => `lab(${(l / 2.55).toFixed(0)} ${a - 128} ${b - 128})`;
 
 function hear(d) {
-  const S = state; if (!S) return void d.shot?.close(); live.take(d); if (d.shot && d.kind !== "thumb") crew.drawn();
+  const S = state; if (!S) return void d.shot?.close(); S.now = d.at ?? performance.now(); live.take(d); if (d.shot && d.kind !== "thumb") crew.drawn();
   if (d.kind === "thumb") d.shot.close();
   else if (d.kind === "ready") { S.ready = true; if (S.k === "boot") stage("probe"); }
   else if (d.kind === "opened") found(`影片 ${N(d.width)} × ${N(d.height)}，每秒 ${N(Math.round(d.fps))} 格`);
   else if (d.kind === "progress") { if (!S.ready) return; stage(d.stage); S.v = d.value; }
-  else if (d.kind === "info") { if (d.file_fps - d.fps > 3) found(`扣掉重複的格子，實際每秒 ${N(Math.round(d.fps))} 格`); stage("court"); }
+  else if (d.kind === "info") { if (d.file_fps - d.real_fps > 3) found(`扣掉重複的格子，實際每秒 ${N(Math.round(d.real_fps))} 格`); stage("court"); }
   else if (d.kind === "ask") { S.wait = performance.now(); $("#why2").textContent = `${S.ask ? "" : "這段影片的球場線認不出來。"}把四個點拖到最外圍的邊線和底線交會的地方；角在畫面外也可以，拖到線對上為止。`; say(""); $("#skip").hidden = !sweep; place.open(d); view("place"); place.show(); }
   else if (d.kind === "placed") place.placed(d);
   else if (d.kind === "court") { if (!d.view) { S.home = { corners: d.corners, support: d.support, size: d.size, hand: d.hand }; if (d.hand && book) book.book.home = S.home; } /* 自己指過的位置馬上留著：這個回合就算沒成功，下一個也不必再問 */ const [, y, z] = d.eye || [], far = y > 22 ? y - 44 : -y; if (!d.support) { found("照你指的位置放好球場了"); return stage("ball"); } if (d.hand && !d.view && !S.ask) found("球場沿用你指過的位置"); found(d.view ? `第 ${N(d.view + 1)} 個機位也對上了，球場線吻合 ${N(Math.round(d.support * 100))}%` : `球場線吻合 ${N(Math.round(d.support * 100))}%${z ? `，鏡頭離地 ${N((z * 0.3048).toFixed(1))} 公尺${far > 3 ? `、在底線後方 ${N((far * 0.3048).toFixed(0))} 公尺` : ""}` : ""} <button class="fix">線不對？</button>`); stage("ball"); }
@@ -256,7 +273,8 @@ function hear(d) {
   else if (d.kind === "tracked") { found(`看完 ${N(d.frames.toLocaleString("en"))} 格`); stage("link"); }
   else if (d.kind === "linked") { found(`場上 ${N(d.players)} 位球員，球在 ${N(Math.round(d.seen * 100))}% 的畫面裡看得到`); stage("pose"); }
   else if (d.kind === "pose") { stage("pose"); S.v = d.value; }
-  else if (d.kind === "posed") { found(`量了 ${N(d.looks.toLocaleString("en"))} 次身體動作`); stage("decode"); }
+  else if (d.kind === "posed") { if (d.looks) found(`量了 ${N(d.looks.toLocaleString("en"))} 次身體動作`); stage("decode"); }
+  else if (d.kind === "glanced") { if (d.asked) found(`回去看 ${N(d.asked)} 格，確認是誰打的`); }
   else if (d.kind === "failed") fail(d);
   else if (d.kind === "result") done(d.result).catch((e) => fail({ stage: "save", past: true, why: "整理結果的時候發生錯誤，請再試一次。", detail: e }));
 }
@@ -279,10 +297,10 @@ $("#list2").onclick = () => { live.stop(); next(); };
 
 async function done(text) {
   const S = state, r = JSON.parse(text), shots = r.rallies.reduce((n, q) => n + q.shots.length, 0), top = Math.max(0, ...r.rallies.flatMap((q) => q.shots.map((s) => s.speed_mph || 0)));
-  S.took[S.k] = (performance.now() - S.at) / 1000; for (const [k, t] of Object.entries(S.took)) if (k !== "boot") pace.learn(k, S.s, t); pace.save();
+  S.took[S.k] = (S.now - S.at) / 1000; for (const [k, t] of Object.entries(S.took)) if (k !== "boot" && (k !== "pose" || pace.anim)) pace.learn(k, S.s, t); pace.save();
   if (!shots) return fail({ past: true, why: "這一段裡沒有找到完整的來回。請確認畫面看得到整個球場，而且這一段有在打球。" });
   if (!sweep) release(); const thumb = await exposure(640, 0.8), big = await exposure(1600, 0.9);
-  const run = { id: `${Date.now()}`, made: Date.now(), name: $("#name").textContent, seconds: S.s, took: (performance.now() - S.t0) / 1000, shape, thumb, sum: { rallies: r.rallies.length, shots, top, winners: r.rallies.map((q) => q.winner || null), types: r.rallies.length === 1 ? r.rallies[0].reason : null } };
+  const run = { id: `${Date.now()}`, made: Date.now(), name: $("#name").textContent, seconds: S.s, took: (performance.now() - S.from) / 1000, shape, thumb, sum: { rallies: r.rallies.length, shots, top, winners: r.rallies.map((q) => q.winner || null), types: r.rallies.length === 1 ? r.rallies[0].reason : null } };
   if (!book) return await store.add(run, text, big), snip(run, run, run.id, r), present({ run, text, big, own: true, fresh: true }, { intro: true });
   const part = await keep(run, text, big, S.home, r.meta.cameras.filter((c) => c.synced).map((c) => [c.center_ft, c.delay_s])); snip(part, book, `${book.id}/${part.id}`, r); if (!sweep) return present({ run: part, text, big, book, own: true, fresh: true }, { intro: true });
   if (state !== S) return; sweep.miss = 0; sweep.did++; state = null; step(); // 停下來了：這個回合做完了，已經存好

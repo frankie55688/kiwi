@@ -2,7 +2,8 @@
 
 這個檔案在 Pyodide（WebAssembly 版的 Python）裡執行；`_host` 是 JavaScript 端提供的模組：
     await seek(起, 迄[, 時間戳]) / at([秒…])   準備讀一段連續畫面（只要指定的那幾幀）／幾個瞬間
-    await next(畫面, 縮圖, 資訊)   下一幀寫進指定的記憶體，回傳時間戳（秒）；−1 = 沒有了
+    await next(縮圖, 資訊)       下一幀的縮圖寫進指定的記憶體，回傳時間戳（秒）；−1 = 沒有了
+    full(畫面)                  現在這一幀的整張畫面寫進指定的記憶體
     prepare(x0, y0, x1, y1, w, h, k, 倍數)  之後的畫面先裁切、縮放、補曝光；縮圖是 1/k
     await infer(名稱, 位址, 位元組, 張數)   跑一次神經網路
     await hear(起, 迄) / sound(位址, 個數)   開始讀錄音，回傳取樣率（0 = 沒有）／接下來幾個取樣，回傳寫了幾個（−1 = 沒有了）
@@ -15,6 +16,7 @@
 """
 import asyncio
 import collections
+import functools
 import json
 import time
 
@@ -41,12 +43,16 @@ def _addr(a: np.ndarray) -> int:
 
 
 class Shot:
-    """讀到的一幀：影像、縮圖、時間戳、和上一張差多少、有沒有預覽圖。"""
+    """讀到的一幀：縮圖、時間戳、和上一張差多少、有沒有預覽圖。整張影像要用到才轉換，而且只能在讀下一幀之前拿。"""
 
-    __slots__ = ("image", "small", "t", "change", "seen")
+    def __init__(self, shape, small, t, info):
+        self.shape, self.small, self.t, self.change, self.seen = shape, small, t, None if info[0] < 0 else float(info[0]), bool(info[1])
 
-    def __init__(self, image, small, t, info):
-        self.image, self.small, self.t, self.change, self.seen = image, small, t, None if info[0] < 0 else float(info[0]), bool(info[1])
+    @functools.cached_property
+    def image(self) -> np.ndarray:
+        f = np.empty((*self.shape, 3), np.uint8)
+        _host.full(_addr(f))
+        return f
 
 
 class Film:
@@ -68,9 +74,9 @@ class Film:
         self._set(info.crop or (0, 0, *self.size), info.size, info.gain)
 
     async def _next(self) -> Shot | None:
-        f, s = np.empty((*self.shape, 3), np.uint8), np.empty((*self.small, 3), np.uint8)
-        t = await _host.next(_addr(f), _addr(s), _addr(self.info))
-        return None if t < 0 else Shot(f, s, t, self.info)
+        s = np.empty((*self.small, 3), np.uint8)
+        t = await _host.next(_addr(s), _addr(self.info))
+        return None if t < 0 else Shot(self.shape, s, t, self.info)
 
     def when(self, i: int) -> float:
         return self.t0 + i / self.fps
@@ -87,10 +93,14 @@ class Film:
         while got := await self._next():
             yield got
 
-    async def at(self, frames):
-        """幾個分散的瞬間。"""
-        await _host.at(json.dumps([self.when(int(i)) + 0.25 / self.fps for i in frames]))
-        for _ in frames:
+    def at(self, frames):
+        """幾個分散的瞬間：第幾幀。"""
+        return self.moments([self.when(int(i)) + 0.25 / self.fps for i in frames])
+
+    async def moments(self, times):
+        """幾個分散的瞬間：第幾秒（影片裡的時間戳）。"""
+        await _host.at(json.dumps([t + 1e-4 for t in times]))
+        for _ in times:
             got = await self._next()
             if got:
                 yield got
@@ -161,7 +171,7 @@ class Persons:
 
     async def __call__(self, k: int, frame: np.ndarray, done):
         part = self.parts[k]
-        crops = [cv2.resize(frame[y0:y1, x0:x1], (PERSON, PERSON), interpolation=cv2.INTER_AREA if x1 - x0 > PERSON else cv2.INTER_LINEAR)
+        crops = [cv2.resize(frame[y0:y1, x0:x1], (PERSON, PERSON), interpolation=cv2.INTER_AREA if x1 - x0 > 1.6 * PERSON else cv2.INTER_LINEAR)
                  for x0, y0, x1, y1 in part]
 
         def ready(out):  # (N, 6)：第幾塊、x0、y0、x1、y1（0–1）、信心
@@ -218,10 +228,12 @@ def _skeleton(q, M) -> list:
 
 
 async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0, ask: bool = False,
-                  home: dict | None = None, quiet: bool = False, late: list | None = None) -> dict:
+                  home: dict | None = None, quiet: bool = False, late: list | None = None, bones: bool = False, dress: bool = False) -> dict:
     """ask：球場找到了也要請使用者確認（自動找的不對時用）。
     home：同一支影片的別的回合放好的球場 {"corners", "support", "size", "hand"：是使用者指的}。quiet：找不到球場就算了，不要停下來問。
-    late：別的回合量到的機位時間差，[[[機位在哪裡, 慢幾秒], …], …]（見 sync.remember()）。"""
+    late：別的回合量到的機位時間差，[[[機位在哪裡, 慢幾秒], …], …]（見 sync.remember()）。
+    bones：要不要量每個人每一刻的骨架。3D 動畫才用得到，卻要花三分之一以上的時間，所以預設不量；分不清楚是誰打的那幾拍，解碼完再回去看那一瞬間。
+    dress：不量骨架的時候，也挑幾個瞬間看每個人穿什麼（整場的回合合併時，靠穿著認出同一個人）。"""
     began = time.time()
     clock = lambda: round(time.time() - began, 1)
     film = Film(meta)
@@ -233,16 +245,16 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     for s, length in parts:
         q = video.Look()
         async for f in film.run(first + s, length):
-            q.add(f.image, f.change, f.t)
+            q.add(f.image if q.wants else None, f.change, f.t)
             if f.seen:
                 tell("look", t=f.t)
         looks.append(q)
         tell("progress", stage="probe", value=len(looks) / len(parts))
     info = video.conclude(looks, "video", film.size, count, film.fps, first, end, None, max_width)
     film.use(info)
-    tell("info", fps=round(info.fps, 2), file_fps=round(info.file_fps, 2), size=info.size, seconds=round(info.n / info.fps, 1), took=clock())
+    tell("info", fps=round(info.rate, 2), real_fps=round(info.fps, 2), file_fps=round(info.file_fps, 2), size=info.size, seconds=round(info.n / info.rate, 1), took=clock())
     # 2. 機位與球場
-    pick, samples = video.sample_at(info, int(np.clip(info.n / info.fps, 40, 72))), []
+    pick, samples = video.sample_at(info, int(np.clip(info.n / info.rate, 40, 72))), []
     async for f in film.at(first + pick):
         samples.append(f.image)
         tell("progress", stage="court", value=0.6 * len(samples) / len(pick))
@@ -281,18 +293,23 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     at, length = video.bursts_at(info, count=5 if len(courts) == 1 else 8, length=26)
     learned = []
     for n, s in enumerate(at):
-        burst = [f.image async for f in film.run(first + s, length) if video.is_new(info, f.change)]
+        burst, k = [], 0
+        async for f in film.run(first + s, length):
+            if video.is_new(info, f.change):
+                if k % info.skip == 0:
+                    burst.append(f.image)
+                k += 1
         if len(burst) > 8:
-            learned.append(vision._learn(burst, vision.learn_gap(info.fps)))
+            learned.append(vision._learn(burst, vision.learn_gap(info.rate)))
         tell("progress", stage="ball", value=(n + 1) / len(at))
     colors = vision.color_models(learned, scene, ball_px)
     del learned, burst
     tell("ball", lab=[np.round(c.mean).tolist() for c in colors], took=clock())
     # 4. 逐幀找球、找人
     net = Net(6)
-    persons, every, last_people = Persons(net, courts, info.size), max(1, int(round(info.fps / people_hz))), -10**9
+    persons, every, last_people = Persons(net, courts, info.size), max(1, int(round(info.rate / people_hz))), -10**9
     balls, people, seen, moves, repeats, when, line, g = {}, {}, {}, {}, [], {}, video.Timeline(info), -1
-    trail = collections.deque(maxlen=int(0.5 * info.fps))  # 最近半秒最像球的位置（預覽用）
+    trail = collections.deque(maxlen=int(0.5 * info.rate))  # 最近半秒最像球的位置（預覽用）
     _host.watch(True)
     async for f in film.run(first, None if first + count >= film.count else count):
         spot = line.place(f.change, f.t, f.small)
@@ -322,7 +339,8 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     tell("tracked", frames=g + 1, took=clock())
     if people and np.median([len(d) for d in people.values()]) < 1.5:
         raise RuntimeError("畫面裡找不到球員。請選看得到整個球場、球員清楚的影片。")
-    raw = vision.Raw(info.fps, g + 1, info.size, balls, people, seen, repeats, moves, colors, "efficientdet-lite2", line.moved, line.where)
+    info.start_s = line.t0 if line.t0 is not None else info.start_s  # 時間格 0 就是真正讀到的第一格
+    raw = vision.Raw(info.rate, g + 1, info.size, balls, people, seen, repeats, moves, colors, "efficientdet-lite2", line.moved, line.where)
     trk = vision.assemble(raw, scene, known=late, workers=1)
     del raw, balls, people
     tell("linked", seen=round(float(np.isfinite(trk.ball[~trk.dup, 0]).mean()), 3), players=len(trk.feet), took=clock(), frames=trk.n,
@@ -362,7 +380,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
              ball=[None if not np.isfinite(q[0]) else np.round(q, 1).tolist() for q in path])
 
     done = set()
-    if want:
+    if want and bones:
         async for f in film.only(sorted(want)):
             if todo.hopeless:
                 break
@@ -378,12 +396,35 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
                 await net.submit("pose", [c], posed(m))
         await net.wait()
     _host.watch(False)
-    trk.skeletons = {} if todo.hopeless else todo.result()
+    trk.skeletons = todo.result() if bones else {}
     tell("posed", took=clock(), looks=sum(len(v) for v in todo.out.values()))
     # 6. 錄音、3D 解碼、規則、統計
     strength = await _listen(film.when(first), film.when(first + count))
-    result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength, known=late)
-    result["meta"]["processing_s"] = clock()
+    steps, looks = pipeline.finishing(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength, known=late, skeletons=bones), None
+
+    async def glance(ask):
+        """解碼完，回去看幾個瞬間：是誰的手在打；整場比賽的話，順便看每個人穿什麼。"""
+        nonlocal todo
+        todo = pose.Crops(trk, spans if dress else [], min(0.6, 16 * trk.fps / max(1, sum(b - a for a, b in spans))), ask)
+        times = {t: g for g, t in when.items() if todo.needs(g)}
+        if times:
+            async for f in film.moments(sorted(times)):
+                if f.t in times:
+                    for m, c in zip(*todo.of(times[f.t], f.image)):
+                        await net.submit("pose", [c], posed(m))
+            await net.wait()
+        trk.skeletons = todo.result()
+        tell("glanced", took=clock(), asked=len(ask), looks=len(todo.seen))
+        return todo.looks()
+
+    while True:
+        try:
+            ask = steps.send(looks)
+        except StopIteration as e:
+            result = e.value
+            break
+        looks = await glance(ask)
+    result["meta"]["processing_s"], result["meta"]["animated"] = clock(), bones
     tell("done", took=clock(), heard=result["meta"]["sound"])
     return result
 
