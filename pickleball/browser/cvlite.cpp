@@ -348,8 +348,34 @@ void narrow(Mat& m, int gain, int add) {
   }
 }
 
+// 還沒轉換過的 HDR（BT.2020；kind：1 = HLG、2 = PQ）→ 一般影像，不然顏色又灰又偏紫，認不出球。
+// 每個顏色查一次表，再乘一個 3 × 3（在 gamma 之後的數值上近似色域轉換，灰色維持灰色）。coded：是用 BT.601 的係數從 YUV 解出來的
+void flatten(Mat& m, int kind, bool coded) {
+  static Mat table[3];
+  static const Matx33f fix(1.0547f, -0.0362f, -0.0185f, 0.0782f, 0.8807f, 0.0411f, -0.0059f, -0.0304f, 1.0363f), gamut(1.1699f, -0.1206f, -0.0493f, -0.0136f, 1.2080f, -0.1944f, -0.0923f, -0.6201f, 1.7124f);
+  Mat& t = table[kind];
+  if (t.empty()) {
+    t.create(1, 256, CV_8U);
+    for (int i = 0; i < 256; i++) {
+      const double v = i / 255.0;
+      double e;  // 場景的亮度，一般的白色 = 1
+      if (kind == 1) {
+        e = (v <= 0.5 ? v * v / 3 : (std::exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12) / 0.26496;
+      } else {
+        const double p = std::pow(v, 1 / 78.84375);
+        e = std::pow(10000 / 203.0 * std::pow(std::max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125), 1 / 1.2);
+      }
+      const double s = std::sqrt(e);
+      t.at<uint8_t>(i) = saturate_cast<uint8_t>(255 * (s > 0.85 ? 0.85 + 0.15 * (1 - std::exp((0.85 - s) / 0.15)) : s));
+    }
+  }
+  if (coded) transform(m, m, fix);
+  LUT(m, t, m);
+  transform(m, m, gamut);
+}
+
 // 解碼出來的一幀（YUV 或 RGBA）→ 分析用的 BGR：裁掉黑邊、縮放、轉色彩、轉正。
-// P：0 色彩編號、1 順時針轉幾度、2–5 範圍（轉正之後的比例）、6–7 輸出大小、10 是不是全範圍
+// P：0 色彩編號、1 順時針轉幾度、2–5 範圍（轉正之後的比例）、6–7 輸出大小、10 是不是全範圍、12 HDR 的種類
 void film(const Mat& raw, Mat& out) {
   static Mat bgr, y, u, v, uv;  // 每幀重複使用，不用一直配置記憶體
   const bool yuv = raw.channels() == 1, planar = I(0) == COLOR_YUV2BGR_I420;
@@ -365,7 +391,7 @@ void film(const Mat& raw, Mat& out) {
   r.width = cvRound(x[1] * w) - r.x, r.height = cvRound(z[1] * h) - r.y;
   const Size size = quarter % 2 ? Size(I(7), I(6)) : Size(I(6), I(7));
   const int how = size.width < r.width ? INTER_AREA : INTER_LINEAR;
-  const Mat* f = &bgr;
+  Mat* f = &bgr;
   if (yuv) {
     r.x &= ~1, r.y &= ~1, r.width &= ~1, r.height &= ~1;
     const Size half(w / 2, h / 2);
@@ -389,6 +415,7 @@ void film(const Mat& raw, Mat& out) {
     if (r.size() != size) resize(c, fit, size, 0, 0, how), cvtColor(fit, bgr, I(0));
     else cvtColor(c, bgr, I(0));
   }
+  if (I(12)) flatten(*f, I(12), yuv);
   if (quarter) rotate(*f, out, quarter == 1 ? ROTATE_90_CLOCKWISE : quarter == 2 ? ROTATE_180 : ROTATE_90_COUNTERCLOCKWISE);
   else f->copyTo(out);
 }
@@ -453,7 +480,10 @@ void run(int op, int n) {
     case 35: setRNGSeed(I(0)); return;
     case 36: nearest(a, b, o); return put(o);
     case 37: differ(a, b, o); return put(o);
-    case 38: film(a, o); put(o); glance(o, I(8), I(9) != 0, o2); return put(o2);
+    case 38:  // 「和上一張差多少」用補曝光之前的畫面算，和 video.py 一樣
+      film(a, o), glance(o, I(8), I(9) != 0, o2);
+      if (P[11] > 1) o.convertTo(o, -1, P[11]), o2.convertTo(o2, -1, P[11]);
+      put(o); return put(o2);
     case 39: find_ball(a, b, o); return put(o);
     case 40: find_moving(a, b, c, d, in(4), o); return put(o);
     case 41: median(a, o); return put(o);

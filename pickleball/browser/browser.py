@@ -3,7 +3,7 @@
 這個檔案在 Pyodide（WebAssembly 版的 Python）裡執行；`_host` 是 JavaScript 端提供的模組：
     await seek(起, 迄[, 時間戳]) / at([秒…])   準備讀一段連續畫面（只要指定的那幾幀）／幾個瞬間
     await next(畫面, 縮圖, 資訊)   下一幀寫進指定的記憶體，回傳時間戳（秒）；−1 = 沒有了
-    prepare(x0, y0, x1, y1, w, h, k)  之後的畫面先裁切、縮放；縮圖是 1/k
+    prepare(x0, y0, x1, y1, w, h, k, 倍數)  之後的畫面先裁切、縮放、補曝光；縮圖是 1/k
     await infer(名稱, 位址, 位元組, 張數)   跑一次神經網路
     await hear(起, 迄) / sound(位址, 個數)   開始讀錄音，回傳取樣率（0 = 沒有）／接下來幾個取樣，回傳寫了幾個（−1 = 沒有了）
     watch(要不要) / keep()       產生預覽圖／先留著這一幀的預覽圖，等骨架算好再一起送出
@@ -58,14 +58,14 @@ class Film:
         self.info = np.zeros(2)
         self._set((0, 0, *self.size), self.size)
 
-    def _set(self, box, size):
+    def _set(self, box, size, gain=1.0):
         k = video.shrink(size[0])
         self.shape, self.small = size[::-1], (size[1] // k, size[0] // k)
-        _host.prepare(*box, *size, k)
+        _host.prepare(*box, *size, k, gain)
 
     def use(self, info: video.VideoInfo):
         """之後讀到的都是分析用的畫面。"""
-        self._set(info.crop or (0, 0, *self.size), info.size)
+        self._set(info.crop or (0, 0, *self.size), info.size, info.gain)
 
     async def _next(self) -> Shot | None:
         f, s = np.empty((*self.shape, 3), np.uint8), np.empty((*self.small, 3), np.uint8)
@@ -76,11 +76,9 @@ class Film:
         return self.t0 + i / self.fps
 
     async def run(self, first: int, count: int | None = None):
-        """從第 first 幀開始的連續畫面。"""
-        await _host.seek(self.when(first) - 0.25 / self.fps, 1e9 if count is None else self.when(first + count) + 1.0)
-        n = 0
-        while (count is None or n < count) and (got := await self._next()):
-            n += 1
+        """從第 first 幀開始的連續畫面。看時間戳決定到哪裡：手機在暗處會自動降低幀率，數張數會不準。"""
+        await _host.seek(self.when(first) - 0.25 / self.fps, 1e9 if count is None else self.when(first + count) - 0.25 / self.fps)
+        while got := await self._next():
             yield got
 
     async def only(self, times: list[float]):
@@ -228,7 +226,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
                 tell("look", t=f.t)
         looks.append(q)
         tell("progress", stage="probe", value=len(looks) / len(parts))
-    info = video.conclude(looks, "video", film.size, count, film.fps, first, end is not None, None, max_width)
+    info = video.conclude(looks, "video", film.size, count, film.fps, first, end, None, max_width)
     film.use(info)
     tell("info", fps=round(info.fps, 2), file_fps=round(info.file_fps, 2), size=info.size, seconds=round(info.n / info.fps, 1), took=clock())
     # 2. 機位與球場

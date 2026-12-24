@@ -5,6 +5,7 @@
   * 轉播、螢幕錄影、社群平台轉檔常把 50 fps 的片源用重複幀塞成 60 fps（25→30、24→60…也一樣）
     → 找出重複的節奏，還原片源真正的幀率；第 k 張「不重複」的畫面就是 k / 片源幀率 秒。
   * 螢幕錄影四周常有黑邊 → 自動裁掉（之後所有座標都以裁切、縮放後的畫面為準）。
+  * 手機的 HDR 影片（iPhone 的預設）轉成一般影像會暗一大截，昏暗的球館也是 → 補曝光，球的顏色才認得出來。
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+BRIGHT, DIM = 235.0, 200.0  # 白線、白衣服通常有多亮；最亮的東西連 DIM 都不到，才需要補曝光
 SOURCE_FPS = (23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60, 100, 119.88, 120)
 
 
@@ -31,13 +33,16 @@ class VideoInfo:
     crop: tuple[int, int, int, int] | None = None  # 黑邊以內的範圍 (x0, y0, x1, y1)，原始影片的像素
     source: tuple[int, int] | None = None  # 原始影片的大小
     start_s: float = 0.0  # 時間格 0 是檔案的第幾秒
+    gain: float = 1.0  # 補曝光：亮度乘幾倍
+    end_s: float | None = None  # 只看到檔案的第幾秒；None = 到底，或是沒有時間戳、只能數張數
 
     def prepare(self, f: np.ndarray) -> np.ndarray:
-        """原始影片的一幀 → 分析用的影像（裁掉黑邊、縮放）。"""
+        """原始影片的一幀 → 分析用的影像（裁掉黑邊、縮放、補曝光）。"""
         if self.crop:
             x0, y0, x1, y1 = self.crop
             f = f[y0:y1, x0:x1]
-        return cv2.resize(f, self.size, interpolation=cv2.INTER_AREA) if self.scale < 1 else f
+        f = cv2.resize(f, self.size, interpolation=cv2.INTER_AREA) if self.scale < 1 else f
+        return cv2.convertScaleAbs(f, alpha=self.gain) if self.gain > 1 else f
 
     def to_analysis(self, pts) -> np.ndarray:
         """原始影片的像素座標 → 分析用影像的座標。"""
@@ -101,16 +106,17 @@ def _borders(looks: list[tuple[np.ndarray, np.ndarray]]) -> tuple[int, int, int,
 
 
 class Look:
-    """一小段連續畫面的觀察：每張和上一張差多少、時間戳、四周是不是黑的。"""
+    """一小段連續畫面的觀察：每張和上一張差多少、時間戳、四周是不是黑的、最亮的東西多亮。"""
 
     def __init__(self):
-        self.ts, self.change, self.dark = [], [], []
+        self.ts, self.change, self.dark, self.white = [], [], [], []
 
     def add(self, f: np.ndarray, change: float | None, seconds: float):
         """change：Motion 的結果；seconds：時間戳。"""
         if len(self.ts) % 48 == 0:
             g = f.max(2)
             self.dark.append((np.percentile(g[::4], 97, axis=0) < 26, np.percentile(g[:, ::4], 97, axis=1) < 26))
+            self.white.append(float(np.percentile(g[::4, ::4], 99.5)))
         self.ts.append(seconds)
         self.change.append(np.nan if change is None else change)
 
@@ -126,9 +132,9 @@ def spread(count: int, nominal: float, windows: int = 3, seconds: float = 4.0) -
     return [(0, 4)] + [(int(k * count - length / 2), length) for k in np.linspace(0.18, 0.82, windows)]
 
 
-def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, nominal: float, first: int = 0, cut: bool = False,
+def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, nominal: float, first: int = 0, end: float | None = None,
              fps: float | None = None, max_width: int = 1920) -> VideoInfo:
-    """由幾小段畫面判斷幀率、重複幀的節奏、黑邊。count：要分析幾幀；cut：是不是只看其中一段。"""
+    """由幾小段畫面判斷幀率、重複幀的節奏、黑邊。count：要分析幾幀；end：只看到第幾秒。"""
     looks = [q for q in looks if len(q.ts) > 2]
     if not looks:
         raise RuntimeError("影片太短或無法讀取")
@@ -151,10 +157,30 @@ def conclude(looks: list[Look], path: str, source: tuple[int, int], count: int, 
         ratio, src = cadence([c < _dup_level(change) for c in series], file_fps)
     elif abs(fps / file_fps - 1) > 0.03 and fps < file_fps:
         ratio = fps / file_fps
+    white = max(1.0, float(np.median([w for q in looks for w in q.white])))
     W, H = (crop[2] - crop[0], crop[3] - crop[1]) if crop else source
     scale = min(1.0, max_width / max(W, H))
-    return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, count if cut else max(count, len(real)), float(file_fps),
-                     float(ratio), change, timed, first, crop, tuple(source), float(ts[0]) if timed else first / nominal)
+    return VideoInfo(path, float(src), (int(round(W * scale)), int(round(H * scale))), scale, max(count, len(real)) if end is None else count, float(file_fps),
+                     float(ratio), change, timed, first, crop, tuple(source), float(ts[0]) if timed else first / nominal,
+                     1.0 if white >= DIM else min(BRIGHT / white, 3.5), end if timed else None)
+
+
+def _index(cap: cv2.VideoCapture, seconds: float, nominal: float, count: int) -> int:
+    """第 seconds 秒是第幾張。OpenCV 用平均幀率換算，但手機影片的幀率會變（暗處自動降低），差幾秒都有可能 → 看時間戳修正。"""
+    if seconds <= 0:
+        return 0
+    (a, ta), (b, tb) = (0, 0.0), (count, count / nominal)
+    for _ in range(12):
+        i = int(np.clip(round(a + (seconds - ta) / max(tb - ta, 1e-6) * (b - a)), a, b))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+        ok = cap.grab()
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        if ok and i and not t:  # 沒有時間戳：只能相信平均幀率
+            return min(int(seconds * nominal), max(0, count - 2))
+        if ok and abs(t - seconds) < 1.01 / nominal or b - a < 2:
+            break
+        a, ta, b, tb = (i, t, b, tb) if ok and t < seconds else (a, ta, i, t if ok else tb)
+    return min(i, max(0, count - 2))
 
 
 def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: int = 3, seconds: float = 4.0,
@@ -164,8 +190,8 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
     size = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     nominal = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    first = min(int(max(0.0, start) * nominal), max(0, count - 2))
-    count = max(2, min(count, int(np.ceil(end * nominal)) if end else count) - first)
+    first = _index(cap, start, nominal, count)
+    count = max(2, min(count - first, int(np.ceil((end - max(0.0, start)) * nominal)) if end else count))
     looks = []
     for s, length in spread(count, nominal, windows, seconds):
         if s + first or looks:
@@ -178,7 +204,7 @@ def probe(path: str, fps: float | None = None, max_width: int = 1920, windows: i
             q.add(f, moved(f), cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
         looks.append(q)
     cap.release()
-    return conclude(looks, path, size, count, nominal, first, end is not None, fps, max_width)
+    return conclude(looks, path, size, count, nominal, first, end or None, fps, max_width)
 
 
 def _dup_level(change: float) -> float:
@@ -243,11 +269,12 @@ def frames(info: VideoInfo):
     """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.fps。"""
     cap, line, moved = _open(info.path, info.first), Timeline(info), Motion()
     whole = info.first + info.count >= int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    while whole or line.i + 1 < info.count:
+    while whole or info.end_s or line.i + 1 < info.count:
         ok, f = cap.read()
-        if not ok:
+        t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        if not ok or (info.end_s and t > info.end_s - 0.5 / info.file_fps):  # 手機在暗處會自動降低幀率，數張數會不準
             break
-        at = line.place(moved(f), cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+        at = line.place(moved(f), t)
         if at:
             yield at[0], info.prepare(f), at[1]
     cap.release()

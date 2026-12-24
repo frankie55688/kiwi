@@ -1,4 +1,7 @@
 """影片讀取：幀率、重複幀、黑邊、只看其中一段。"""
+import shutil
+import subprocess
+
 import cv2
 import numpy as np
 import pytest
@@ -55,9 +58,33 @@ def test_black_bars_are_cropped(tmp_path):
     assert abs(y0 - 60) <= 4 and abs(y1 - 300) <= 4 and x0 == 0 and x1 == 320
 
 
+def test_dim_footage_is_brightened(tmp_path):
+    """手機的 HDR 影片轉成一般影像會暗一大截：補到白色看起來是白色，不然球的顏色會學錯。"""
+    dim = [(f * 0.5).astype(np.uint8) for f in moving(60)]
+    info = video.probe(write(tmp_path / "dim.mp4", dim, 30.0))
+    assert info.gain == pytest.approx(video.BRIGHT / 128, rel=0.05)
+    seen = next(iter(video.frames(info)))[1]
+    assert 225 <= np.percentile(seen, 99.5) <= 245
+
+
+def test_normal_footage_is_left_alone(tmp_path):
+    info = video.probe(write(tmp_path / "a.mp4", moving(60), 30.0))
+    assert info.gain == 1.0
+
+
 def test_only_a_section(tmp_path):
     info = video.probe(write(tmp_path / "a.mp4", moving(300), 30.0), start=2.0, end=6.0)
     assert info.n == pytest.approx(120, abs=2) and info.start_s == pytest.approx(2.0, abs=0.05)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="要用 ffmpeg 做可變幀率的影片")
+def test_section_ends_on_time_when_the_frame_rate_changes(tmp_path):
+    """手機在暗處會自動降低幀率：用平均幀率數張數，會在幀率高的那一段提早結束。"""
+    whole, out = write(tmp_path / "a.mp4", moving(360), 30.0), str(tmp_path / "b.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", whole, "-vf", "select='if(lt(t,6),not(mod(n,3)),1)'", "-fps_mode", "vfr", out], check=True)
+    info = video.probe(out, start=7.0, end=11.0)
+    grid = [g for g, _, _ in video.frames(info)]
+    assert info.start_s == pytest.approx(7.0, abs=0.1) and info.start_s + grid[-1] / info.fps == pytest.approx(11.0, abs=0.12)
 
 
 @pytest.mark.parametrize("text, seconds", [("90", 90), ("1:30", 90), ("1:02:03", 3723), ("1h2m3s", 3723), ("45.5", 45.5), ("", None), (None, None)])

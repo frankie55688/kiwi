@@ -1,6 +1,7 @@
 // 影片 → 一幀一幀的 BGR 影像。用瀏覽器內建的（通常是硬體）解碼器，影片只在本機讀取。
 import { ALL_FORMATS, AudioSampleSink, BlobSource, BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, VideoSampleSink } from "./mediabunny.mjs";
 
+const HDR = { hlg: 1, "arib-std-b67": 1, pq: 2, smpte2084: 2, "smpte-st-2084": 2 };
 const CODE = { I420: 101, I420A: 101, NV12: 91, RGBA: 3, RGBX: 3, BGRA: 1, BGRX: 1 }; // OpenCV 的色彩轉換編號
 const U8 = 0, U8x4 = 24, FILM = 38;
 
@@ -15,12 +16,12 @@ export class Film {
     const [stats, start, width, height, rotation] = await Promise.all([track.computePacketStats(), track.getFirstTimestamp(), track.getDisplayWidth(), track.getDisplayHeight(), track.getRotation()]);
     film.track = track; film.input = input; film.sink = new VideoSampleSink(track); film.rotation = rotation;
     film.meta = { width, height, count: stats.packetCount, fps: stats.averagePacketRate, start };
-    film.prepare(0, 0, width, height, width, height, 1);
+    film.prepare(0, 0, width, height, width, height, 1, 1);
     return film;
   }
 
-  // 之後的畫面先裁切成 (x0, y0)–(x1, y1)，再縮放成 w × h；縮圖是它的 1/k
-  prepare(x0, y0, x1, y1, w, h, k) { const { width: W, height: H } = this.meta; this.view = [x0 / W, y0 / H, x1 / W, y1 / H, w, h, k]; }
+  // 之後的畫面先裁切成 (x0, y0)–(x1, y1)，再縮放成 w × h，亮度乘 gain 倍；縮圖是它的 1/k
+  prepare(x0, y0, x1, y1, w, h, k, gain) { const { width: W, height: H } = this.meta; this.view = [x0 / W, y0 / H, x1 / W, y1 / H, w, h, k]; this.gain = gain; }
 
   // 某幾個瞬間的小圖（選範圍時用），填滿 w × h，多的裁掉
   async *glance(times, w, h) {
@@ -82,7 +83,17 @@ export class Film {
     return off / n < 14;
   }
 
+  // 這個瀏覽器把 HDR 影格畫到畫布上時，會不會自己轉成一般的顏色：畫一格已知的綠色試試看（轉過的話，紅色會變成 0）
+  static converts(transfer) {
+    try {
+      const n = 16, d = new Uint8Array(n * n * 1.5).fill(125); d.fill(93, n * n, n * n * 1.25); d.fill(98, n * n * 1.25);
+      const f = new VideoFrame(d, { format: "I420", codedWidth: n, codedHeight: n, timestamp: 0, colorSpace: { primaries: "bt2020", transfer, matrix: "bt2020-ncl", fullRange: false } });
+      const g = new OffscreenCanvas(n, n).getContext("2d", { willReadFrequently: true }); g.drawImage(f, 0, 0); f.close(); return g.getImageData(8, 8, 1, 1).data[0] < 40;
+    } catch { return true; } // 試不出來就維持原樣
+  }
+
   async raw(s) {
+    const cs = s.colorSpace, hdr = (cs?.primaries === "bt2020" && HDR[cs.transfer]) || 0;
     const r = s.visibleRect, w = r.width & ~1, h = r.height & ~1, code = CODE[s.format];
     if (code && s.format !== "I420A" && this.copies !== false) {
       const yuv = code > 90, size = yuv ? (w * h * 3) / 2 : w * h * 4, buf = this.spare?.byteLength === size ? this.spare : new ArrayBuffer(size);
@@ -92,15 +103,15 @@ export class Film {
         await s.copyTo(buf, { rect: { x: r.x & ~1, y: r.y & ~1, width: w, height: h }, layout });
         const full = yuv && s.colorSpace?.fullRange ? 1 : 0;
         this.copies ??= !yuv || this.honest(s, buf, w, h, full);
-        if (this.copies) return { buf, w, h, code, turn: s.rotation, yuv, full, view: this.view };
+        if (this.copies) return { buf, w, h, code, turn: s.rotation, yuv, full, view: this.view, hdr };
         throw new Error("複製出來的影格和畫面不符");
       } catch (e) { this.copies = false; console.warn("改用畫布讀取影格：", e); }
     }
     // HDR 等特殊格式：請瀏覽器畫到畫布上再讀回來（同時裁切、縮放、轉正）
     const [, , , , tw, th, k] = this.view;
     if (this.canvas?.width !== tw || this.canvas?.height !== th) this.canvas = new OffscreenCanvas(tw, th), (this.ctx = this.canvas.getContext("2d", { willReadFrequently: true })), (this.ctx.imageSmoothingQuality = "high");
-    this.paint(s, this.ctx, tw, th);
-    return { buf: this.ctx.getImageData(0, 0, tw, th).data.buffer, w: tw, h: th, code: CODE.RGBA, turn: 0, yuv: false, full: 0, view: [0, 0, 1, 1, tw, th, k] };
+    this.paint(s, this.ctx, tw, th); if (hdr) this.managed ??= Film.converts(cs.transfer);
+    return { buf: this.ctx.getImageData(0, 0, tw, th).data.buffer, w: tw, h: th, code: CODE.RGBA, turn: 0, yuv: false, full: 0, view: [0, 0, 1, 1, tw, th, k], hdr: this.managed ? 0 : hdr };
   }
 
   // 錄音：從第 a 秒開始的單聲道聲音，之後用 sound() 一段一段拿。回傳取樣率，0 = 沒有聲音或不能解碼。
@@ -165,7 +176,7 @@ export class Film {
     cv.HEAPU8.set(new Uint8Array(f.buf), at);
     this.spare = f.buf;
     cv.HEAP32.set([at, f.yuv ? (f.h * 3) / 2 : f.h, f.w, f.yuv ? U8 : U8x4], cv._in_desc() >> 2);
-    cv.HEAPF64.set([f.code, f.turn, ...f.view, this.fresh ? 1 : 0, f.full], cv._params() >> 3);
+    cv.HEAPF64.set([f.code, f.turn, ...f.view, this.fresh ? 1 : 0, f.full, this.gain, f.hdr], cv._params() >> 3);
     this.fresh = false;
     if (cv._call(FILM, 1) !== 2) throw new Error(cv.UTF8ToString(cv._error_text()));
     const d = cv.HEAP32.subarray(cv._out_desc() >> 2, (cv._out_desc() >> 2) + 8), heap = mem.HEAPU8;
