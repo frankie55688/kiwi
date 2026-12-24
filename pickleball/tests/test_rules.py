@@ -137,6 +137,24 @@ def test_a_net_cord_does_not_turn_a_speed_up_into_a_dink():
     assert s["net_cord"] == 0.63 and s["landing_zone"] == "far_kitchen" and s["aim"][1] < 12 and s["type"] == "speed-up"
 
 
+def _ending(land, then, sd=0.1, role="rally"):
+    """遠端 3 號打到 land，近端 2 號又碰了一下，球接著到 then。"""
+    from pickleball_analyzer.decoder import Event
+    hit = lambda t, p, side, player, role="rally": Event("hit", t, np.array(p, float), side=side, player=player, role=role)
+    return [hit(1.0, [5.0, 44.5, 2.5], "near", 1, "serve"), Event("bounce", 1.9, np.array([15.0, 6.0, 0.0])), hit(2.5, [15.0, 0.0, 2.0], "far", 3, role),
+            Event("bounce", 3.4, np.array([*land, 0.0]), pos_sd=np.array([sd, 0.0, 0.0])), hit(3.8, [land[0] + 1, land[1] + 1.5, 2.0], "near", 2), Event("bounce", 4.0, np.array([*then, 0.0]))]
+
+
+def test_touching_a_dead_ball_is_not_a_shot():
+    """實際影片的第 4 回合：球擦網後落在邊線外 0.38 呎，2 號用拍子把死球擋下來。這一分是 3 號出界，不是 2 號失誤。"""
+    shots = lambda ev: sum(e.kind == "hit" for e in analytics.played_out(ev))
+    assert shots(_ending([20.38, 28.8], [22.3, 30.7], 0.13)) == 2 and shots(_ending([10.0, 45.0], [10.0, 5.0])) == 2  # 擋下來；打回對面給人撿
+    assert shots(_ending([20.05, 28.8], [22.3, 30.7])) == 3 and shots(_ending([18.0, 40.0], [18.0, 39.0])) == 3  # 壓線、界內：照樣算第 3 拍
+    assert shots(_ending([20.38, 28.8], [10.0, 5.0], 0.4)) == 3  # 量得不準，而且他好好地打過去了：不能說是死球
+    ev = _ending([20.6, 28.8], [10.0, 5.0])
+    assert shots(ev[:-1] + [ev[2].__class__("hit", 4.6, np.array([10.0, 3.0, 2.0]), side="far", player=4), ev[2].__class__("hit", 5.6, np.array([10.0, 40.0, 2.0]), side="near", player=1)]) == 5  # 大家都繼續打：當作界內
+
+
 def test_third_shot_drop_or_drive():
     kind = lambda k, v, zone="far_deep": analytics.third_shot({"type": k, "speed_mph": v, "landing_zone": zone})
     assert kind("drop", 26.0, "far_kitchen") == "drop" and kind("drive", 43.0) == "drive" and kind("lob", 30.0) == "lob"
@@ -160,3 +178,21 @@ def test_tactics_are_honest_about_missing_starts_and_ends():
     assert r["tactics"]["exchanges"] == [{"from": 1, "to": 3, "count": 3, "broken_by": None}] and t["teams"]["near"]["serves"] == 0
     w = _played("serve", "return", "drive", "volley", "smash", reason="winner", mph={3: 40.0})
     assert analytics.tactics([w])["players"]["1"]["winners"] == 1 and w["tactics"]["third"]["kind"] == "drive" and w["tactics"]["end"]["forced"] is None
+
+
+def test_tactics_in_the_csv_and_the_printed_summary(tmp_path, capsys):
+    import csv
+
+    from pickleball_analyzer.__main__ import _print_summary
+    from pickleball_analyzer.pipeline import write_events_csv
+    r = _played("serve", "return", "drop", "dink", "dink", "dink", "speed-up", "block", reason="net", mph={1: 45.0, 3: 22.0, 7: 36.0})
+    for s in r["shots"]:
+        s.update(t=float(s["n"]), contact=[10.0, 20.0, 2.0], net_clearance_in=4.0)
+    res = {"rallies": [r], "players": [{"id": k, "name": f"{k} 號"} for k in (1, 2, 3, 4)], "summary": {"rallies": 1, "shots": 8, "avg_shots_per_rally": 8.0, "avg_speed_mph": 20.0}, "tactics": analytics.tactics([r])}
+    write_events_csv(res, tmp_path / "shots.csv")
+    rows = [q["tactic"] for q in csv.DictReader((tmp_path / "shots.csv").open(encoding="utf-8-sig"))]
+    assert rows == ["serve", "", "third_drop", "dinks_1", "dinks_2", "dinks_3", "broke_dinks", "forced_error"]
+    _print_summary(res)
+    text = capsys.readouterr().out
+    for line in ("第 1 個回合：8 拍，丁克 3 拍", "72 km/h", "第三拍：1 號 掉球 35 km/h", "第 4–6 拍，連續 3 拍", "第 7 拍加速 58 km/h 先打破", "掛網（受迫失誤）"):
+        assert line in text, (line, text)

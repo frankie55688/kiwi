@@ -1,15 +1,15 @@
 // 把一個回合的實際影片剪下來，留在這台裝置裡：之後從分析紀錄打開，看到的也是實際影片。
-// 檔案不大就原封不動剪下來；手機拍的大檔重新壓成 720p，只留有在分析的那一塊畫面。
+// 1080p 以內、流量不大的，原封不動剪下來（畫質不變，也幾乎不用等）；更大的檔案重新壓成 720p，只留有在分析的那一塊畫面。
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSource, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output, VideoSampleSink, canEncodeVideo } from "./mediabunny.mjs";
 
-const SIDE = 720, RATE = 4e6; // 短邊最多幾點、每秒幾位元
+const SIDE = 720, RATE = 4e6, KEEP = 10e6, BACK = 6; // 重新壓縮時：短邊最多幾點、每秒幾位元。原封不動：每秒最多幾位元、最多從前面幾秒的關鍵幀開始
 
 /** 第 a 到 b 秒 → { buf, at：這段從原影片的第幾秒開始, crop：只留了哪一塊（原影片的像素；null = 整個畫面） }。crop：分析用的那一塊 */
 async function cut(file, a, b, crop) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), track = await input.getPrimaryVideoTrack(), voice = await input.getPrimaryAudioTrack();
   const [W, H, rate, first, codec, config] = await Promise.all([track.getDisplayWidth(), track.getDisplayHeight(), track.computePacketStats(300).then((s) => s.averageBitrate), track.getFirstTimestamp(), track.getCodec(), track.getDecoderConfig()]);
-  const [x0, y0, x1, y1] = crop ?? [0, 0, W, H], cw = x1 - x0, ch = y1 - y0, k = Math.min(1, SIDE / Math.min(cw, ch)), w = 2 * Math.round((cw * k) / 2), h = 2 * Math.round((ch * k) / 2), part = cw * ch < 0.8 * W * H;
-  const small = Math.min(W, H) <= SIDE && rate < 1.5 * RATE && !part && ["avc", "hevc"].includes(codec), make = !small && (await canEncodeVideo("avc", { width: w, height: h, bitrate: RATE }).catch(() => false));
+  const [x0, y0, x1, y1] = crop ?? [0, 0, W, H], cw = x1 - x0, ch = y1 - y0, k = Math.min(1, SIDE / Math.min(cw, ch)), w = 2 * Math.round((cw * k) / 2), h = 2 * Math.round((ch * k) / 2);
+  const small = Math.min(W, H) <= 1080 && rate < KEEP && ["avc", "hevc"].includes(codec) && a - ((await new EncodedPacketSink(track).getKeyPacket(Math.max(a, first)))?.timestamp ?? first) < BACK, make = !small && (await canEncodeVideo("avc", { width: w, height: h, bitrate: RATE }).catch(() => false));
   const out = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() }), sink = new EncodedPacketSink(track), jobs = []; let at = Math.max(a, first);
   if (make) {
     const c = new OffscreenCanvas(w, h), pen = c.getContext("2d", { alpha: false }), src = new CanvasSource(c, { codec: "avc", bitrate: RATE, keyFrameInterval: 1 }), sx = w / cw, sy = h / ch; pen.imageSmoothingQuality = "high"; out.addVideoTrack(src);

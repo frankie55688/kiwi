@@ -10,7 +10,7 @@ import time
 import cv2
 import numpy as np
 
-from . import analytics, pose, sound, video
+from . import analytics, motion, pose, sound, video
 from .camera import Camera
 from .court import NEAR, TEAM_COLORS, Court
 from .decoder import kink_score
@@ -252,12 +252,12 @@ def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[i
         "ball": ball,
         "player_tracks": {str(p): [[f, *np.round(xy[f], 2).tolist()] for f in range(0, len(xy), 2) if np.isfinite(xy[f, 0])]
                           for p, xy in feet.items()},
-        "poses": pose.pack(bodies, hands) if bodies else None,
+        "poses": pose.pack(motion.refine(bodies, cams, hands, [s for r in rallies for s in r["shots"]]), hands, True) if bodies else None,
         "sync": (delays, cam, sure),
     }
 
 
-CSV_FIELDS = ["n", "t", "player", "type", "speed_mph", "speed_sd_mph", "net_clearance_in", "apex_ft", "volley", "off_kitchen_ft",
+CSV_FIELDS = ["n", "t", "player", "type", "tactic", "speed_mph", "speed_sd_mph", "net_clearance_in", "apex_ft", "volley", "off_kitchen_ft",
               "incoming_mph", "reaction_s", "contact_x", "contact_y", "contact_z", "landing_x", "landing_y", "landing_zone", "result", "sound_ms"]
 
 
@@ -267,7 +267,8 @@ def write_events_csv(result: dict, path: str):
         w = csv.writer(f)
         w.writerow(["rally"] + CSV_FIELDS)
         for ri, r in enumerate(result["rallies"], 1):
+            tags = analytics.tactic_tags(r)
             for s in r["shots"]:
-                d = {**s, "player": names.get(s["player"], s["player"]), "contact_x": s["contact"][0], "contact_y": s["contact"][1],
+                d = {**s, "tactic": " ".join(tags.get(s["n"], [])), "player": names.get(s["player"], s["player"]), "contact_x": s["contact"][0], "contact_y": s["contact"][1],
                      "contact_z": s["contact"][2], "landing_x": s["landing"] and s["landing"][0], "landing_y": s["landing"] and s["landing"][1]}
                 w.writerow([ri] + ["" if d.get(k) is None else d[k] for k in CSV_FIELDS])

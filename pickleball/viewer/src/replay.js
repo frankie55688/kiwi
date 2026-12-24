@@ -57,7 +57,7 @@ export class Replay {
     for (const r of this.rallies) { r.won = [{ ...won }]; if (r.winner) won[r.winner]++; r.won.push({ ...won }); } // 這一回合之前、之後，兩隊各贏了幾個回合
     this.shots = this.rallies.flatMap((r) => r.shots.map((s) => { s.rally = r.i; return s; }));
     this.hz = d.poses ? d.poses.hz : 25;
-    this.pose = {};
+    this.pose = {}; this.fitted = !!d.poses?.fit; // fitted：骨架是整段動作一起解出來的（骨頭長度固定、腳不滑），可以直接照著擺
     if (d.poses) for (const [p, q] of Object.entries(d.poses.players)) this.pose[p] = { hand: q.hand, scale: q.scale, parts: (q.parts || [{ t0: 0, n: q.n, data: q.data }]).map((v) => ({ ...v })) }; // 用到那一段才解開
     this.tracks = {};
     for (const [p, list] of Object.entries(d.player_tracks || {})) this.tracks[p] = list;

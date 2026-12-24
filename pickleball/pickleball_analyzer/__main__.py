@@ -20,18 +20,43 @@ import sys
 import numpy as np
 
 
+TYPES = {"serve": "發球", "return": "接發球", "drop": "掉球", "drive": "抽球", "dink": "丁克", "speed-up": "加速", "counter": "反擊", "block": "擋球", "reset": "重置",
+         "volley": "截擊", "lob": "高吊球", "smash": "扣殺", "groundstroke": "落地球"}
+SIDES = {"near": "近端", "far": "遠端"}
+REASONS = {"winner": "致勝球", "ace": "發球得分", "net": "掛網", "out": "出界", "serve_fault": "發球失誤", "two_bounce_fault": "違反兩跳規則", "kitchen_fault": "踩進廚房", "unknown": "沒拍到結果"}
+
+
+def _tactics_text(r: dict, name) -> list[str]:
+    """一個回合的戰術紀錄，一行一件事。"""
+    t, out = r["tactics"], []
+    pace = lambda e: "" if e.get("speed_mph") is None else f" {e['speed_mph'] * 1.609344:.0f} km/h"
+    won = lambda e: "" if e.get("won") is None else "，這一回合拿下" if e["won"] else "，這一回合沒拿下"
+    if t["serve"]:
+        out.append(f"發球：{name(t['serve'])}{pace(t['serve'])}")
+    if t["third"]:
+        out.append(f"第三拍：{name(t['third'])} {TYPES[t['third']['kind']]}{pace(t['third'])}{won(t['third'])}")
+    for x in t["exchanges"]:
+        b = x["broken_by"]
+        out.append(f"丁克對打：第 {x['from']}–{x['to']} 拍，連續 {x['count']} 拍" + (f"；{name(b)} 第 {b['shot']} 拍{TYPES[b['type']]}{pace(b)} 先打破{won(b)}" if b else "，沒有人打破"))
+    if t["end"]:
+        e = t["end"]
+        out.append(f"結束：{name(e)} 第 {e['shot']} 拍{TYPES[e['type']]}" + ("致勝" if e["kind"] == "winner" else f"{REASONS[e['how']]}（{'受迫' if e['forced'] else '非受迫'}失誤）"))
+    return out
+
+
 def _print_summary(res: dict):
-    s = res["summary"]
-    names = {p["id"]: p["name"] for p in res["players"]}
-    dash = lambda v, fmt="{:.1f}": "—" if v is None else fmt.format(v)
-    print(f"\n回合 {s['rallies']}，總拍數 {s['shots']}，平均每回合 {s['avg_shots_per_rally']} 拍，"
-          f"平均球速 {s['avg_speed_mph']} mph，平均過網高度 {s['avg_net_clearance_in']} in")
+    s, names = res["summary"], {p["id"]: p["name"] for p in res["players"]}
+    name = lambda e: names.get(e.get("player"), "不明")
+    kmh = lambda v: "—" if v is None else f"{v * 1.609344:.0f}"
+    print(f"\n{s['rallies']} 個回合，共 {s['shots']} 拍，平均每回合 {s['avg_shots_per_rally']} 拍，平均球速 {kmh(s['avg_speed_mph'])} km/h")
     for i, r in enumerate(res["rallies"], 1):
-        print(f"  回合 {i}: {len(r['shots'])} 拍，勝方 {r['winner']}（{r['reason']}），比分 "
-              f"{r['score_after']['near']}-{r['score_after']['far']}")
+        won = f"{SIDES[r['winner']]}拿下（{REASONS[r['reason']]}）" if r["winner"] else "結果沒拍到"
+        print(f"\n第 {i} 個回合：{len(r['shots'])} 拍，丁克 {r['tactics']['dinks']} 拍，{won}")
+        for line in _tactics_text(r, name):
+            print(f"  {line}")
         for sh in r["shots"]:
-            nc = "" if sh["net_clearance_in"] is None else f"  過網 {sh['net_clearance_in']:+.1f}in"
-            print(f"     [{sh['t']:6.2f}] {names.get(sh['player'], '?')}.{sh['type']}  {dash(sh['speed_mph'])} mph{nc}")
+            net = "" if sh["net_clearance_in"] is None else f"  過網 {sh['net_clearance_in'] * 2.54:.0f} cm"
+            print(f"    {sh['t']:7.2f} 秒  第 {sh['n']} 拍  {name(sh)}  {TYPES[sh['type']]}  {kmh(sh['speed_mph'])} km/h{net}")
 
 
 def cmd_analyze(a):

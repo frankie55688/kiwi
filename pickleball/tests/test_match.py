@@ -136,6 +136,19 @@ def test_turning_twice_changes_nothing(game):
         assert a[k] == b[k]
 
 
+def test_only_solved_motion_is_marked_as_solved(game):
+    parts = copy.deepcopy(game[1])
+    assert "fit" not in match.merge(parts)["poses"]
+    for p in parts:
+        p["poses"]["fit"] = 1
+    assert match.merge(parts)["poses"]["fit"] == 1 and match.turn(copy.deepcopy(parts[0]))["poses"]["fit"] == 1
+    del parts[2]["poses"]["fit"]  # 有一段是以前分析的
+    assert "fit" not in match.merge(parts)["poses"]
+    for p in parts:
+        p["poses"] = None
+    assert match.merge(parts)["poses"] is None
+
+
 def test_partners_in_the_same_clothes_are_reported(game):
     d, *_ = game
     twins = {**LOOKS, 4: LOOKS[3]}

@@ -302,7 +302,8 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
     stats = analytics.player_stats(rallies, feet, fps)
     for i, s in stats.items():
         s["team"] = teams[i]
-    ranked, posed = sorted(teams), next((r["poses"] for r in parts if r.get("poses")), None)
+    ranked, posed = sorted(teams), [r["poses"] for r in parts if r.get("poses")]
+    fit = {"fit": 1} if posed and all(q.get("fit") for q in posed) else {}  # 有一段是舊版分析的，整場就照舊版的方式擺
     names = {i: f"Player {c}" for i, c in zip(ranked, "ABCD")}
     span = [q["end_t"] - q["start_t"] for q in rallies]
     share = lambda key: round(float(np.average([r["meta"].get(key) or 0.0 for r in parts], weights=[max(1, len(r["rallies"])) for r in parts])), 3)
@@ -318,8 +319,8 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         "summary": analytics.summary(rallies),
         "ball": out["ball"],
         "player_tracks": out["player_tracks"],
-        "poses": posed and {**{k: v for k, v in posed.items() if k != "players"}, "players": {
-            str(i): {"hand": max(b["hand"], key=b["hand"].get), "scale": round(sum(s * h for s, h in b["scale"]) / sum(h for _, h in b["scale"]), 3), "parts": b["parts"]} for i, b in sorted(bodies.items()) if b["parts"]}},
+        "poses": {**{k: v for k, v in posed[0].items() if k not in ("fit", "players")}, **fit, "players": {
+            str(i): {"hand": max(b["hand"], key=b["hand"].get), "scale": round(sum(s * h for s, h in b["scale"]) / sum(h for _, h in b["scale"]), 3), "parts": b["parts"]} for i, b in sorted(bodies.items()) if b["parts"]}} if posed else None,
         "meta": {**{k: copy.deepcopy(v) for k, v in base.items() if k not in ("cameras", "cuts", "shown", "moves", "sound")},
                  "title": title or base["title"], "fps": round(fps, 3), "frames": int(round(max(q["end_t"] for q in rallies) * fps)) + 1,
                  "source": {**base["source"], "start_s": 0.0}, "cameras": cams, "cuts": cuts, "shown": shown, "moves": moves if shaky else None,

@@ -310,6 +310,7 @@ class Body:
     joints: np.ndarray  # (T, 21, 3) 英尺；NaN = 沒有資料
     scale: float  # 體型（1 = 模型的平均身材）
     sd: np.ndarray | None = None  # (T, 3) 身體位置的標準差（腳被擋住時會變大）
+    seen: tuple | None = None  # 每一筆觀測 (時刻, 機位, 影像座標 (K, 21, 2), 可見度 (K, 21), 骨盆 (K, 3), 各關節相對骨盆 (K, 21, 3))，給 motion.refine()
 
     def at(self, t: np.ndarray, j: int | list[int]) -> np.ndarray:
         """時刻 t（秒）某個關節的位置，線性內插。"""
@@ -480,13 +481,13 @@ def lift(raw: dict[int, RawPose], cams: list, courts: list, cam: np.ndarray, box
             s0, sd = float(np.median([f[2] for f in fit])), 0.03
         o = np.argsort(t[good], kind="stable")
         tt, C, R = t[good][o], np.array([f[0] for f in fit])[o], np.array([f[3] for f in fit])[o]
-        V, vj = _joints(np.array([f[1] for f in fit]))[o], _joints(vis[..., None])[o, :, 0]
+        V, vj, uv = _joints(np.array([f[1] for f in fit]))[o], _joints(vis[..., None])[o, :, 0], _joints(uv)[o]
         med = np.array([np.median(C[max(0, i - 6):i + 7], axis=0) for i in range(len(C))])
         R = R * np.where(np.linalg.norm((C - med)[:, :2], axis=1) > 3.0, 100.0, 1.0)[:, None, None]  # 跳到別的地方去的：多半看錯人
         at = np.arange(0, int(np.ceil((seconds or tt[-1]) * hz)) + 1) / hz
         root, dev = _track(tt, C, R, at, 80.0, 0.6)
         J = root[:, None] + _smooth(tt, V, np.clip(vj, 0.02, 1.0), at, 0.045)
-        out[p] = Body(hz, _plant(J, hz), s0, dev)
+        out[p] = Body(hz, _plant(J, hz), s0, dev, (tt, k[good][o], uv, vj, C, V))
     return out
 
 
@@ -587,11 +588,11 @@ def swatch(lab) -> str | None:
     return "#%02x%02x%02x" % tuple(int(round(255 * v)) for v in c)
 
 
-def pack(bodies: dict[int, Body], hands: dict[int, str]) -> dict:
-    """存進 replay.json 的格式：int16（0.01 ft），NaN = −32768。"""
+def pack(bodies: dict[int, Body], hands: dict[int, str], fitted: bool = False) -> dict:
+    """存進 replay.json 的格式：int16（0.01 ft），NaN = −32768。fitted：是 motion.refine() 解出來的動作（骨頭長度固定、腳不滑），動畫可以照著擺。"""
     import base64
 
-    out = {"hz": next(iter(bodies.values())).hz if bodies else 25.0, "joints": JOINTS, "unit_ft": 0.01, "players": {}}
+    out = {"hz": next(iter(bodies.values())).hz if bodies else 25.0, "joints": JOINTS, "unit_ft": 0.01, **({"fit": 1} if fitted else {}), "players": {}}
     for p, b in bodies.items():
         q = np.where(np.isfinite(b.joints), np.clip(np.round(b.joints * 100), -32000, 32000), -32768).astype("<i2")
         out["players"][str(p)] = {"hand": hands.get(p, "r"), "scale": round(b.scale, 3), "n": len(q), "data": base64.b64encode(q.tobytes()).decode()}

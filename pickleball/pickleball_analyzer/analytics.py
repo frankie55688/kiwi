@@ -22,7 +22,7 @@ from .court import (
     side_of,
     zone_of,
 )
-from .decoder import DRAG_K, Flight, net_height
+from .decoder import DRAG_K, Event, Flight, net_height
 from .events import RallyTrack, player_sides
 
 FTPS_TO_MPH = 3600 / 5280
@@ -34,6 +34,7 @@ KITCHEN_LINE_FT = 4.0  # 離廚房線這個距離以內算「在網前」
 DINK_FT = 5.0  # 退後一步等球彈起來再輕輕放過去，還是丁克
 SHALLOW_FT = 3.0  # 落在對方廚房線後這個距離以內：目標是廚房，只是放深了
 PUSH_MPH = 19.0  # 在網前打到更深的地方，這個速度以上就是加速
+BALL_FT = 0.12  # 球的半徑：碰到一點線就是界內
 SPEED_FLOOR = 0.4, 0.015  # 球速再怎麼準也有的誤差 (mph, 比例)：球的阻力、旋轉和模型不完全一樣
 
 SHOT_TYPES = ("serve", "return", "drop", "drive", "dink", "speed-up", "counter", "block", "reset", "volley",
@@ -94,6 +95,31 @@ def _r(v, nd=2):
     return None if v is None else [round(float(x), nd) for x in v] if np.ndim(v) else round(float(v), nd)
 
 
+def _miss(land: Event, hit: Event) -> float:
+    """落點離界內多遠（ft，負的是界內）。發球要落在對角的發球區。"""
+    x, y = land.pos[:2]
+    x0, x1, y0, y1 = service_box(other_side(hit.side), hit.pos[0]) if hit.role == "serve" else (0.0, COURT_WIDTH, 0.0, COURT_LENGTH)
+    return max(x0 - x, x - x1, y0 - y, y - y1)
+
+
+def played_out(ev: list[Event]) -> list[Event]:
+    """球已經落在界外，之後只是有人順手再碰一下（擋下來、打回去給人撿）：那一下和它後面的都不算。
+
+    只看最後兩拍：出界之後又連打好幾拍，表示場上的人都認為是界內，多半是量測誤差。
+    """
+    hits = [i for i, e in enumerate(ev) if e.kind == "hit"]
+    if len(hits) < 2:
+        return ev
+    a, b = hits[-2:]
+    land = next((e for e in ev[a + 1:b] if e.kind == "bounce"), None)
+    if land is None or side_of(land.pos[1]) == ev[a].side:
+        return ev
+    sd = float(np.hypot(0.08, 0.3 if land.pos_sd is None else np.linalg.norm(land.pos_sd[:2])))  # 0.08：球場線本身的誤差
+    then = next((e for e in ev[b + 1:] if e.kind in ("bounce", "net")), None)
+    failed = then is not None and (then.kind == "net" or side_of(then.pos[1]) == ev[b].side)  # 再碰的那一下沒打過去：更像是死球
+    return ev[:b] if _miss(land, ev[a]) > BALL_FT + (0.6 if failed else 1.3) * sd else ev
+
+
 def is_rally(rt: RallyTrack) -> bool:
     """排除撿球、拋球給隊友之類的假回合：只有一拍時，必須像一個真的發球。"""
     hits = [i for i, e in enumerate(rt.events) if e.kind == "hit"]
@@ -113,7 +139,7 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
 
     toes：每一幀最靠近網子的腳尖 (y, 標準差)（有骨架時）；沒有就用兩腳中點與 foot_sd。誤差決定多有把握才判踩廚房。
     """
-    ev, fl = rt.events, rt.flights
+    ev, fl = played_out(rt.events), rt.flights
     hits = [i for i, e in enumerate(ev) if e.kind == "hit"]
     shots = []
     for n, i in enumerate(hits):
@@ -435,6 +461,24 @@ def rally_tactics(r: dict) -> dict:
         hurried = before is not None and (before in ("speed-up", "counter", "drive", "smash") or (s.get("incoming_mph") or 0) >= HOT_MPH or (s.get("reaction_s") or 9) < 0.55)
         out["end"] = {**who(s), "kind": "winner" if won else "error", "how": r["reason"], "type": s["type"], "forced": None if won else bool(hurried)}
     return out
+
+
+def tactic_tags(r: dict) -> dict[int, list[str]]:
+    """第幾拍 → 在戰術紀錄裡是什麼：serve、third_drop、dinks_3（這段丁克對打的第 3 拍）、broke_dinks、winner、forced_error…"""
+    t, tags = r.get("tactics") or rally_tactics(r), {}
+    put = lambda n, tag: tags.setdefault(n, []).append(tag)
+    if t["serve"]:
+        put(1, "serve")
+    if t["third"]:
+        put(3, f"third_{t['third']['kind']}")
+    for x in t["exchanges"]:
+        for n in range(x["from"], x["to"] + 1):
+            put(n, f"dinks_{n - x['from'] + 1}")
+        if x["broken_by"]:
+            put(x["broken_by"]["shot"], "broke_dinks")
+    if t["end"]:
+        put(t["end"]["shot"], "winner" if t["end"]["kind"] == "winner" else "forced_error" if t["end"]["forced"] else "unforced_error")
+    return tags
 
 
 def tactics(rallies: list[dict]) -> dict:

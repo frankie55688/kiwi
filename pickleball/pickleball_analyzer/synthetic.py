@@ -209,6 +209,7 @@ class Timeline:
     bounces: list = field(default_factory=list)
     dead_bounces: list = field(default_factory=list)  # 死球之後的彈跳：真的有發生，但不影響比賽
     nets: list = field(default_factory=list)
+    taps: list = field(default_factory=list)  # 球已經出界，有人順手再碰一下
     rallies: list = field(default_factory=list)
 
     def key(self, pid, t, xy):
@@ -258,7 +259,7 @@ SHOTS = {
 ENDINGS = ["winner", "out", "kitchen_fault", "net", "winner", "out_wide", "net", "winner", "out"]
 
 
-def simulate_match(n_rallies: int = 4, seed: int = 7, shots_range: tuple[int, int] = (5, 9)) -> Timeline:
+def simulate_match(n_rallies: int = 4, seed: int = 7, shots_range: tuple[int, int] = (5, 9), taps: float = 0.0) -> Timeline:
     """模擬一場雙打。發球權與站位依照正式規則（得分才換邊發球、輸球先換第二發球員再換隊）。"""
     rng = np.random.default_rng(seed)
     tl = Timeline()
@@ -272,9 +273,11 @@ def simulate_match(n_rallies: int = 4, seed: int = 7, shots_range: tuple[int, in
     if n_rallies >= 3:  # 前三回合一定有一次廚房犯規
         order.remove(ENDINGS.index("kitchen_fault"))
         order.insert(2, ENDINGS.index("kitchen_fault"))
+    aside = np.random.default_rng(90_000 + seed) if taps else None  # 另外的亂數：加不加這一下，其他的都不變
     for r in range(n_rallies):
         sim = _Rally(tl, rng, serving, server, right, n_shots=int(rng.integers(*shots_range)),
                      ending=ENDINGS[order[r % len(order)]])
+        sim.taps, sim.aside = taps, aside
         t = sim.play(t) + float(rng.uniform(1.6, 2.6))
         ra = tl.rallies[-1]
         ra["score"] = [score[serving], score[_opp(serving)], server_no]
@@ -303,7 +306,7 @@ class _Rally:
     def __init__(self, tl, rng, serving, server, right, n_shots, ending):
         self.tl, self.rng, self.serving, self.server, self.right = tl, rng, serving, server, right
         self.n = max(n_shots, 6) if ending == "kitchen_fault" else n_shots
-        self.ending, self.k = ending, tl.k_ball
+        self.ending, self.k, self.taps, self.aside = ending, tl.k_ball, 0.0, None
         self.pos = {}
         for p, side in TEAM_OF.items():
             on_right = right[side] == p
@@ -459,6 +462,23 @@ class _Rally:
         self.tl.flights.append(Roll(t1, end, fb.pos(t1), fb.vel(t1) * 0.8))
         return end
 
+    def _tap(self, fb, opp):
+        """球已經出界，接球的人還是順手碰一下：把球擋下來，或打回對面給人撿。這一下不算比賽。"""
+        r, tt = self.aside, fb.t0 + self.aside.uniform(0.25, 0.7) * fb.time_to_ground()
+        p, pid = fb.pos(tt), min((q for q in TEAM_OF if TEAM_OF[q] == opp), key=lambda q: np.linalg.norm(self.pos[q] - fb.p0[:2]))
+        self.pos[pid] = np.array([p[0] + r.uniform(-1.5, 1.5), p[1] - _toward_net(opp) * r.uniform(0.3, 2.0)])
+        self.tl.key(pid, tt - 0.05, self.pos[pid])
+        self.tl.key(pid, tt + 0.1, self.pos[pid])
+        fb.t1 = tt
+        if r.random() < 0.55:
+            v = np.array([r.uniform(-4, 4), r.uniform(-4, 4), r.uniform(-3, 5)])
+        else:
+            v = launch(p, [*_at(_opp(opp), r.uniform(2, 18), r.uniform(4, 18)), 0.0], r.uniform(1.0, 1.5), self.k, 0.0)
+        out = Flight(tt, np.inf, p, v, self.k)
+        self.tl.flights.append(out)
+        self.tl.taps.append({"t": tt, "pid": pid})
+        return out
+
     def play(self, t):
         tl, rng = self.tl, self.rng
         t_ready = t
@@ -524,7 +544,7 @@ class _Rally:
                 self._move(t, t + T)
                 fb = self._bounce_event(fl, t + T)
                 t2 = t + T + fb.time_to_ground()
-                fb = self._bounce_event(fb, t2)
+                fb = self._tap(fb, opp) if reason == "out" and self.aside is not None and self.aside.random() < self.taps else self._bounce_event(fb, t2)
                 end = t + T if reason == "out" else t2
                 roll = self._roll_out(fb)
                 break
@@ -603,14 +623,14 @@ def gt_shots(tl: Timeline) -> list[dict]:
 
 
 def simulate_tracks(seed: int = 7, n_rallies: int = 3, shots_range: tuple[int, int] = (5, 9), fps: float = 30.0, cams: list | None = None,
-                    cuts: list[float] | None = None, delays: list[float] | None = None, px_noise: float = 0.6, drop: float = 0.06, foot_noise: float = 0.5) -> dict:
+                    cuts: list[float] | None = None, delays: list[float] | None = None, px_noise: float = 0.6, drop: float = 0.06, foot_noise: float = 0.5, taps: float = 0.0) -> dict:
     """不渲染影片，直接由模擬器產生「追蹤結果」：球的 2D 軌跡（取整、雜訊、漏失、短暫遮擋）與球員腳的位置。
 
-    幾秒內就能評估 3D 解碼器，不受偵測器影響。cams：多機位時的相機；cuts：每隔幾秒輪流切換機位；delays：各機位慢幾秒。
+    幾秒內就能評估 3D 解碼器，不受偵測器影響。cams：多機位時的相機；cuts：每隔幾秒輪流切換機位；delays：各機位慢幾秒；taps：出界之後還有人順手碰一下球的機率。
     回傳 {traj, feet, cam, cams, fps, gt}；gt 的格式和 render_video 相同，可以直接交給 evaluate()。
     """
     cams, delays = cams or [SynthCamera()], delays or [0.0] * len(cams or [1])
-    tl = simulate_match(n_rallies=n_rallies, seed=seed, shots_range=shots_range)
+    tl = simulate_match(n_rallies=n_rallies, seed=seed, shots_range=shots_range, taps=taps)
     rng = np.random.default_rng(1000 + seed)
     n = int((max(b for _, b in tl.visible) + 0.5) * fps)
     cam = np.zeros(n, int)
