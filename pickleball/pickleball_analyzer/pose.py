@@ -104,6 +104,7 @@ class RawPose:
     world: np.ndarray  # (K, 33, 3) 公尺；影像的右、下、遠離鏡頭；原點在骨盆
     score: np.ndarray  # (K,)
     wear: np.ndarray | None = None  # (S, 4, 3) 隔一陣子看一次：帽子或頭髮、上衣、褲子、鞋子的顏色 (Lab)，NaN = 看不清楚
+    worn: np.ndarray | None = None  # (S,) 上面那幾次各是第幾幀
 
 
 MIN_SCORE = 0.5  # 骨架信心的中位數低於這個就不採用（真人轉播約 1.0）
@@ -239,7 +240,7 @@ class Crops:
             self.seen.append(s)
             crop = self.peek.pop((g, p), None)
             if crop is not None and s > 0.5:
-                self.wear[p].append(wear(crop, lm, _hidden(self.trk.boxes, p, g, uv)))
+                self.wear[p].append((g, wear(crop, lm, _hidden(self.trk.boxes, p, g, uv))))
 
     @property
     def hopeless(self) -> bool:
@@ -253,7 +254,8 @@ class Crops:
     def result(self) -> dict[int, RawPose]:
         rows = {} if self.hopeless else {p: sorted(v, key=lambda r: r[0]) for p, v in self.out.items() if len(v) >= 5}
         return {p: RawPose(np.array([r[0] for r in v]), np.array([r[1] for r in v], np.float32), np.array([r[2] for r in v], np.float32),
-                           np.array([r[3] for r in v], np.float32), np.array(self.wear[p], np.float32).reshape(-1, 4, 3)) for p, v in rows.items()}
+                           np.array([r[3] for r in v], np.float32), np.array([w for _, w in self.wear[p]], np.float32).reshape(-1, 4, 3),
+                           np.array([g for g, _ in self.wear[p]], int)) for p, v in rows.items()}
 
 
 def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float = 25.0, kind: str = "full", workers: int | None = None,
@@ -277,7 +279,7 @@ def detect(info: video.VideoInfo, trk, spans: list[tuple[int, int]], hz: float =
                 progress(min(1.0, who[-1][0] / max(todo.end, 1)))
 
     try:
-        for g, frame, dup in video.frames(info):
+        for g, frame, dup in video.pick(info, trk.at, sorted(ask)) if ask and not spans and getattr(trk, "at", None) else video.frames(info):
             if g > todo.end:
                 break
             if not todo.needs(g):
@@ -577,9 +579,8 @@ def swing(body: Body, hand: str, n: int, fps: float, P: np.ndarray, cam: np.ndar
     return {"pos": pos, "sd": sd, "cost": cost}
 
 
-def outfit(raw: RawPose) -> list | None:
-    """這位球員整段影片的穿著：帽子或頭髮、上衣、褲子、鞋子各一組 [L, a, b, 分散程度, 看了幾次]，看不清楚的是 None。"""
-    w = getattr(raw, "wear", None)
+def outfit(w) -> list | None:
+    """看了好幾次的穿著 (S, 4, 3) → 帽子或頭髮、上衣、褲子、鞋子各一組 [L, a, b, 分散程度, 看了幾次]，看不清楚的是 None。"""
     if w is None or not len(w):
         return None
     out = []

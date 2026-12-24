@@ -47,6 +47,7 @@ class Tracks:
     late: dict = field(repr=False, default_factory=dict)  # 決定機位方向時順便量到的時間差：{(i, j): 機位 j 比 i 慢幾幀}
     placed: list = field(repr=False, default_factory=list)  # 各機位的方向有沒有把握
     jumps: list = field(repr=False, default_factory=list)  # 剪接點：直接跳到別的時間之後的第一幀
+    at: dict = field(repr=False, default_factory=dict)  # 每一格是檔案裡的第幾張（video.Timeline.at）
 
     def __post_init__(self):
         if self.cam is None:
@@ -205,6 +206,7 @@ class Raw:
     detector: str
     change: dict = field(default_factory=dict)  # 幀 → 縮圖上和前一幀不同的像素數（video.Timeline.moved）
     where: dict = field(default_factory=dict)  # 畫面突然大變的幀 → 變的是哪些地方（video.Timeline.where）
+    at: dict = field(default_factory=dict)  # 每一格是檔案裡的第幾張（video.Timeline.at）
 
 
 def _apart(a: np.ndarray, b: np.ndarray) -> float:
@@ -338,7 +340,7 @@ def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers:
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     tell(1.0)
-    return Raw(info.rate, last + 1, info.size, balls, people, seen, repeats, moves, colors, detector, line.moved, line.where)
+    return Raw(info.rate, last + 1, info.size, balls, people, seen, repeats, moves, colors, detector, line.moved, line.where, line.at)
 
 
 def _settle(people: dict, ball: np.ndarray, cam: np.ndarray, cameras: list[Camera], fps: float, known: list | None = None, workers: int | None = None, jumps=()):
@@ -423,4 +425,4 @@ def assemble(raw: Raw, scene: Scene, debug: dict | None = None, known: list | No
     courts, found, filled, late, placed = _settle(raw.people, ball, cam, [v.cal.camera for v in scene.views], fps, known, workers, jumps)
     return Tracks(fps, n, raw.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
                   missing, cam, courts, raw.moves, colors, raw.detector,
-                  {p: {f: o[3] for f, o in t.items() if o[3] is not None} for p, t in found.items()}, late=late, placed=placed, jumps=jumps)
+                  {p: {f: o[3] for f, o in t.items() if o[3] is not None} for p, t in found.items()}, late=late, placed=placed, jumps=jumps, at=getattr(raw, "at", {}))

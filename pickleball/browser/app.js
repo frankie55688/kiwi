@@ -274,7 +274,7 @@ function hear(d) {
   else if (d.kind === "linked") { found(`場上 ${N(d.players)} 位球員，球在 ${N(Math.round(d.seen * 100))}% 的畫面裡看得到`); stage("pose"); }
   else if (d.kind === "pose") { stage("pose"); S.v = d.value; }
   else if (d.kind === "posed") { if (d.looks) found(`量了 ${N(d.looks.toLocaleString("en"))} 次身體動作`); stage("decode"); }
-  else if (d.kind === "glanced") { if (d.asked) found(`回去看 ${N(d.asked)} 格，確認是誰打的`); }
+  else if (d.kind === "glanced") found(`回去看 ${N(d.asked)} 格，${d.why === "wear" ? "記住每個人的穿著" : "確認是誰打的"}`);
   else if (d.kind === "failed") fail(d);
   else if (d.kind === "result") done(d.result).catch((e) => fail({ stage: "save", past: true, why: "整理結果的時候發生錯誤，請再試一次。", detail: e }));
 }

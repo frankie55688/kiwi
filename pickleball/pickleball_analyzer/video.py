@@ -272,6 +272,7 @@ class Timeline:
         self.recent, self.real, self.was = deque(maxlen=8), 0.0, False  # 最近幾張各差多少；上一張真的新畫面差多少；上一張是不是重複幀
         self.small = None  # 上一張的縮圖
         self.slot, self.fresh = -1, False  # 最近一個時間格；那之後有沒有新的畫面
+        self.at: dict[int, tuple[int, float]] = {}  # 時間格 → 讀到的第幾張、第幾秒；之後要回去看某一格時用（pick）
         self.hole, self.late = -9, False  # 最近空著的時間格；最近看的那一張是不是比時間格晚
 
     def _same(self, change: float | None, usual: float) -> bool:
@@ -322,6 +323,7 @@ class Timeline:
             return None
         self.late = late  # 連續兩格都這樣，是幀率變低了（手機在暗處），之後每一張都一樣晚，那就沒關係
         self.slot, dup, self.fresh = s, not self.fresh, False
+        self.at[s] = self.i, seconds
         return s, dup
 
 
@@ -339,6 +341,28 @@ def frames(info: VideoInfo, line: Timeline | None = None):
         at = line.place(moved(f), t, moved.prev[y0:y1, x0:x1])
         if at:
             yield at[0], info.prepare(f), at[1]
+    cap.release()
+
+
+def pick(info: VideoInfo, at: dict[int, tuple[int, float]], slots):
+    """只回去看幾個時間格，由前往後：產生的東西和 frames() 一樣。at：Timeline.at。離得遠就直接跳過去；跳得不準（時間對不上）就從頭一張一張數。"""
+    cap, pos = _open(info.path, info.first), 0
+    for g in slots:
+        i, t = at.get(g, (-1, 0.0))
+        for jump in (i - pos > 240, False) if i >= 0 else ():
+            if jump:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, i + info.first)
+                pos = i
+            elif i < pos:
+                cap.release()
+                cap, pos = _open(info.path, info.first), 0
+            while pos < i and cap.grab():
+                pos += 1
+            ok, f = cap.read()
+            pos += 1
+            if ok and abs(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 - t) < 0.4 / info.file_fps:
+                yield g, info.prepare(f), False
+                break
     cap.release()
 
 

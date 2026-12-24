@@ -174,3 +174,21 @@ def test_download_errors_are_readable():
     assert "上傳檔案" in explain("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
     assert "私人" in explain("ERROR: Private video")
     assert "找不到" in explain("Video unavailable")
+
+
+def test_going_back_for_a_few_pictures_gives_the_same_pictures(tmp_path):
+    """只回去看幾格（video.pick）和從頭播一次（video.frames）拿到的要一模一樣；離得遠時會直接跳過去。"""
+    path = str(tmp_path / "count.mp4")
+    out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 60.0, (160, 90))
+    for i in range(900):
+        f = np.full((90, 160, 3), 40, np.uint8)
+        f[:, : 8 * (i % 20)] = 200
+        f[: 2 * (i // 20)] = 120
+        out.write(f)
+    out.release()
+    info = video.probe(path)
+    line = video.Timeline(info)
+    first = {g: f for g, f, _ in video.frames(info, line)}
+    want = [3, 4, 40, 300, 301, 440]
+    again = {g: f for g, f, _ in video.pick(info, line.at, want)}
+    assert sorted(again) == want and all(np.abs(again[g].astype(int) - first[g]).mean() < 1.0 for g in want)

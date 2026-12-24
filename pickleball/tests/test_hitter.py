@@ -92,7 +92,55 @@ def test_only_a_few_moments_are_looked_at(scene):
 def test_a_stopped_analysis_asks_and_goes_on():
     """手機上看畫面要等，所以分析會停下來問；電腦上直接給一個函式就好。"""
     def steps():
-        got = yield {5: [1, 2]}
+        got = yield "hands", {5: [1, 2]}
         return got
 
-    assert pipeline._drive(steps(), lambda want: ("看過了", want)) == ("看過了", {5: [1, 2]}) and pipeline._drive(steps()) == {}
+    assert pipeline._drive(steps(), lambda want: ("看過了", want)) == ("看過了", {5: [1, 2]}) and pipeline._drive(steps()) is None
+
+
+def _clip(order=((1, 2), (2, 1), (1, 2)), same=False):
+    """三個回合的假影片：同隊兩個人穿不同顏色。order：每個回合裡，追蹤給白帽子、黑帽子的編號。"""
+    from pickleball_analyzer.vision import Tracks
+
+    fps, long = 30.0, 300
+    n = long * len(order)
+    clothes = {"white": [[90, 0, 0], [70, 0, 0], [20, 0, 0], [15, 0, 0]], "black": [[25, 0, 0], [60, 0, 0], [20, 0, 0], [85, 0, 0]],
+               3: [[40, 10, 10], [92, 0, 0], [90, 0, 0], [80, 0, 0]], 4: [[15, 5, 5], [92, 0, 0], [90, 0, 0], [30, 0, 0]]}
+    if same:
+        clothes["black"] = clothes["white"]
+    feet, boxes, worn = {p: np.zeros((n, 2)) for p in (1, 2, 3, 4)}, {p: np.zeros((n, 4)) for p in (1, 2, 3, 4)}, {p: [] for p in (1, 2, 3, 4)}
+    rng = np.random.default_rng(3)
+    for k, ids in enumerate(order):
+        for p, who, x in ((ids[0], "white", 5.0), (ids[1], "black", 15.0), (3, 3, 5.0), (4, 4, 15.0)):
+            part = slice(k * long, (k + 1) * long)
+            feet[p][part], boxes[p][part] = [x, 40.0 if p < 3 else 4.0], [x, 0, x + 1, 2]
+            worn[p] += [(g, np.array(clothes[who], float) + rng.normal(0, 1.5, (4, 3))) for g in range(k * long + 40, k * long + 240, 25)]
+    cam = np.zeros(n, int)
+    cam[long - 30:long + 30] = -1  # 第一、二回合之間播了別的畫面；第二、三回合之間一直是球場
+    runs = [(k * long + 40, k * long + 240) for k in range(len(order))]
+    return Tracks(fps, n, (1280, 720), np.zeros((n, 2)), feet, boxes, cam=cam), runs, worn
+
+
+def test_partners_mixed_up_between_rallies_are_put_right():
+    """同一支影片裡，中間播了重播之後同隊兩個人的編號對調了：照穿著換回來；本來就對的、分不出來的都不動。"""
+    from pickleball_analyzer import match
+
+    trk, runs, worn = _clip()
+    parts = match.stretches(runs, trk.cam, trk.fps)
+    assert [p[2:] for p in parts] == runs and parts[0][0] == 0 and parts[-1][1] == trk.n and 270 <= parts[0][1] <= 330
+    assert all(a[1] == b[0] for a, b in zip(parts, parts[1:]))
+    ask = match.glimpses(parts, trk)
+    assert all(any(a <= g <= b for a, b in runs) for g in ask) and len(ask) == 24 and all(v == [1, 2, 3, 4] for v in ask.values())
+    assert match.straighten(trk, parts, worn) == 1
+    assert np.all(trk.feet[1][runs[1][0]:runs[1][1], 0] == 5) and np.all(trk.feet[2][runs[1][0]:runs[1][1], 0] == 15)
+    assert all(np.all(trk.boxes[p][a:b, 0] == x) for a, b in runs for p, x in ((1, 5), (2, 15))) and all(w[0][0] > 60 for _, w in worn[1]) and all(w[0][0] < 60 for _, w in worn[2])
+    assert match.straighten(trk, parts, worn) == 0  # 換好了就不會再換
+    for q in (_clip(((1, 2), (1, 2), (1, 2))), _clip(same=True)):
+        assert match.straighten(q[0], match.stretches(q[1], q[0].cam, 30.0), q[2]) == 0
+
+
+def test_one_long_rally_is_not_cut_into_parts():
+    from pickleball_analyzer import match
+
+    cam = np.zeros(600, int)
+    assert match.stretches([(20, 200), (230, 500)], cam, 30.0) == [(0, 600, 20, 500)] and match.stretches([], cam, 30.0) == []

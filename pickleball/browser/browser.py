@@ -400,12 +400,12 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     tell("posed", took=clock(), looks=sum(len(v) for v in todo.out.values()))
     # 6. 錄音、3D 解碼、規則、統計
     strength = await _listen(film.when(first), film.when(first + count))
-    steps, looks = pipeline.finishing(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength, known=late, skeletons=bones), None
+    steps, looks = pipeline.finishing(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength, known=late, skeletons=bones, dress=dress), None
 
-    async def glance(ask):
-        """解碼完，回去看幾個瞬間：是誰的手在打；整場比賽的話，順便看每個人穿什麼。"""
+    async def glance(why, ask):
+        """回去看幾個瞬間。why："wear" = 每個人穿什麼；"hands" = 是誰的手在打。"""
         nonlocal todo
-        todo = pose.Crops(trk, spans if dress else [], min(0.6, 16 * trk.fps / max(1, sum(b - a for a, b in spans))), ask)
+        todo = pose.Crops(trk, [], 1.0, ask)
         times = {t: g for g, t in when.items() if todo.needs(g)}
         if times:
             async for f in film.moments(sorted(times)):
@@ -413,9 +413,8 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
                     for m, c in zip(*todo.of(times[f.t], f.image)):
                         await net.submit("pose", [c], posed(m))
             await net.wait()
-        trk.skeletons = todo.result()
-        tell("glanced", took=clock(), asked=len(ask), looks=len(todo.seen))
-        return todo.looks()
+        tell("glanced", why=why, took=clock(), asked=len(ask), looks=len(todo.seen))
+        return todo
 
     while True:
         try:
@@ -423,7 +422,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
         except StopIteration as e:
             result = e.value
             break
-        looks = await glance(ask)
+        looks = await glance(*ask)
     result["meta"]["processing_s"], result["meta"]["animated"] = clock(), bones
     tell("done", took=clock(), heard=result["meta"]["sound"])
     return result

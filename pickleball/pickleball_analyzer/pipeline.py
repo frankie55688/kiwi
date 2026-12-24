@@ -10,7 +10,7 @@ import time
 import cv2
 import numpy as np
 
-from . import analytics, hitter, motion, pose, sound, video
+from . import analytics, hitter, match, motion, pose, sound, video
 from .camera import Camera
 from .court import NEAR, TEAM_COLORS, Court
 from .decoder import kink_score
@@ -81,19 +81,15 @@ def analyze(
     spans = [(a - pad, b + pad) for a, b in visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam, jumps=getattr(trk, "jumps", ()))]
 
     def look(ask=None):
-        """看骨架。ask：只看這幾格的這幾個人，再加上偶爾看一眼每個人穿什麼（合併整場比賽時靠它認人）。"""
+        """看骨架。ask：只看這幾格的這幾個人。"""
         try:
-            seen = pose.detect(info, trk, spans, hz=25.0 if ask is None else 0.7, workers=workers, progress=lambda f: report("pose", f), watch=preview and _snapshots(trk, preview), ask=ask)
+            return pose.detect(info, trk, spans if ask is None else [], workers=workers, progress=None if ask else lambda f: report("pose", f), watch=preview and _snapshots(trk, preview), ask=ask)
         except (OSError, RuntimeError, ValueError, cv2.error) as e:  # 沒有模型、不能下載
-            trk.skeletons = {}
             say(f"      略過骨架：{str(e)[:160]}")
-            return {}
-        trk.skeletons = seen.result()
-        return seen.looks()
 
     fresh = skeletons and getattr(trk, "skeletons", None) is None
     if fresh:
-        look()
+        trk.skeletons = seen.result() if (seen := look()) else {}
     if track_cache and (fresh or not os.path.exists(track_cache)):
         with open(track_cache, "wb") as fh:
             pickle.dump(trk, fh)
@@ -116,30 +112,41 @@ def analyze(
 
 
 def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "", rally_scoring: bool = False, workers: int | None = None,
-           progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None, known: list | None = None, look=None) -> dict:
+           progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None, known: list | None = None, look=None, dress: bool = True) -> dict:
     """追蹤結果 → 分析結果（3D 解碼、規則、統計，加上影片與相機的資訊）。strength：sound.listen() 的結果，用來對時與核對每一拍。
-    known：同一支影片的其他片段量到的機位時間差，[sync.remember(meta), …]。look：見 _drive。"""
-    return _drive(finishing(info, scene, trk, names, title, rally_scoring, workers, progress, say, skeletons, strength, known), look)
+    known：同一支影片的其他片段量到的機位時間差，[sync.remember(meta), …]。look：見 _drive。
+    dress：只有一個回合時，也看每個人穿什麼（之後要合併成整場比賽，靠這個認人）。"""
+    return _drive(finishing(info, scene, trk, names, title, rally_scoring, workers, progress, say, skeletons, strength, known, dress), look)
 
 
 def _drive(steps, look=None):
-    """把會停下來問「請看這幾格的這幾個人」的步驟跑完。look({幀: [球員]}) → {(幀, 球員): 骨架}。手機上看畫面要等，所以拆成一步一步。"""
+    """把會停下來問「請看這幾格的這幾個人」的步驟跑完：步驟給 (看什麼, {幀: [球員]})，look({幀: [球員]}) 回 pose.Crops；不能看就回 None。
+    手機上看畫面要等，所以拆成一步一步。"""
     got = None
     while True:
         try:
-            ask = steps.send(got)
+            _, ask = steps.send(got)
         except StopIteration as e:
             return e.value
-        got = look(ask) if look else {}
+        got = look(ask) if look else None
 
 
 def finishing(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "", rally_scoring: bool = False, workers: int | None = None,
-              progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None, known: list | None = None):
+              progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None, known: list | None = None, dress: bool = True):
     """finish() 的每一步，見 _drive。"""
     cal = scene.views[0].cal
     seen = np.isfinite(trk.ball[~trk.dup, 0]).mean() if (~trk.dup).any() else 0.0
     say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
         f"球員 {len(trk.feet)} 位，重複幀 {int(trk.dup.sum())}")
+    parts = match.stretches(visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam, jumps=getattr(trk, "jumps", ())), trk.cam, trk.fps)
+    if skeletons and trk.skeletons:
+        worn = {p: list(zip(q.worn, q.wear)) for p, q in trk.skeletons.items() if getattr(q, "worn", None) is not None}
+    else:
+        ask = match.glimpses(parts, trk) if trk.boxes and (dress or len(parts) > 1) else {}
+        got = (yield "wear", ask) if ask else None
+        worn = got.wear if got else {}
+    if len(parts) > 1 and (n := match.straighten(trk, parts, worn)):
+        say(f"      回合之間有 {n} 次把同一隊的兩個人接反了，已經照穿著換回來")
     cams = [Camera(c, info.size, focal=v.cal.camera.focal) for c, v in zip(trk.courts, scene.views)]
     flat = np.full_like(trk.ball, np.nan)  # 去除各機位的鏡頭變形
     for k, c in enumerate(trk.courts):
@@ -149,7 +156,7 @@ def finishing(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str 
                                    boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength, jumps=getattr(trk, "jumps", ()),
                                    known={**(getattr(trk, "late", None) or {}), **recall(known, [c.center for c in cams], trk.fps)})
     delays, view, sure = result.pop("sync")
-    result["wear"] = {str(p): w for p, q in (trk.skeletons or {}).items() if (w := pose.outfit(q))}  # 合併整場比賽時，靠穿著認出同一個人
+    result["wear"] = {str(p): w for p, q in worn.items() if (w := pose.outfit(np.array([v for _, v in q])))}  # 合併整場比賽時，靠穿著認出同一個人
     for p in result["players"]:
         if w := result["wear"].get(str(p["id"])):
             p["wear"] = [pose.swatch(q) for q in w]
@@ -270,7 +277,8 @@ def _analyzing(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, 
               if analytics.is_rally(t)]
     if boxes:  # 同一隊的兩個人都在球旁邊：回去看那一瞬間，誰的手在打
         doubts = hitter.beside(tracks, cams, filmed, delays, boxes, fps, player_sides(feet))
-        hitter.settle(doubts, hitter.known(doubts, skeletons) if skeletons else (yield hitter.moments(doubts, filmed)) or {}, fps)
+        got = None if skeletons or not doubts else (yield "hands", hitter.moments(doubts, filmed))
+        hitter.settle(doubts, hitter.known(doubts, skeletons) if skeletons else got.looks() if got else {}, fps)
     rallies = [analytics.build_rally(t, feet, fps, toes, foot_sd) for t in tracks]
     analytics.score_match(rallies, rally_scoring)
     stats = analytics.player_stats(rallies, feet, fps)

@@ -224,6 +224,69 @@ def identify(parts: list[dict]) -> list[dict]:
     return [{"map": {a: swap.get(i) for a, i in m.items()}, "turned": e, "unsure": [t for t in (*SIDES, "ends") if g.get(t, np.inf) < SURE] if n > 1 else []} for m, e, g in zip(maps, ends, gaps)]
 
 
+# ---------------------------------------------------------------- 同一段影片裡的幾個回合
+def stretches(runs: list[tuple[int, int]], cam: np.ndarray, fps: float, apart_s: float = 2.0) -> list[tuple[int, int, int, int]]:
+    """有球在飛的幾段（events.visible_runs）→ 把整支影片切成 [(從第幾格, 到第幾格, 有球的頭, 有球的尾), …]。
+    兩段之間隔了 apart_s 秒以上，人可能換了位子，中間又常常是重播，追蹤不一定接得對。"""
+    runs = sorted(runs)
+    out = [list(runs[0])] if runs else []
+    for a, b in runs[1:]:
+        if a - out[-1][1] < apart_s * fps:
+            out[-1][1] = max(b, out[-1][1])
+        else:
+            out.append([a, b])
+    edge = [0]
+    for (_, b), (a, _) in zip(out, out[1:]):  # 切在中間沒有拍球場的那一段（最長的）的正中間
+        gone = np.where(cam[b:a] < 0)[0]
+        g = max(np.split(gone, np.where(np.diff(gone) > 1)[0] + 1), key=len) if len(gone) else [0, a - b]
+        edge.append(b + int(g[0] + g[-1]) // 2)
+    return [(lo, hi, a, b) for lo, hi, (a, b) in zip(edge, [*edge[1:], len(cam)], out)]
+
+
+def glimpses(parts: list[tuple[int, int, int, int]], trk, looks: int = 8) -> dict[int, list[int]]:
+    """要認每個人的穿著，該看哪幾格：每一段平均挑幾個看得到最多人的瞬間。→ {幀: [球員, …]}"""
+    seen = sum(np.isfinite(b[:, 0]).astype(int) for b in trk.boxes.values()) * ((trk.cam >= 0) & ~trk.dup)
+    out = {}
+    for _, _, a, b in parts:
+        g = a + np.where(seen[a:b + 1] >= max(1, seen[a:b + 1].max()))[0]
+        for k in g[np.unique(np.linspace(0, len(g) - 1, looks).round().astype(int))] if len(g) else ():
+            out[int(k)] = [p for p, q in trk.boxes.items() if np.isfinite(q[k, 0])]
+    return out
+
+
+def straighten(trk, parts: list[tuple[int, int, int, int]], worn: dict[int, list]) -> int:
+    """追蹤在某一段把同一隊的兩個人接反了的話，照穿著換回來。worn：球員 → [(第幾格, 穿著), …]。會改到 trk 和 worn；→ 換了幾次。
+    分不清楚的（兩個人穿得一樣）就不動。"""
+    side = {1: NEAR, 2: NEAR, 3: FAR, 4: FAR}  # players.associate 的編號
+    seen = [{"players": [{"id": p, "team": side[p]} for p in sorted(trk.feet) if p in side], "rallies": [],
+             "wear": {str(p): pose.outfit(np.array([w for g, w in v if lo <= g < hi])) for p, v in worn.items()}} for lo, hi, *_ in parts]
+    n = 0
+    for (lo, hi, *_), who in zip(parts, identify(seen)):
+        for a, b in ((1, 2), (3, 4)):
+            if not who["turned"] and side[a] not in who["unsure"] and who["map"].get(a) == b and who["map"].get(b) == a:
+                _swap(trk, worn, a, b, lo, hi)
+                n += 1
+    return n
+
+
+def _swap(trk, worn: dict, a: int, b: int, lo: int, hi: int):
+    """第 lo 到 hi 格之間，a 和 b 對調。"""
+    for q in (trk.feet, trk.boxes):
+        if a in q and b in q:
+            q[a][lo:hi], q[b][lo:hi] = q[b][lo:hi].copy(), q[a][lo:hi].copy()
+    inside = lambda q, yes: {f: v for f, v in q.items() if (lo <= f < hi) == yes}
+    x, y = trk.kps.get(a, {}), trk.kps.get(b, {})
+    trk.kps[a], trk.kps[b] = dict(sorted({**inside(x, False), **inside(y, True)}.items())), dict(sorted({**inside(y, False), **inside(x, True)}.items()))
+    x, y = worn.get(a, []), worn.get(b, [])
+    worn[a], worn[b] = ([q for q in u if not lo <= q[0] < hi] + [q for q in v if lo <= q[0] < hi] for u, v in ((x, y), (y, x)))
+    if trk.skeletons and a in trk.skeletons and b in trk.skeletons:
+        x, y = trk.skeletons[a], trk.skeletons[b]
+        i, j = ((lo <= q.frame) & (q.frame < hi) for q in (x, y))
+        order = [np.argsort(np.r_[u.frame[~k], v.frame[m]]) for u, k, v, m in ((x, i, y, j), (y, j, x, i))]
+        both = lambda u, k, v, m, o: pose.RawPose(*(np.concatenate([getattr(u, f)[~k], getattr(v, f)[m]])[o] for f in ("frame", "lm", "world", "score")))
+        trk.skeletons[a], trk.skeletons[b] = both(x, i, y, j, order[0]), both(y, j, x, i, order[1])
+
+
 # ---------------------------------------------------------------- 3. 合併
 def merge(results: list[dict], at: list[float] | None = None, order: list[int] | None = None, title: str = "", found: int | None = None, ids: list[str] | None = None) -> dict:
     """幾段分析結果 → 一份。
