@@ -29,7 +29,7 @@ export class Picker {
     addEventListener("resize", () => this.n && (this.chart(), this.paint()));
   }
 
-  close() { Object.assign(this, { n: 0, a: 0, b: 0, lo: 0, hi: 0, list: [], share: 0, deaf: false, now: -1, long: false, touched: false, past: new Set(), busy: new Set(), bad: new Map(), on: false }); clearTimeout(this.timer); this.whole(); }
+  close() { Object.assign(this, { n: 0, a: 0, b: 0, lo: 0, hi: 0, list: [], share: 0, deaf: false, now: -1, long: false, touched: false, past: new Set(), busy: new Set(), bad: new Map(), on: false, kept: new Map(), many: 0 }); clearTimeout(this.timer); this.whole(); }
 
   /** 知道影片多長了。回傳要不要先找回合 */
   open(n) {
@@ -67,7 +67,16 @@ export class Picker {
     this.report(); this.chart();
   }
   /** 一張小圖（縮圖條的第 i 張，共 n 張） */
-  thumb(i, n, shot) { const c = this.$(".trim canvas"), w = c.width / n; c.getContext("2d").drawImage(shot, i * w, 0, w + 1, c.height); }
+  thumb(i, n, shot) {
+    const k = document.createElement("canvas"); k.width = shot.width; k.height = shot.height; k.getContext("2d").drawImage(shot, 0, 0); this.cell(i, n, k);
+    this.kept.set(+(this.lo + ((i + 0.5) / n) * (this.hi - this.lo)).toFixed(2), k); this.many = n; if (this.kept.size > 300) this.kept.delete(this.kept.keys().next().value);
+  }
+  cell(i, n, shot) { const c = this.$(".trim canvas"), w = c.width / n; c.getContext("2d").drawImage(shot, i * w, 0, w + 1, c.height); }
+  /** 換到新的範圍：先用看過的小圖墊著，等新的來 */
+  fill() {
+    const n = this.many, w = (this.hi - this.lo) / n; if (!n) return;
+    for (let i = 0; i < n; i++) { const t = this.lo + (i + 0.5) * w; let best = null; for (const q of this.kept.keys()) if (Math.abs(q - t) < Math.abs((best ?? 1e9) - t)) best = q; if (Math.abs((best ?? 1e9) - t) < w) this.cell(i, n, this.kept.get(best)); }
+  }
 
   set(a, b) { this.a = a; this.b = b; this.now = -1; this.paint(); }
   drag(k, t) { const gap = Math.min(2, this.n / 2); k === "a" ? this.set(clamp(t, 0, this.b - gap), this.b) : this.set(this.a, clamp(t, this.a + gap, this.n)); this.jump(this[k]); }
@@ -85,7 +94,7 @@ export class Picker {
   /** 縮圖條顯示哪一段：選到的範圍加上前後 */
   frame() {
     const { n, a, b } = this, w = n <= SHORT ? n : clamp((b - a) * 1.7, 45, Math.max(150, (b - a) * 1.2)), lo = clamp((a + b - w) / 2, 0, Math.max(0, n - w)), hi = Math.min(n, lo + w);
-    if (lo !== this.lo || hi !== this.hi) { this.lo = lo; this.hi = hi; const c = this.$(".trim canvas"); c.width = c.clientWidth * 2; c.height = c.clientHeight * 2; clearTimeout(this.timer); this.timer = setTimeout(() => this.strip(this.lo, this.hi), n <= SHORT ? 0 : 160); }
+    if (lo !== this.lo || hi !== this.hi) { this.lo = lo; this.hi = hi; const c = this.$(".trim canvas"); c.width = c.clientWidth * 2; c.height = c.clientHeight * 2; this.fill(); clearTimeout(this.timer); this.timer = setTimeout(() => this.strip(this.lo, this.hi), n <= SHORT ? 0 : 160); }
     this.paint();
   }
 
