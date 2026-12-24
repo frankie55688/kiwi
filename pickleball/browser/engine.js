@@ -47,11 +47,16 @@ async function boot() {
     at: (times) => film.at(JSON.parse(times)),
     next: (...at) => film.next(cv, py._module, ...at),
     watch: (on) => { film.live = on; },
+    hear: (a, b) => film.hear(a, b, decode), sound: (ptr, n) => film.sound(py._module, ptr, n),
     keep: () => { const s = film.take(); if (s) held.set(film.t, s); },
     infer, still, tell: report, answer: () => (said.length ? Promise.resolve(said.shift()) : new Promise((ok) => { listen = ok; })),
   });
   await py.runPythonAsync("import sys; sys.path.insert(0, '/app'); import browser");
 }
+
+// 請主執行緒解碼一小段聲音（一次一段）
+let decoded = null;
+const decode = (mp4) => new Promise((ok, no) => { decoded = (d) => (d.x ? ok(d) : no(new Error(d.error))); postMessage({ kind: "decode", mp4 }, [mp4]); });
 
 // 交給最閒的神經網路 worker
 function infer(name, ptr, size, count) {
@@ -78,6 +83,7 @@ async function peek({ file, times, width, height, tag }) {
 }
 self.onmessage = async ({ data }) => {
   if (data.drawn) { if (film) film.busy = false; return; } // 主執行緒畫完了，可以拍下一張
+  if (data.decoded) return decoded?.(data.decoded);
   if (data.reply) { const text = JSON.stringify(data.reply); if (listen) { const go = listen; listen = null; go(text); } else said.push(text); return; }
   if (data.peek) return peek(data.peek);
   if (data.ports) { data.ports.forEach(join); started = boot(); started.then(() => tell("ready"), (e) => tell("failed", { stage: "boot", why: why(e), detail: String(e?.stack || e) })); return; }

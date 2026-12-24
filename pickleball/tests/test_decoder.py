@@ -9,6 +9,7 @@ from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
 from pickleball_analyzer.sync import estimate_delays
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
+from test_sound import recording, strength
 
 HIGH = SynthCamera(position=(10, 137, 30), target=(10, 21, 0.0), focal=3700.0)
 SIDE = SynthCamera(position=(34, 22, 8), target=(10, 22, 1.5), focal=470.0)
@@ -43,6 +44,19 @@ def test_camera_delay_is_recovered(seed, delay):
     P = np.stack([Camera(Court(c.corners()), (c.width, c.height)).P for c in d["cams"]])
     found = estimate_delays(P, d["traj"], d["cam"], d["fps"], noise_by_camera(d["traj"], d["cam"], 2))
     assert found[0] == 0 and found[1] == pytest.approx(delay * d["fps"], abs=0.6)
+
+
+@pytest.mark.parametrize("seed, delay", [(1400, 0.12), (1403, -0.10), (2015, 0.0)])
+def test_camera_delay_is_heard(seed, delay):
+    """每次切換鏡頭時球都剛好被擋住：看不出來，改用每台攝影機的擊球和錄音差多少來算。"""
+    d = simulate_tracks(seed, cams=[HIGH, SIDE], cuts=CUTS, delays=[0.0, delay])
+    P = np.stack([Camera(Court(c.corners()), (c.width, c.height)).P for c in d["cams"]])
+    for c in np.where(np.diff(d["cam"]))[0]:
+        d["traj"][max(0, c - 12):c + 14] = np.nan
+    sigma, end = noise_by_camera(d["traj"], d["cam"], 2), len(d["cam"]) / d["fps"]
+    ear = strength(recording(np.array([s["t"] for s in d["gt"]["shots"]]) + 0.1, end, tick=1.0))
+    assert estimate_delays(P, d["traj"], d["cam"], d["fps"], sigma)[1] == 0
+    assert estimate_delays(P, d["traj"], d["cam"], d["fps"], sigma, strength=ear)[1] == pytest.approx(delay * d["fps"], abs=0.7)
 
 
 def test_dead_ball_is_trimmed():

@@ -104,8 +104,8 @@ export class UI {
   about() {
     const m = this.R.meta, r = this.R.rallies, rm = r.map((x) => x.rmse_px).filter((x) => x != null), c = m.calibration || {}, cams = (m.cameras || []).length, row = (a, b) => `<dt>${a}</dt><dd>${b}</dd>`;
     return `<div class="txt">${window.__NOTE__ ? `<p>${esc(window.__NOTE__)}</p>` : ""}<h3>這些數字怎麼來的</h3><p>程式從一般影片裡找出球場線、球和球員，算出攝影機的位置，再用拋體運動（重力、空氣阻力、彈跳）和匹克球規則，解出每一刻球在三度空間的位置。人物動作來自影片裡的骨架。</p>
-      <dl>${row("攝影機", `<span class="n">${cams || "—"}</span> 個機位，球場線吻合 <span class="n">${c.lines_matched == null ? "—" : Math.round(c.lines_matched * 100)}</span>%`)}${row("球可見", `<span class="n">${m.ball_visible == null ? "—" : Math.round(m.ball_visible * 100)}</span>% 的畫面`)}${row("軌跡誤差", `<span class="n">${rm.length ? (rm.reduce((a, b) => a + b, 0) / rm.length).toFixed(2) : "—"}</span> 像素（投影回影片）`)}${row("更新率", `每秒 <span class="n">${Math.round(m.fps || 0)}</span> 格`)}</dl>
-      <h3>可信度</h3><p>標籤上的 ± 是程式估計的一個標準差。單一攝影機看「深度」最不準，所以擊球點前後的位置誤差比左右、高低大；落點因為有地面可以對照，通常準得多。球的轉速沒有量測，畫面上的旋轉只是示意。看不清楚的項目會顯示「—」，不會猜。</p>
+      <dl>${row("攝影機", `<span class="n">${cams || "—"}</span> 個機位，球場線吻合 <span class="n">${c.lines_matched == null ? "—" : Math.round(c.lines_matched * 100)}</span>%`)}${row("球可見", `<span class="n">${m.ball_visible == null ? "—" : Math.round(m.ball_visible * 100)}</span>% 的畫面`)}${row("軌跡誤差", `<span class="n">${rm.length ? (rm.reduce((a, b) => a + b, 0) / rm.length).toFixed(2) : "—"}</span> 像素（投影回影片）`)}${row("更新率", `每秒 <span class="n">${Math.round(m.fps || 0)}</span> 格`)}${m.sound ? row("擊球聲", `<span class="n">${m.sound.of}</span> 拍裡聽得到 <span class="n">${m.sound.heard}</span> 拍`) : ""}</dl>
+      <h3>可信度</h3><p>標籤上的 ± 是程式估計的一個標準差。單一攝影機看「深度」最不準，所以擊球點前後的位置誤差比左右、高低大；落點因為有地面可以對照，通常準得多。球的轉速沒有量測，畫面上的旋轉只是示意。看不清楚的項目會顯示「—」，不會猜。</p>${m.sound === undefined ? "" : m.sound ? `<h3>用聲音核對</h3><p>每一拍都只從畫面算出來，再拿影片錄到的「啪」聲核對：${m.sound.heard === m.sound.of ? `${m.sound.of} 拍全部聽得到` : `${m.sound.of} 拍裡聽得到 ${m.sound.heard} 拍，其他的可能被別的聲音蓋過`}。如果隨便挑時刻，只會碰巧對上 ${Math.max(1, Math.round(100 * m.sound.chance))}%。時間軸最下面那一排是錄到的聲音，對得上擊球的塗成球隊的顏色。</p>` : "<h3>用聲音核對</h3><p>這段影片沒有聲音，或背景太吵，沒辦法用擊球聲核對。</p>"}
       <h3>和原影片比對</h3>${this.opts.video ? `<p>3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。</p><p><button class="btn" data-cam="video">疊上原片</button></p>` : `<p>選擇你手機裡的同一支影片，3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>`}
       ${this.opts.back ? `<h3>原始數據</h3><p><a class="btn" href="shots.csv">下載逐拍數據（CSV）</a></p>` : ""}
       <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到導播。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p><p><button class="btn" data-a="unit">換成${unit.metric ? "英制（mph、吋）" : "公制（km/h、公分）"}</button> <button class="btn" data-a="film">存成影片</button></p></div>`;
@@ -169,7 +169,16 @@ export class UI {
     const X = (q) => this.pad + ((q - r.start_t) / (r.end_t - r.start_t)) * (W - 2 * this.pad);
     if (key !== this.lineKey) {
       this.lineKey = key; c.width = W * dpr; c.height = H * dpr; const o = this.base = document.createElement("canvas"); o.width = c.width; o.height = c.height; const g = o.getContext("2d"); g.scale(dpr, dpr);
-      const top = Math.max(7, ...r.segs.map((s) => Math.max(s.c[0][2], this.R.ball((s.t0 + s.t1) / 2)?.p[2] || 0))), base = H - 15, Y = (z) => base - (z / (top * 1.08)) * (base - 12), pts = [];
+      const top = Math.max(7, ...r.segs.map((s) => Math.max(s.c[0][2], this.R.ball((s.t0 + s.t1) / 2)?.p[2] || 0))), heard = r.sound, base = H - (heard ? 23 : 15), Y = (z) => base - (z / (top * 1.08)) * (base - 12), pts = [];
+      const css = getComputedStyle(document.documentElement), team = (s) => css.getPropertyValue(`--${s.side}`);
+      if (heard) { // 影片錄到的聲音，高的就是「啪」；和擊球對得上的塗成那一隊的顏色
+        const w = 3, n = Math.floor((W - 2 * this.pad) / w), dt = (r.end_t - r.start_t) / n;
+        for (let i = 0; i < n; i++) {
+          const q = r.start_t + i * dt, a = Math.round(100 * (q - heard.t0)), b = Math.round(100 * (q + dt - heard.t0)), hit = r.shots.find((s) => s.sound_ms != null && s.t + s.sound_ms / 1000 >= q && s.t + s.sound_ms / 1000 < q + dt); let v = 0;
+          for (let k = Math.max(0, a - (hit ? 2 : 0)); k < b + (hit ? 2 : 0) && k < heard.v.length; k++) v = Math.max(v, parseInt(heard.v[k], 36));
+          const h = 1 + 11 * (v / 35) ** 1.3; g.fillStyle = hit ? team(hit) : "rgba(160,200,255,.36)"; g.fillRect(this.pad + i * w, H - 1 - h, w - 1, h);
+        }
+      }
       for (let i = 0; i <= W - 2 * this.pad; i++) { const q = r.start_t + (i / (W - 2 * this.pad)) * (r.end_t - r.start_t), b = this.R.ball(q); if (b) pts.push([this.pad + i, Y(b.p[2]), b.mph]); }
       g.strokeStyle = "rgba(160,200,255,.16)"; g.lineWidth = 1; g.beginPath(); g.moveTo(this.pad, base + 0.5); g.lineTo(W - this.pad, base + 0.5); g.stroke();
       g.setLineDash([3, 4]); g.strokeStyle = "rgba(160,200,255,.34)"; const ny = Y(netHeight(10)); g.beginPath(); g.moveTo(this.pad, ny); g.lineTo(W - this.pad, ny); g.stroke(); g.setLineDash([]);
@@ -178,9 +187,8 @@ export class UI {
         const gr = g.createLinearGradient(0, 10, 0, base); gr.addColorStop(0, "rgba(120,180,255,.34)"); gr.addColorStop(1, "rgba(120,180,255,.02)"); g.beginPath(); g.moveTo(pts[0][0], base); pts.forEach((p) => g.lineTo(p[0], p[1])); g.lineTo(pts[pts.length - 1][0], base); g.fillStyle = gr; g.fill();
         g.lineWidth = 1.8; g.lineJoin = "round"; for (let i = 1; i < pts.length; i++) { g.strokeStyle = `#${heat(pts[i][2]).getHexString()}`; g.globalAlpha = 0.75; g.beginPath(); g.moveTo(pts[i - 1][0], pts[i - 1][1]); g.lineTo(pts[i][0], pts[i][1]); g.stroke(); } g.globalAlpha = 1;
       }
-      const css = getComputedStyle(document.documentElement);
       for (const b of r.bounces) { g.fillStyle = b.in === false ? "#ff5a5a" : "rgba(220,232,246,.75)"; g.beginPath(); g.moveTo(X(b.t), base - 1); g.lineTo(X(b.t) - 3.4, base + 5); g.lineTo(X(b.t) + 3.4, base + 5); g.fill(); }
-      for (const s of r.shots) { g.fillStyle = css.getPropertyValue(`--${s.side}`); g.beginPath(); g.arc(X(s.t), Y(s.contact ? s.contact[2] : 3), 4.4, 0, 7); g.fill(); g.lineWidth = 1.5; g.strokeStyle = "#0b1728"; g.stroke(); }
+      for (const s of r.shots) { g.fillStyle = team(s); g.beginPath(); g.arc(X(s.t), Y(s.contact ? s.contact[2] : 3), 4.4, 0, 7); g.fill(); g.lineWidth = 1.5; g.strokeStyle = "#0b1728"; g.stroke(); }
     }
     x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); x.drawImage(this.base, 0, 0); x.scale(dpr, dpr);
     const px = X(clamp(t, r.start_t, r.end_t)); x.fillStyle = "rgba(11,23,40,.5)"; x.fillRect(px, 0, W - px, H - 14); x.strokeStyle = "#e8ff3c"; x.lineWidth = 2; x.beginPath(); x.moveTo(px, 5); x.lineTo(px, H - 9); x.stroke(); x.fillStyle = "#e8ff3c"; x.beginPath(); x.arc(px, 6, 4.5, 0, 7); x.fill();

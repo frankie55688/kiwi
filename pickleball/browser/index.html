@@ -64,9 +64,18 @@
     <div data-for="done" hidden>
       <h2 class="title" id="score"></h2>
       <div class="stats" id="stats"></div>
+      <p class="heard" id="heard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2.500M8.200 8v8M12 3.500v17M15.800 7v10M18.500 12H21"/></svg><span></span></p>
       <button class="go" id="open">打開完整回放</button>
       <div class="two three"><button class="alt" id="film">存成影片</button><button class="alt" id="poster">存成海報</button><button class="alt" id="save">存成網頁</button></div>
       <p class="note" id="told" role="status"></p>
+      <section id="coach" aria-labelledby="coach-h" hidden>
+        <h2 id="coach-h">AI 教練</h2>
+        <p class="note" id="coach-note">把這段的數字交給 Claude 講評，影片不會送出去。</p>
+        <div class="who" id="who" role="radiogroup" aria-label="講給誰聽"></div>
+        <button class="alt wide" id="consult">聽聽教練怎麼說</button>
+        <div id="advice" aria-live="polite" aria-busy="false" hidden></div>
+        <form id="more" hidden><input id="q" type="text" maxlength="200" enterkeyhint="send" autocomplete="off" aria-label="追問教練" placeholder="追問，例如：為什麼輸這一分？"><button class="alt">問</button></form>
+      </section>
       <button class="lnk" id="again">分析另一段</button>
       <button class="lnk" id="redo" hidden>球場線不對？自己指</button>
     </div>

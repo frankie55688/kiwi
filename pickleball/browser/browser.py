@@ -5,6 +5,7 @@
     await next(畫面, 縮圖, 資訊)   下一幀寫進指定的記憶體，回傳時間戳（秒）；−1 = 沒有了
     prepare(x0, y0, x1, y1, w, h, k)  之後的畫面先裁切、縮放；縮圖是 1/k
     await infer(名稱, 位址, 位元組, 張數)   跑一次神經網路
+    await hear(起, 迄) / sound(位址, 個數)   開始讀錄音，回傳取樣率（0 = 沒有）／接下來幾個取樣，回傳寫了幾個（−1 = 沒有了）
     watch(要不要) / keep()       產生預覽圖／先留著這一幀的預覽圖，等骨架算好再一起送出
     still(位址, 寬, 高)          一張 BGR 影像，跟著下一個事件一起送出
     await answer()              等使用者回答（JSON）
@@ -20,7 +21,7 @@ import numpy as np
 
 import _host
 import fast
-from pickleball_analyzer import events, pipeline, pose, video, view, vision
+from pickleball_analyzer import events, pipeline, pose, sound, video, view, vision
 from pickleball_analyzer.court import COURT_CORNERS, COURT_LENGTH, COURT_WIDTH, NET_Y
 from pickleball_analyzer.finder import Hint, NoCourt
 from pickleball_analyzer.players import person_boxes, tiles
@@ -93,6 +94,21 @@ class Film:
             got = await self._next()
             if got:
                 yield got
+
+
+async def _listen(start: float, end: float) -> np.ndarray | None:
+    """錄音 → 每一毫秒突然變大聲的程度。沒有聲音、不能解碼：None。"""
+    try:
+        rate = await _host.hear(start, end)
+        if not rate:
+            return None
+        out, x = sound.Onsets(rate), np.empty(int(rate), np.float32)
+        while (n := await _host.sound(_addr(x), len(x))) > 0:
+            out.add(x[:n].copy())
+        return out.strength()
+    except Exception as e:  # 沒有聲音也能分析
+        tell("log", text=f"聲音：{e}")
+        return None
 
 
 class Net:
@@ -331,10 +347,11 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     _host.watch(False)
     trk.skeletons = {} if todo.hopeless else todo.result()
     tell("posed", took=clock(), looks=sum(len(v) for v in todo.out.values()))
-    # 6. 3D 解碼、規則、統計
-    result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="")
+    # 6. 錄音、3D 解碼、規則、統計
+    strength = await _listen(film.when(first), film.when(first + count))
+    result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength)
     result["meta"]["processing_s"] = clock()
-    tell("done", took=clock())
+    tell("done", took=clock(), heard=result["meta"]["sound"])
     return result
 
 

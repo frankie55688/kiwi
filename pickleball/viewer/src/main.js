@@ -36,10 +36,19 @@ export async function start(data, opts = {}) {
 
   function play() { if (S.r && S.t >= S.r.end_t - 0.02) go(S.r.i + 1 < R.rallies.length ? R.rallies[S.r.i + 1].start_t : S.r.start_t); S.play = true; ui.playing(true); sound.wake(); }
   function pause(quiet) { S.play = false; ui.playing(false); if (!quiet) S.resume = false; if (S.video) ui.vid.pause(); }
-  function go(t, exact) { S.t = clamp(t, R.t0, R.t1); S.hold = S.back = null; S.ended = 0; S.wait = 0; for (const h of S.done) if (h.t >= S.t - 0.01) S.done.delete(h); if (exact) S.done.clear(); S.exact = !!exact; fresh = true; }
+  function enter(r) { if (r === S.r) return; S.r = r; ui.rally(r); fx.overview(r, S.paths); S.shot = undefined; }
+  function go(t, exact) { S.t = clamp(t, R.t0, R.t1); enter(R.rallyAt(S.t)); S.hold = S.back = null; S.ended = 0; S.wait = 0; for (const h of S.done) if (h.t >= S.t - 0.01) S.done.delete(h); if (exact) S.done.clear(); S.exact = !!exact; fresh = true; }
   function step(d) {
     const i = R.shots.findIndex((s) => s.t > S.t + 0.02), n = R.shots.length, now = i < 0 ? n : i; pause();
     const k = d > 0 ? Math.min(now, n - 1) : Math.max(0, R.shots.filter((s) => s.t < S.t - 0.02).length - 1); go(R.shots[k].t, true);
+  }
+
+  /** 點名一拍（別的網頁叫我看）：倒回去一點，慢動作打到擊球瞬間定格 */
+  function spot(i, n) {
+    const r = R.rallies[i], s = r && r.shots.find((q) => q.n === n); if (!s) return; if (reduced) return act.shot(R.shots.indexOf(s));
+    const list = H[r.i], old = list.findIndex((h) => h.asked); if (old >= 0) list.splice(old, 1); let h = list.find((q) => q.s === s && q.kind === "hit");
+    if (!h) { h = { t: s.t, s, kind: "hit", at: toScene(s.contact, new V3()), pre: 0.42, dur: 3.4, asked: true }; list.push(h); list.sort((a, b) => a.t - b.t); }
+    if (S.intro != null) endIntro(); act.camera("auto"); const from = Math.max(r.start_t, s.t - 1.5); go(from, true); S.exact = false; h.az0 = h.stamp = null; for (const q of list) if (q !== h && q.t > from - 0.1 && q.t < s.t + 0.6) S.done.add(q), (q.az0 = null); play(); // 附近別的定格這次先略過（az0 = null：沒有看過，鏡頭不必從那裡退出來）
   }
 
   /** 時間前進；精彩球前放慢，到了擊球瞬間定格 */
@@ -50,7 +59,7 @@ export async function start(data, opts = {}) {
     if (show) for (const h of H[r.i]) {
       const d = h.t - S.t;
       if (!S.done.has(h)) { if (d > 0 && d < h.pre) rate *= lerp(0.16, 1, smooth(0, h.pre, d)); if (d <= rate * dt && d > -0.05) { S.t = h.t; S.done.add(h); S.hold = { h, u: 0, dur: h.dur }; sound.play("slow"); h.az0 = dir.azimuthTo(h.at); h.side = h.at.x > 0 ? -1 : 1; if (Math.abs(h.az0) > 2) h.side *= -1; h.side = dir.openSide(h, h.s.player); return; } }
-      else if (d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
+      else if (h.az0 != null && d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
     }
     S.t += dt * rate;
     if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2) { const n = R.rallies[r.i + 1] || (S.hero && R.rallies[0]); if (n) go(n.start_t); else { pause(); S.wait = 0; } } }
@@ -60,7 +69,7 @@ export async function start(data, opts = {}) {
   function focus() {
     if (dir.mode !== "auto" || dir.free || dir.flight || S.video) return null;
     if (S.hold) return { ...S.hold.h, u: S.hold.u, w: 1 };
-    for (const h of H[S.r.i]) { const d = h.t - S.t; if (!S.done.has(h) && d > 0 && d < h.pre && S.play) { if (h.az0 == null || h.stamp !== S.r.i) { h.az0 = dir.azimuthTo(h.at); h.stamp = S.r.i; h.side = 1; } return { ...h, u: 0, w: 1 - d / h.pre }; } if (S.done.has(h) && d <= 0 && d > -0.22 && S.play) return { ...h, u: 1, w: 1 + d / 0.22 }; }
+    for (const h of H[S.r.i]) { const d = h.t - S.t; if (!S.done.has(h) && d > 0 && d < h.pre && S.play) { if (h.az0 == null || h.stamp !== S.r.i) { h.az0 = dir.azimuthTo(h.at); h.stamp = S.r.i; h.side = 1; } return { ...h, u: 0, w: 1 - d / h.pre }; } if (S.done.has(h) && h.az0 != null && d <= 0 && d > -0.22 && S.play) return { ...h, u: 1, w: 1 + d / 0.22 }; }
     return null;
   }
 
@@ -120,7 +129,7 @@ export async function start(data, opts = {}) {
   function led() { const s = S.shot, v = s && s.speed_mph != null ? speed(s.speed_mph) : null; stage.arena.boards.show(v ? v.join(" ").toUpperCase() : "3D REPLAY", s ? `RALLY ${s.n}` : "RALLY", s ? (s.side === "near" ? "#ff8a73" : "#4fe6d2") : "#ff8a73"); }
   function frame(dt) {
     if (S.play) advance(dt);
-    const r = R.rallyAt(S.t); if (r !== S.r) { S.r = r; ui.rally(r); fx.overview(r, S.paths); S.shot = undefined; }
+    const r = R.rallyAt(S.t); enter(r);
     const s = R.shotAt(S.t), cur = s && s.rally === r.i ? s : null; if (cur !== S.shot) { if (cur && S.play && !S.back && S.shot !== undefined) sound.play("hit", cur.speed_mph || 15); S.shot = cur; ui.shot(cur); led(); }
     const nb = r.bounces.filter((b) => b.t <= S.t).length; if (nb !== S.nb) { if (S.play && nb === S.nb + 1) sound.play("bounce"); S.nb = nb; }
     for (const n of r.nets) if (S.t >= n.t && S.t - n.t < 0.1 && S.net !== n) { S.net = n; stage.arena.netHit(n.pos[0], n.pos[2], r.shots[r.shots.length - 1].side === "near" ? -1 : 1); }
@@ -195,12 +204,12 @@ export async function start(data, opts = {}) {
   ui.camera("auto"); ui.playing(false); setTimeout(() => { if (dir.mode === "auto" && !dir.free) ui.tag.style.opacity = 0; }, 2600); frame(0); ui.boot.style.opacity = 0; setTimeout(() => ui.boot.remove(), 500);
   if (opts.embed) { // 嵌在別的網頁裡（瀏覽器版）：hero = 只留 3D 畫面，bare = 連下方的數字卡也不要
     const hero = (on) => { S.hero = on; document.body.classList.toggle("hero", on); layout(); };
-    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.intro) intro(); if (d.film) pause(), studio.open(true); if (d.saved) studio.saved(d.saved); });
+    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.spot) spot(...d.spot); if (d.intro) intro(); if (d.film) pause(), studio.open(true); if (d.saved) studio.saved(d.saved); });
     if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); if (!opts.intro) requestAnimationFrame(ready);
   }
   if (opts.intro) intro(); else if (opts.auto !== false) play();
   requestAnimationFrame(loop);
-  return { S, R, act, ui, stage, dir, fx, players, frame, go, play, pause, H, layout, app, studio };
+  return { S, R, act, ui, stage, dir, fx, players, frame, go, play, pause, spot, H, layout, app, studio };
 }
 
 /** 每回合的定格：最快、最驚險、最快反應的擊球，以及決定勝負的那一瞬間 */

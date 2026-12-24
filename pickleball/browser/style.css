@@ -91,9 +91,26 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:12px 0 18px}
 .stats div{padding:0 0 0 14px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border-left:0}
 .stats b{display:block;font:700 42px/1.05 var(--num);font-variant-numeric:tabular-nums}.stats b small{font-size:18px;font-weight:600;color:var(--mute);margin-left:3px}.stats span{color:var(--mute);font-size:14px}
+.heard{display:flex;gap:9px;align-items:center;margin:-4px 0 16px;color:#c6d4e4;font-size:15px;line-height:1.45}.heard svg{flex:none;width:22px;height:22px;fill:none;stroke:var(--ball);stroke-width:2;stroke-linecap:round}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.three{grid-template-columns:repeat(3,1fr)}
 .alt{height:50px;border-radius:10px;background:var(--raise);font-weight:600}.alt:hover{background:#18305a}.alt:disabled{opacity:.45;pointer-events:none}
+/* AI 教練 */
+#coach{margin-top:26px;padding-top:20px;border-top:1px solid var(--line)}#coach-note{margin-top:4px}
+.who{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:14px 0 10px}.who button{min-height:44px;border-radius:8px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);color:var(--mute);font-size:14.5px;white-space:nowrap}
+.who i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:1px}.who [data-t=near] i{background:var(--near)}.who [data-t=far] i{background:var(--far)}
+.who [aria-checked=true]{background:var(--raise);color:var(--ink);font-weight:600;box-shadow:inset 0 0 0 2px var(--ball)}
+.wide{width:100%}
+#advice{margin-top:16px;scroll-margin-top:calc(var(--top,0px) + 12px);font-size:16.5px;line-height:1.8;color:#d7e2ee}#advice h3{margin:20px 0 4px;font-size:17px;line-height:1.4;color:var(--ink)}#advice h3:first-child{margin-top:0}#advice p{text-wrap:pretty}#advice p+p{margin-top:8px}
+#advice ul{list-style:none;padding:0;display:grid;gap:9px;margin-top:6px}#advice li{position:relative;padding-left:18px;text-wrap:pretty}#advice li:before{content:"";position:absolute;left:1px;top:.72em;width:7px;height:7px;border-radius:50%;background:var(--ball)}
+.shot{padding:3px 4px;margin:-3px -2px;border-radius:5px;color:var(--ball);font-weight:600;text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px;text-decoration-color:rgba(232,255,60,.45);white-space:nowrap}.shot:hover{background:rgba(232,255,60,.12)}.shot.on{background:var(--ball);color:#141b00;text-decoration:none}
+#advice .q{margin:22px 0 6px;padding:9px 14px;border-radius:12px;background:var(--raise);color:var(--ink);overflow-wrap:anywhere}#advice .soft{color:var(--mute);font-size:15px}
+.think{display:flex;gap:10px;align-items:center;color:var(--mute)}.think:before{content:"";flex:none;width:11px;height:11px;border-radius:50%;background:var(--ball);animation:bounce .62s cubic-bezier(.3,0,.7,1) infinite alternate}@keyframes bounce{from{transform:translateY(4px)}to{transform:translateY(-5px)}}
+#more{display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:8px;margin-top:18px}#more input{height:50px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:16px}#more input::placeholder{color:var(--dim)}#more input:focus{outline:2px solid var(--ball);outline-offset:0}
+
 #why{margin:10px 0 18px;color:#c6d4e4;text-wrap:pretty}
+
+/* 看講評的時候畫面縮小、留在最上面，點哪一拍都看得到 */
+@media (max-width:859.98px){.talk[data-view=done] #stage{position:sticky;top:0;z-index:4;box-shadow:0 10px 24px rgba(4,9,18,.75)}}
 
 /* 平放的手機、平板、電腦：左邊畫面、右邊操作 */
 @media (min-width:860px){

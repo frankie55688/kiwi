@@ -23,6 +23,9 @@ export class Store {
     if (this.db) try { await wait(this.box("data", "readwrite").put([text, big], run.id)); await wait(this.box("runs", "readwrite").put(run)); this.data.delete(run.id); } catch { /* 空間不夠：這次先留在記憶體 */ }
   }
 
+  /** 只更新清單上的那一筆（例如多了教練的講評） */
+  async put(run) { if (!this.runs.has(run.id)) return; this.runs.set(run.id, run); if (this.db && !this.data.has(run.id)) try { await wait(this.box("runs", "readwrite").put(run)); } catch { /* 下次打開就沒有這段講評，可以再問一次 */ } }
+
   async read(id) { return this.data.get(id) ?? (this.db ? wait(this.box("data").get(id)) : null) ?? []; }
 
   async remove(id) {

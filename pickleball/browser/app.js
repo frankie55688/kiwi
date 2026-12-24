@@ -3,6 +3,7 @@ import { Crew } from "./crew.js";
 import { Live } from "./live.js";
 import { Corners } from "./corners.js";
 import { Store } from "./store.js";
+import { brief, follow, write } from "./coach.js";
 
 const $ = (s, e = document) => e.querySelector(s), body = document.body, still = matchMedia("(prefers-reduced-motion:reduce)").matches;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -12,7 +13,7 @@ const exact = (s) => (s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} �
 const store = await new Store().open(), live = new Live($("#live")), clip = $("#clip");
 
 function view(name) {
-  body.dataset.view = name; for (const p of document.querySelectorAll("[data-for]")) p.hidden = p.dataset.for !== name;
+  if (name !== "done") hush(); body.dataset.view = name; for (const p of document.querySelectorAll("[data-for]")) p.hidden = p.dataset.for !== name;
   clip.hidden = name !== "clip"; if (name !== "clip") $("#peek").hidden = true;
   $("#live").hidden = name !== "run" && !(name === "fail" && shape) && !(name === "done" && result.fresh); // 3D 準備好之前，先留著光繪；失敗時留著最後看到的畫面
   $("#court").hidden = name !== "place"; $("#replay").hidden = !["home", "done"].includes(name); $("#cap").hidden = name !== "home" || !demo; size(); if (name !== "home") scrollTo({ top: 0, behavior: "instant" });
@@ -21,7 +22,8 @@ function view(name) {
 // 上半部的高度：影片要完整看得到；分析時下面再加上球路與俯視圖
 function size() {
   const v = body.dataset.view, W = innerWidth, s = $("#stage"), k = shape || 9 / 16; if (v === "home") return void (s.style.height = ""); if (v === "fail" && !shape) return void (s.style.height = "76px");
-  s.style.height = `${Math.round(v === "clip" ? Math.min(W * k, innerHeight * 0.5) : v === "place" ? Math.min(W * k + 64, innerHeight * 0.58) : Math.min(W * k + 76 + W * 0.44, innerHeight * 0.62))}px`;
+  s.style.height = `${Math.round(v === "clip" ? Math.min(W * k, innerHeight * 0.5) : v === "place" ? Math.min(W * k + 64, innerHeight * 0.58) : v === "done" && body.classList.contains("talk") ? Math.min(W * 0.64, innerHeight * 0.4) : Math.min(W * k + 76 + W * 0.44, innerHeight * 0.62))}px`;
+  body.style.setProperty("--top", body.classList.contains("talk") && W < 860 ? s.style.height : "0px");
 }
 addEventListener("resize", size);
 
@@ -205,9 +207,44 @@ function finish() {
   const { run } = result, { sum } = run, one = sum.rallies === 1, w = sum.winners[0]; view("done"); $("#told").textContent = result.fresh ? `花了 ${exact(run.took)}，已存進分析紀錄。` : ""; $("#poster").disabled = !result.big; $("#redo").hidden = !(result.fresh && file);
   $("#score").textContent = one ? (w ? `${sum.shots} 拍來回，${w === "near" ? "近端" : "遠端"}拿下這一分` : `${sum.shots} 拍來回`) : `${sum.rallies} 個回合，共 ${sum.shots} 拍`;
   const cell = (v, u, n) => `<div><b>${v}${u ? `<small>${u}</small>` : ""}</b><span>${n}</span></div>`, r = JSON.parse(result.text), q = r.rallies.flatMap((x) => x.shots), net = q.map((s) => s.net_clearance_in).filter((x) => x != null && x >= 0);
-  $("#stats").innerHTML = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速") + cell(net.length ? Math.round(Math.min(...net) * 2.54) : "—", "cm", "最低過網") + cell(one ? r.rallies[0].duration_s?.toFixed(0) ?? Math.round(r.rallies[0].end_t - r.rallies[0].start_t) : Math.max(...r.rallies.map((x) => x.shots.length)), one ? "秒" : "拍", one ? "這一回合" : "最長來回");
+  const ear = r.meta.sound; $("#heard").hidden = !ear; if (ear) $("#heard span").textContent = ear.heard === ear.of ? `用錄音核對過，${ear.of} 拍都聽得到擊球聲。` : `用錄音核對過，${ear.of} 拍裡聽得到 ${ear.heard} 拍的擊球聲。`;
+  $("#stats").innerHTML = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速") + cell(net.length ? Math.round(Math.min(...net) * 2.54) : "—", "cm", "最低過網") + cell(one ? r.rallies[0].duration_s?.toFixed(0) ?? Math.round(r.rallies[0].end_t - r.rallies[0].start_t) : Math.max(...r.rallies.map((x) => x.shots.length)), one ? "秒" : "拍", one ? "這一回合" : "最長來回"); coach(r);
 }
 $("#open").onclick = enlarge;
+
+// ---- AI 教練：在 Claude 裡打開這一頁才有；按了才問，只送出數字
+let sample = null, game = null, who = 0, busy = null;
+window.claude?.use?.("sample")?.then((f) => { sample = f; if (game && body.dataset.view === "done") coach(game); }, () => {});
+const said = () => ((result.run.coach ??= {})[who] ??= { text: "", more: [] }); // 每個對象各有一份講評和追問，跟著紀錄一起留著
+function hush() { busy?.abort(); busy = null; body.classList.remove("talk"); }
+function coach(r) {
+  hush(); game = r; who = +(result.run.coach?.last ?? 0); $("#coach").hidden = !sample; if (!sample) return size();
+  const all = [{ id: 0, n: "全部" }, ...r.players.map((p) => ({ id: +p.id, t: p.team, n: `球員 ${p.id}` }))];
+  $("#who").replaceChildren(...all.map(({ id, t, n }) => { const b = document.createElement("button"); b.type = "button"; b.role = "radio"; b.dataset.who = id; if (t) b.dataset.t = t, b.append(document.createElement("i")); b.append(n); b.onclick = () => pick(id); return b; }));
+  $("#who").onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[e.key]; if (!d) return; e.preventDefault(); const k = (all.findIndex((q) => q.id === who) + d + all.length) % all.length; pick(all[k].id); $(`[data-who="${all[k].id}"]`).focus(); };
+  pick(who);
+}
+/** 換一個對象：講過的直接拿出來，沒講過的等使用者按 */
+function pick(id) {
+  busy?.abort(); busy = null; who = id; for (const b of $("#who").children) { const on = +b.dataset.who === id; b.setAttribute("aria-checked", on); b.tabIndex = on ? 0 : -1; }
+  const s = said(), box = $("#advice"); box.replaceChildren(); if (s.text) { box.append(...write(s.text, game.rallies, spot)); for (const [q, a] of s.more) box.append(line(q, "q"), ...write(a, game.rallies, spot)); } settle();
+}
+function settle() { const s = said(), on = !!s.text; $("#advice").hidden = !$("#advice").childNodes.length; $("#advice").setAttribute("aria-busy", !!busy); $("#more").hidden = !on || !!busy; $("#consult").hidden = on && !busy; $("#consult").textContent = busy ? "停下來" : "聽聽教練怎麼說"; body.classList.toggle("talk", on || !!busy); size(); }
+const line = (s, c) => { const e = document.createElement("p"); e.className = c; e.textContent = s; return e; };
+/** 倒回某一拍：上面的 3D 會慢動作打到那一拍定格 */
+function spot(i, n, b) { for (const e of document.querySelectorAll(".shot.on")) e.classList.remove("on"); b.classList.add("on"); tell({ spot: [i, n] }); }
+async function consult(q) {
+  const s = said(), me = result, me2 = who, stop = (busy = new AbortController()), box = $("#advice"), part = document.createElement("div"), shots = game.rallies.reduce((n, x) => n + x.shots.length, 0);
+  if (q) box.append(line(q, "q")); else box.replaceChildren(); part.append(line(q ? "教練想一下…" : `教練正在看這 ${shots} 拍…`, "think")); box.append(part); settle(); (q ? part : box).scrollIntoView({ block: q ? "center" : "start", behavior: still ? "auto" : "smooth" });
+  const talk = [{ role: "user", content: brief(game, who) }]; if (q) { talk.push({ role: "assistant", content: s.text }); for (const [x, y] of s.more.slice(-4)) talk.push({ role: "user", content: follow(x) }, { role: "assistant", content: y }); talk.push({ role: "user", content: follow(q) }); }
+  const here = () => busy === stop && result === me && who === me2, show = (text) => { if (here() && text.trim()) part.replaceChildren(...write(text, game.rallies, spot)); }; let text = "", why = "";
+  try { const out = await sample(talk, { signal: stop.signal, modelTier: "default", onText: (d) => show((text = d.text)) }); text = out.text; if (out.truncated) why = "（講到一半，字數到上限了。）"; }
+  catch (e) { text = e?.text || text; why = { not_granted: "沒有同意使用 Claude，所以什麼都沒有送出去。", rate_limited: "現在問太多次了，過幾分鐘再試。" }[e?.code] || (stop.signal.aborted ? "" : "教練沒有回應，請再試一次。"); if (e?.code === "not_granted" && here()) $("#consult").disabled = true; }
+  if (text.trim()) { q ? s.more.push([q, text.trim()]) : (s.text = text.trim()); me.run.coach.last = me2; store.put(me.run); } // 停下來的也留著已經寫好的部分
+  if (!here()) return; show(text); if (!text.trim()) part.replaceChildren(); if (why) part.append(line(why, "soft")); busy = null; settle();
+}
+$("#consult").onclick = () => { if (busy) return busy.abort(); consult(); };
+$("#more").onsubmit = (e) => { e.preventDefault(); const q = $("#q").value.trim(); if (!q || busy) return; $("#q").value = ""; $("#q").blur(); consult(q); };
 
 // ---- 存檔
 async function save(name, data, type) {

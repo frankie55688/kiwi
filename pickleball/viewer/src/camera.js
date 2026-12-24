@@ -117,6 +117,7 @@ export class Director {
     }
     if (key !== this.lastKey || this.first) { snap = true; this.lastKey = key; }
     const k = snap || focus || key === "free" || key.startsWith("pov") ? 1 : 1 - Math.exp(-dt * 7);
+    if (!Number.isFinite(pos.x + pos.y + pos.z + look.x + look.y + look.z + fov)) return; // 算不出來就停在原地，畫面不會變黑
     this.pos.lerp(pos, k); this.look.lerp(look, k); this.fov = lerp(this.fov, fov, k); this.first = false;
     this.pos.y = Math.max(this.pos.y, 0.12);
     const c = this.cam; c.position.copy(this.pos); c.up.copy(this.up);

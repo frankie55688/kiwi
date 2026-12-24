@@ -1,5 +1,5 @@
 // 影片 → 一幀一幀的 BGR 影像。用瀏覽器內建的（通常是硬體）解碼器，影片只在本機讀取。
-import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from "./mediabunny.mjs";
+import { ALL_FORMATS, AudioSampleSink, BlobSource, BufferTarget, EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, VideoSampleSink } from "./mediabunny.mjs";
 
 const CODE = { I420: 101, I420A: 101, NV12: 91, RGBA: 3, RGBX: 3, BGRA: 1, BGRX: 1 }; // OpenCV 的色彩轉換編號
 const U8 = 0, U8x4 = 24, FILM = 38;
@@ -103,6 +103,27 @@ export class Film {
     return { buf: this.ctx.getImageData(0, 0, tw, th).data.buffer, w: tw, h: th, code: CODE.RGBA, turn: 0, yuv: false, full: 0, view: [0, 0, 1, 1, tw, th, k] };
   }
 
+  // 錄音：從第 a 秒開始的單聲道聲音，之後用 sound() 一段一段拿。回傳取樣率，0 = 沒有聲音或不能解碼。
+  // decode(一小段 MP4)：請主執行緒解碼（舊的 Safari 在 worker 裡只能解影像）
+  async hear(a, b, decode) {
+    const track = await this.input.getPrimaryAudioTrack(); this.tape = null;
+    if (!track) return 0;
+    for (const read of (await track.canDecode()) ? [tones, borrow] : [borrow]) {
+      try { const it = flow(read(track, a, b, decode), a), first = (await it.next()).value; if (first) return (this.tape = { it, x: first.x }), first.rate; } catch (e) { console.warn("讀不到聲音：", e); }
+    }
+    return 0;
+  }
+
+  // 接下來最多 n 個取樣寫進 mem.HEAPF32 的 ptr。回傳寫了幾個，−1 = 沒有了
+  async sound(mem, ptr, n) {
+    const q = this.tape; let k = 0;
+    while (k < n) {
+      if (!q.x?.length) { const { value, done } = await q.it.next(); if (done) break; q.x = value.x; continue; }
+      const part = q.x.subarray(0, n - k); mem.HEAPF32.set(part, (ptr >> 2) + k); k += part.length; q.x = q.x.subarray(part.length);
+    }
+    return k || -1;
+  }
+
   // 下一幀寫進 mem.HEAPU8 的 ptr，縮圖寫進 small，info（兩個 float64）= 和上一張差多少（−1 = 沒有上一張）、有沒有預覽圖。
   // cv：cvlite 模組。回傳時間戳（秒），−1 = 沒有了
   async next(cv, mem, ptr, small, info) {
@@ -124,5 +145,38 @@ export class Film {
     heap.set(cv.HEAPU8.subarray(d[4], d[4] + d[5] * d[6] * 3), small);
     mem.HEAPF64.set([cv.HEAPF64[cv._results() >> 3], this.shot ? 1 : 0], info >> 3);
     return f.t;
+  }
+}
+
+// ---- 聲音：每一小段是 { t: 第幾秒開始, rate, x: 單聲道 }
+async function* tones(track, a, b) {
+  for await (const s of new AudioSampleSink(track).samples(a, b)) {
+    try {
+      const n = s.numberOfFrames, c = Math.min(2, s.numberOfChannels), x = new Float32Array(n), one = new Float32Array(n);
+      for (let k = 0; k < c; k++) { s.copyTo(one, { planeIndex: k, format: "f32-planar" }); for (let i = 0; i < n; i++) x[i] += one[i] / c; }
+      yield { t: s.timestamp, rate: s.sampleRate, x };
+    } finally { s.close(); }
+  }
+}
+
+// 每 30 秒包成一個小 MP4，請主執行緒解碼。開頭多給 0.3 秒，讓解碼器暖身
+async function* borrow(track, a, b, decode) {
+  const sink = new EncodedPacketSink(track), codec = await track.getCodec(), decoderConfig = await track.getDecoderConfig(), WARM = 0.3;
+  for (let from = a, p = await sink.getPacket(Math.max(a - WARM, await track.getFirstTimestamp())); p && from < b; from += 30) {
+    const out = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() }), src = new EncodedAudioPacketSource(codec), t0 = p.timestamp, to = Math.min(b, from + 30);
+    out.addAudioTrack(src); await out.start(); let next = null;
+    for (; p && p.timestamp < to; p = await sink.getNextPacket(p)) { if (!next && p.timestamp >= to - WARM) next = p; await src.add(p.clone({ timestamp: p.timestamp - t0 }), { decoderConfig }); }
+    await out.finalize(); const { rate, x } = await decode(out.target.buffer), skip = Math.max(0, Math.round((from - t0) * rate));
+    yield { t: t0 + skip / rate, rate, x: x.subarray(skip, Math.round((to - t0) * rate)) }; p = next ?? p;
+  }
+}
+
+// 接成連續的聲音：從第 a 秒開始，缺的補零，重疊的丟掉
+async function* flow(parts, a) {
+  let pos = 0;
+  for await (const { t, rate, x } of parts) {
+    let at = Math.round((t - a) * rate); if (Math.abs(at - pos) < rate / 250) at = pos; // 時間戳的誤差
+    if (at > pos) yield { rate, x: new Float32Array(Math.min(at - pos, 600 * rate)) }, (pos = at);
+    if (at + x.length > pos) yield { rate, x: x.subarray(pos - at) }, (pos = at + x.length);
   }
 }

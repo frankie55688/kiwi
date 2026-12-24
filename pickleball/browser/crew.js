@@ -17,7 +17,15 @@ export class Crew {
     this.eng.postMessage({ ports }, ports);
   }
 
-  say(d) { if (d.kind === "ready") this.ready = true; if (d.kind === "failed" && d.stage === "boot") this.broken = d; this.hear(d); }
+  say(d) { if (d.kind === "decode") return void this.decode(d.mp4); if (d.kind === "ready") this.ready = true; if (d.kind === "failed" && d.stage === "boot") this.broken = d; this.hear(d); }
+  /** 分析程式沒辦法自己解碼聲音的時候，在這裡解（16 kHz、單聲道） */
+  async decode(mp4) {
+    try {
+      const b = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(mp4), n = Math.min(2, b.numberOfChannels), x = new Float32Array(b.length);
+      for (let c = 0; c < n; c++) { const y = b.getChannelData(c); for (let i = 0; i < x.length; i++) x[i] += y[i] / n; }
+      this.eng.postMessage({ decoded: { rate: b.sampleRate, x } }, [x.buffer]);
+    } catch (e) { this.eng.postMessage({ decoded: { error: String(e?.message || e) } }); }
+  }
   /** 選範圍時：打開影片、要幾張小圖 */
   peek(ask) { this.eng.postMessage({ peek: ask }); }
   /** 開始分析；之後的事件都交給 hear */
