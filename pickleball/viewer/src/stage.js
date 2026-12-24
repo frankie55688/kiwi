@@ -40,11 +40,11 @@ export class Stage {
       { tex: { value: null }, glow: { value: null }, uTime: { value: 0 }, uBloom: { value: 0.5 }, uExpo: { value: 1.12 }, uSlow: { value: 0 }, uAspect: { value: 1 }, px: { value: new THREE.Vector2() } });
   }
 
-  /** w, h：CSS 像素 */
-  resize(w, h) {
+  /** w, h：CSS 像素；exact：[寬, 高]，指定畫布剛好多少像素（輸出影片用） */
+  resize(w, h, exact) {
     this.w = w; this.h = h;
     const dpr = Math.min(window.devicePixelRatio || 1, this.level >= 2 ? 2 : this.level === 1 ? 1.75 : 1.25) * this.scale;
-    this.renderer.setPixelRatio(1); this.renderer.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
+    this.renderer.setPixelRatio(1); this.renderer.setSize(...(exact || [Math.round(w * dpr), Math.round(h * dpr)]), false);
     const W = this.renderer.domElement.width, H = this.renderer.domElement.height;
     if (this.main.samples !== (this.level ? 4 : 2)) { this.main.dispose(); this.main.samples = this.level ? 4 : 2; }
     this.main.setSize(W, H);

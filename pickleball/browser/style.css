@@ -91,7 +91,7 @@ details p,details ul{padding-bottom:16px;color:#bccbdc;font-size:15px;text-wrap:
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:12px 0 18px}
 .stats div{padding:0 0 0 14px;border-left:1px solid var(--line)}.stats div:first-child{padding-left:0;border-left:0}
 .stats b{display:block;font:700 42px/1.05 var(--num);font-variant-numeric:tabular-nums}.stats b small{font-size:18px;font-weight:600;color:var(--mute);margin-left:3px}.stats span{color:var(--mute);font-size:14px}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.three{grid-template-columns:repeat(3,1fr)}
 .alt{height:50px;border-radius:10px;background:var(--raise);font-weight:600}.alt:hover{background:#18305a}.alt:disabled{opacity:.45;pointer-events:none}
 #why{margin:10px 0 18px;color:#c6d4e4;text-wrap:pretty}
 

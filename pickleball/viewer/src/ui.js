@@ -11,6 +11,7 @@ const ICON = {
   prev: '<path d="M6 5h2.4v14H6zM20 6v12c0 .7-.8 1.1-1.4.7l-8.3-6c-.5-.3-.5-1 0-1.4l8.3-6c.6-.4 1.4 0 1.4.7z"/>', next: '<path d="M15.6 5H18v14h-2.4zM4 6v12c0 .7.8 1.1 1.4.7l8.3-6c.5-.3.5-1 0-1.4l-8.3-6C4.8 4.9 4 5.3 4 6z"/>',
   sound: '<path d="M4 9.2v5.6h3.6L13 19.4V4.6L7.6 9.2zM15.6 8.1a5.4 5.4 0 0 1 0 7.8l1.4 1.5a7.5 7.5 0 0 0 0-10.8zm2.9-3-1.4 1.5a7.6 7.6 0 0 1 0 10.8l1.4 1.5a9.7 9.7 0 0 0 0-13.8z"/>',
   mute: '<path d="M4 9.2v5.6h3.6L13 19.4V4.6L7.6 9.2zM21.4 9.7 20 8.3l-2.3 2.3-2.3-2.3L14 9.7l2.3 2.3-2.3 2.3 1.4 1.4 2.3-2.3 2.3 2.3 1.4-1.4-2.3-2.3z"/>',
+  film: '<path fill-rule="evenodd" d="M7.500 2.200h9a2.300 2.300 0 0 1 2.300 2.300v15a2.300 2.300 0 0 1-2.300 2.300h-9a2.300 2.300 0 0 1-2.300-2.300v-15a2.300 2.300 0 0 1 2.300-2.300zm0 1.900a.4.4 0 0 0-.4.4v15c0 .22.18.4.4.4h9a.4.4 0 0 0 .4-.4v-15a.4.4 0 0 0-.4-.4zm2.700 4.300 5.100 3.600-5.100 3.600z"/>',
   path: '<path d="M3 17.5c2.7-7.4 6-10.6 9.3-10.6 3 0 5.4 2.6 6.8 7.6l1.9-.6c-1.7-5.7-4.7-9-8.7-9-4.3 0-8.1 3.8-11.1 11.9zM5.2 18.6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm17.6 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"/>',
 };
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
@@ -34,10 +35,10 @@ export class UI {
         <div id="boot">正在準備 3D 球場…</div></section>
       <section id="deck"><canvas id="tl" role="slider" aria-label="時間軸：球的高度" tabindex="0"></canvas>
         <div class="bar"><button data-a="prev" aria-label="上一拍">${svg("prev")}</button><button data-a="play" class="play" aria-label="播放">${svg("play")}</button><button data-a="next" aria-label="下一拍">${svg("next")}</button>
-          <button data-a="rate" class="txt" aria-label="播放速度">1×</button><button data-a="unit" class="txt" aria-label="切換公制與英制">km/h</button><button data-a="paths" aria-label="顯示整回合軌跡" aria-pressed="false">${svg("path")}</button><button data-a="sound" aria-label="音效" aria-pressed="false">${svg("mute")}</button>
+          <button data-a="rate" class="txt" aria-label="播放速度">1×</button><button data-a="unit" class="txt" aria-label="切換公制與英制">km/h</button><button data-a="paths" aria-label="顯示整回合軌跡" aria-pressed="false">${svg("path")}</button><button data-a="sound" aria-label="音效" aria-pressed="false">${svg("mute")}</button><button data-a="film" aria-label="存成影片">${svg("film")}</button>
           <div class="clock n"><b>0.0</b> / 0.0</div></div>
         <div class="row" data-r="cam" role="group" aria-label="鏡頭">${cams.map(([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
-        ${multi ? `<div class="row" data-r="rally" role="group" aria-label="回合">${replay.rallies.map((r) => `<button class="chip w" style="--c:${r.winner ? colorOf(r.winner) : "var(--dim)"}" data-rally="${r.i}" aria-pressed="false"><span class="n">${r.i + 1}</span>${r.shots.length} 拍</button>`).join("")}</div>` : ""}</section>
+        ${multi ? `<div class="row" data-r="rally" role="group" aria-label="回合">${replay.rallies.map((r) => `<button class="chip w" style="--c:${r.winner ? colorOf(r.winner) : "var(--dim)"}" data-rally="${r.i}" aria-pressed="false"><span class="n">${r.i + 1}</span><i>${r.shots.length} 拍</i></button>`).join("")}</div>` : ""}</section>
       <aside id="side"><div class="tabs" role="tablist">${[["log", "逐拍紀錄"], ["players", "球員"], ["map", "落點"], ["about", "說明"]].map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === "log"}">${n}</button>`).join("")}</div><div class="pane" role="tabpanel"></div></aside>`;
     const q = (s) => root.querySelector(s);
     Object.assign(this, { stage: q("#stage"), gl: q("#gl"), vid: q("#vid"), ink: q("#ink"), cals: q("#cals"), card: q(".card"), end: q(".end"), tele: q(".tele"), tl: q("#tl"), pane: q(".pane"), tag: q("[data-k=tag]"), rl: q("[data-k=rl]"), clock: q(".clock"), wipe: q("#wipe"), boot: q("#boot") });
@@ -107,7 +108,7 @@ export class UI {
       <h3>可信度</h3><p>標籤上的 ± 是程式估計的一個標準差。單一攝影機看「深度」最不準，所以擊球點前後的位置誤差比左右、高低大；落點因為有地面可以對照，通常準得多。球的轉速沒有量測，畫面上的旋轉只是示意。看不清楚的項目會顯示「—」，不會猜。</p>
       <h3>和原影片比對</h3>${this.opts.video ? `<p>3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。</p><p><button class="btn" data-cam="video">疊上原片</button></p>` : `<p>選擇你手機裡的同一支影片，3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>`}
       ${this.opts.back ? `<h3>原始數據</h3><p><a class="btn" href="shots.csv">下載逐拍數據（CSV）</a></p>` : ""}
-      <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到導播。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p></div>`;
+      <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到導播。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p><p><button class="btn" data-a="unit">換成${unit.metric ? "英制（mph、吋）" : "公制（km/h、公分）"}</button> <button class="btn" data-a="film">存成影片</button></p></div>`;
   }
 
   // ---- 每幀更新（只在內容改變時動 DOM）
@@ -140,8 +141,8 @@ export class UI {
     this.end.querySelector("span").innerHTML = r.winner ? `${TEAM[r.winner]}得分${s && this.R.byId[s.player] ? ` · ${this.name(s.player)} ${["winner", "ace"].includes(r.reason) ? "致勝" : "失誤"}` : ""} · ${r.shots.length} 拍` : `${r.shots.length} 拍`;
   }
 
-  set(key, on, icon) { const b = this.root.querySelector(`[data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
-  text(key, s) { this.root.querySelector(`[data-a=${key}]`).textContent = s; }
+  set(key, on, icon) { const b = this.root.querySelector(`.bar [data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
+  text(key, s) { this.root.querySelector(`.bar [data-a=${key}]`).textContent = s; }
   playing(on) { const b = this.set("play", null, on ? "pause" : "play"); b.setAttribute("aria-label", on ? "暫停" : "播放"); }
   camera(k) { this.tag.style.opacity = 1; clearTimeout(this.tagT); if (k === "auto") this.tagT = setTimeout(() => { this.tag.style.opacity = 0; }, 2200); for (const b of this.root.querySelectorAll("[data-cam]")) b.setAttribute("aria-pressed", b.dataset.cam === k); this.tag.textContent = k === "video" ? "原片比對" : k ? (MODES.find((m) => m[0] === k) || [0, "原機位"])[1] + (k === "auto" ? "鏡頭" : "") : "自由視角"; }
 

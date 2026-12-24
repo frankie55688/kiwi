@@ -6,6 +6,7 @@
 - 球速、過網高度、擊球高度、離廚房線多遠、反應時間
 - 落點、界內外、犯規、回合勝負、比分、每位球員的統計
 - 真人動作的 3D 重現（從影片追蹤骨架），電影感的自動導播：慢動作、定格量測、環繞鏡頭
+- 一鍵做成 1080 × 1920 的直式短影片：原影片化成 3D、倒帶、慢動作大數字、擊球聲，直接能發限時動態、Reels、Shorts
 
 不需要在球場裝任何設備，一台相機就夠；轉播會切換的多個機位也支援。
 
@@ -13,7 +14,7 @@
 
 ### 1. 只用手機（不必開電腦，影片不上傳）
 
-`browser/` 是一個靜態網頁：選一支影片，整套分析就在瀏覽器裡跑完，影片不會離開這台裝置。過程中會即時畫出它看到的東西（球場線、球、骨架、俯視圖），最後原影片化成 3D 回放。球場線認不出來時，會請你把四個點拖到球場的角上，放開後自動貼齊白線。可以存成單一網頁檔或海報，紀錄留在瀏覽器裡。
+`browser/` 是一個靜態網頁：選一支影片，整套分析就在瀏覽器裡跑完，影片不會離開這台裝置。過程中會即時畫出它看到的東西（球場線、球、骨架、俯視圖），最後原影片化成 3D 回放。球場線認不出來時，會請你把四個點拖到球場的角上，放開後自動貼齊白線。可以存成直式短影片、海報或單一網頁檔，紀錄留在瀏覽器裡。
 
 ```bash
 cd browser && npm install && ./build_cv.sh && node build.mjs    # → dist/（約 66 MB），放到任何靜態網頁空間
@@ -51,6 +52,12 @@ result = analyze("match.mp4")
 for rally in result["rallies"]:
     print(rally["winner"], rally["reason"], [(s["player"], s["type"], s["speed_mph"]) for s in rally["shots"]])
 ```
+
+## 存成短影片
+
+3D 回放的工具列和手機版的結果頁都有「存成影片」。影片在自己的裝置上一格一格重畫再編碼（不是側錄螢幕，所以手機再慢也不會掉格），過程不需要網路。字卡避開了限時動態和 Reels 自己的按鈕與說明文字。
+
+需要瀏覽器能編 H.264（iOS 16.4 以上的 Safari、新版 Chrome 或 Edge）。瀏覽器不能編音訊時會做成沒有聲音的影片。
 
 ## 什麼樣的影片效果好
 
@@ -151,7 +158,7 @@ pickleball_analyzer/
   viewer.py web/viewer.html visualize.py      3D 回放、標註影片
   synthetic.py evaluate.py                    模擬比賽與評估
 tests/                                        測試；scenes.py 產生隨機的球場畫面
-viewer/                                       3D 檢視器的原始碼（three.js）
+viewer/                                       3D 檢視器的原始碼（three.js）；reel.js、mp4.js、studio.js 是短影片輸出
 browser/                                      瀏覽器版
   index.html app.js style.css                   頁面
   live.js corners.js store.js title_font.py     即時畫面、手動指角、紀錄、標題字型

@@ -37,14 +37,18 @@ async function show(text, options = {}, note = "") {
   close(); const box = $("#replay"), f = (frame = document.createElement("iframe")), url = URL.createObjectURL(new Blob([await viewer(text, { embed: true, hero: true, ...options }, note)], { type: "text/html" }));
   if (frame !== f) return; box.classList.add("wait"); f.title = "3D 回放"; f.src = url; f.onload = () => URL.revokeObjectURL(url); box.replaceChildren(f);
 }
-function close() { body.classList.remove("full"); frame?.remove(); frame = null; }
-const ask = (m) => frame?.contentWindow?.postMessage(m, "*");
+function close() { body.classList.remove("full"); frame?.remove(); frame = later = null; }
+const ask = (m) => frame?.contentWindow?.postMessage(m, "*"), tell = (m) => { if ($("#replay").classList.contains("wait")) later = m; else ask(m); }; // 還沒載入好就先記著
+let later = null;
 addEventListener("message", ({ source, data }) => {
   if (!frame || source !== frame.contentWindow || !data) return;
-  if (data.ready) { $("#replay").classList.remove("wait"); setTimeout(() => { if (body.dataset.view === "done") $("#live").hidden = true, live.stop(); }, 900); }
-  if (data.close) { body.classList.remove("full"); ask({ hero: true }); $("#open").focus({ preventScroll: true }); }
+  if (data.ready) { $("#replay").classList.remove("wait"); if (later) ask(later), (later = null); setTimeout(() => { if (body.dataset.view === "done") $("#live").hidden = true, live.stop(); }, 900); }
+  if (data.close) { body.classList.remove("full"); ask(filming ? { hero: true, play: true } : { hero: true }); (filming ? $("#film") : $("#open")).focus({ preventScroll: true }); filming = false; }
+  if (data.save) save(data.save.name, data.save.blob, "video/mp4").then((saved) => ask({ saved }));
 });
-const enlarge = () => { body.classList.add("full"); ask({ hero: false, play: true }); frame?.focus(); };
+const enlarge = () => { body.classList.add("full"); tell({ hero: false, play: true }); frame?.focus(); };
+let filming = false; // 從結果頁直接打開「存成影片」，關掉時要回到結果頁
+$("#film").onclick = () => { filming = true; body.classList.add("full"); tell({ film: 1 }); frame?.focus(); };
 
 // ---- 首頁
 async function home() {
@@ -211,8 +215,8 @@ async function save(name, data, type) {
   try {
     if (d) await d.save({ filename: name, data });
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
-    told.textContent = `已存成 ${name}`;
-  } catch (e) { if (!/declin|cancel|abort/i.test(`${e?.code} ${e?.name} ${e?.message}`)) told.textContent = "存檔沒有成功，請再試一次。"; }
+    told.textContent = `已存成 ${name}`; return "ok";
+  } catch (e) { if (/declin|cancel|abort/i.test(`${e?.code} ${e?.name} ${e?.message}`)) return "no"; told.textContent = "存檔沒有成功，請再試一次。"; return "fail"; }
 }
 const stamp = () => { const d = new Date(result.run.made); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}`; };
 $("#save").onclick = async () => save(`pickle-replay-${stamp()}.html`, await viewer(result.text, { auto: true }), "text/html");
