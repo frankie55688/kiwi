@@ -353,7 +353,7 @@ def player_stats(rallies: list[dict], feet: dict[int, np.ndarray], fps: float) -
         live = live_mask(rallies, len(xy), fps)
         ok = np.isfinite(xy[:, 0])
         step = np.linalg.norm(np.diff(xy, axis=0), axis=1)
-        moving = ok[1:] & ok[:-1] & live[1:]
+        moving = ok[1:] & ok[:-1] & live[1:] & (step * fps < 35)  # 跑不了這麼快：影片跳接，或看錯人
         v = step[moving] * fps
         play = xy[ok & live] if (ok & live).any() else xy[ok]
         kd = np.abs(play[:, 1] - NET_Y) - NVZ_DEPTH

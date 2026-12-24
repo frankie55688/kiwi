@@ -299,6 +299,7 @@ function finish() {
   const how = e && `${e.player ?? "?"} 號${TYPE[e.type] || e.type}${e.kind === "winner" ? (e.how === "ace" ? "直接得分" : "致勝") : `${ending(e.how, r.rallies[0])}（${e.forced ? "受迫" : "非受迫"}失誤）`}`, chip = (k) => `<i style="background:var(--${k})"></i>`;
   $("#verdict").innerHTML = !one ? `${chip("near")}${TEAM.near} ${won("near")}，${chip("far")}${TEAM.far} ${won("far")}${none ? `，${none} 個沒拍到結果` : ""}` : w ? `${chip(w)}${TEAM[w]}拿下${how ? `：${how}` : ""}` : "沒拍到怎麼結束的";
   const ear = r.meta.sound; $("#heard").hidden = !ear; if (ear) $("#heard span").textContent = (ear.heard === ear.of ? `用錄音核對過，${ear.of} 拍都聽得到擊球聲。` : `用錄音核對過，${ear.of} 拍裡聽得到 ${ear.heard} 拍的擊球聲。`) + (ear.rest ? `另外 ${ear.rest} 拍所在的回合太短或太吵，沒辦法核對。` : "");
+  const skips = r.meta.jumps?.length || 0; $("#edited").hidden = !skips; if (skips) $("#edited span").textContent = `這支影片剪輯過，有 ${skips} 處直接跳到別的時間。前後是分開分析的。`;
   const net = Math.min(...r.rallies.flatMap((x) => x.shots.map((s) => s.net_clearance_in)).filter((x) => x != null && x >= 0)), fast = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速");
   $("#stats").innerHTML = dinks ? cell(dinks, "拍", "丁克") + cell(long || "—", long ? "拍" : "", "最長丁克對打") + fast : fast + cell(Number.isFinite(net) ? Math.round(net * 2.54) : "—", "cm", "最低過網") + (one ? cell(Math.round(r.rallies[0].end_t - r.rallies[0].start_t), "秒", "這一回合") : cell(Math.max(...r.rallies.map((x) => x.shots.length)), "拍", "最長來回")); coach(r);
 }

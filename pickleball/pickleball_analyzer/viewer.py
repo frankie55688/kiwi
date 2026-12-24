@@ -1,4 +1,4 @@
-"""產生自包含的 3D 回放網頁：單一 HTML，資料與程式都在裡面，不需伺服器、離線可用。
+"""產生自包含的檢視器網頁（實際影片疊上球路與數據＋3D 動畫）：單一 HTML，資料與程式都在裡面，不需伺服器、離線可用。
 
 網頁本身由 viewer/（three.js）打包成 web/viewer.html；這裡只負責把分析結果放進去。
 """
@@ -21,7 +21,7 @@ def render_viewer(result: dict, note: str = "", autoplay: bool = True, video: st
     raw = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
     data = "gz:" + base64.b64encode(gzip.compress(raw, 9, mtime=0)).decode()
     meta, summary = result.get("meta", {}), result.get("summary", {})
-    title = html.escape(meta.get("title") or "匹克球 3D 回放")
+    title = html.escape(meta.get("title") or "匹克球比賽分析")
     desc = html.escape(f"匹克球比賽的 3D 重建回放：{summary.get('rallies', 0)} 回合、{summary.get('shots', 0)} 拍，"
                        "每一拍的球速、過網高度、擊球點與落點，可以自由換視角觀看。")
     options = json.dumps({"auto": autoplay, **{k: v for k, v in (("video", video), ("back", back), ("more", more)) if v}}).replace("</", "<\\/") + ";window.__NOTE__=" + json.dumps(note, ensure_ascii=False).replace("</", "<\\/")

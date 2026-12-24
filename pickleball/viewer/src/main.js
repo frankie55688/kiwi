@@ -144,7 +144,7 @@ export async function start(data, opts = {}) {
     const begin = (ok) => { if (gone) return; gone = true; if (!ok && S.ar) act.camera("auto"); ready(); if (S.ar) S.ar.scan = reduced ? 9 : 0; if (!S.film && !reduced && opts.auto !== false) play(); }; // 不想看動態的人，先停在第一格
     ui.vid.addEventListener("seeked", () => begin(true), { once: true }); ui.vid.addEventListener("loadeddata", () => !ui.vid.seeking && begin(true), { once: true }); setTimeout(() => begin(ui.vid.readyState > 1), 4000);
   }
-  /** 影片裡的開場（3D 回放）：原影片播放中，3D 重建從右往左蓋過去，然後鏡頭離開原機位飛起來 */
+  /** 影片裡的開場（3D 動畫）：原影片播放中，3D 重建從右往左蓋過去，然後鏡頭離開原機位飛起來 */
   function unveil(dt) {
     if (S.intro == null || !S.play) return; if (!S.video) return endIntro(); // 使用者自己動了鏡頭
     S.intro += dt; wipeTo(lerp(0.98, 0.02, smooth(0.9, 3.5, S.intro))); if (S.intro > 3.9) { endIntro(); const back = H[S.r.i].some((h) => h.t - h.pre < S.t + 2.6); if (back) rewind(S.r.start_t, 1.15); dir.depart(back ? 1.15 : 2.6); uncompare(); dir.mode = "auto"; ui.camera("auto"); }

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -22,7 +23,7 @@ import numpy as np
 
 TYPES = {"serve": "發球", "return": "接發球", "drop": "掉球", "drive": "抽球", "dink": "丁克", "speed-up": "加速", "counter": "反擊", "block": "擋球", "reset": "重置",
          "volley": "截擊", "lob": "高吊球", "smash": "扣殺", "groundstroke": "落地球"}
-SIDES = {"near": "近端", "far": "遠端"}
+SIDES = {"near": "橘隊", "far": "綠隊"}  # 和影片上的顏色一樣
 REASONS = {"winner": "致勝球", "ace": "發球得分", "net": "掛網", "out": "出界", "serve_fault": "發球失誤", "two_bounce_fault": "違反兩跳規則", "kitchen_fault": "踩進廚房", "unknown": "沒拍到結果"}
 
 
@@ -45,10 +46,11 @@ def _tactics_text(r: dict, name) -> list[str]:
 
 
 def _print_summary(res: dict):
-    s, names = res["summary"], {p["id"]: p["name"] for p in res["players"]}
+    s, names = res["summary"], {p["id"]: f"{p['id']} 號" if re.fullmatch("Player [A-H]", p["name"]) else p["name"] for p in res["players"]}
     name = lambda e: names.get(e.get("player"), "不明")
     kmh = lambda v: "—" if v is None else f"{v * 1.609344:.0f}"
     print(f"\n{s['rallies']} 個回合，共 {s['shots']} 拍，平均每回合 {s['avg_shots_per_rally']} 拍，平均球速 {kmh(s['avg_speed_mph'])} km/h")
+    print("；".join(f"{SIDES[t]}：{'、'.join(names[p['id']] for p in sorted(res['players'], key=lambda p: p['id']) if p['team'] == t)}（{'靠近鏡頭' if t == 'near' else '對面'}）" for t in SIDES))
     for i, r in enumerate(res["rallies"], 1):
         won = f"{SIDES[r['winner']]}拿下（{REASONS[r['reason']]}）" if r["winner"] else "結果沒拍到"
         print(f"\n第 {i} 個回合：{len(r['shots'])} 拍，丁克 {r['tactics']['dinks']} 拍，{won}")
@@ -159,7 +161,7 @@ def _whole(a, clip, found, get: dict, **how):
     write_events_csv(res, os.path.join(a.out, "shots.csv"))
     write_viewer(res, os.path.join(a.out, "viewer.html"))
     _print_summary(res)
-    print(f"\n整場的 3D 回放：{os.path.join(a.out, 'viewer.html')}")
+    print(f"\n整場的報告：{os.path.join(a.out, 'viewer.html')}")
 
 
 def _clock(s: float) -> str:
@@ -319,7 +321,7 @@ def main(argv=None):
     s.add_argument("--title", default="Synthetic match")
     s.add_argument("--names", help="球員名字（近左,近右,遠左,遠右）")
     s.set_defaults(fn=cmd_evaluate)
-    s = sub.add_parser("viewer", help="由 replay.json 產生 3D 回放網頁")
+    s = sub.add_parser("viewer", help="由 replay.json 產生檢視器網頁")
     s.add_argument("replay")
     s.add_argument("-o", "--out", default="viewer.html")
     s.set_defaults(fn=cmd_viewer)

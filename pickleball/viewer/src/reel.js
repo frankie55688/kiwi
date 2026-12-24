@@ -1,4 +1,4 @@
-// 把 3D 回放做成直式短影片：逐格重畫（不是側錄，所以再慢的手機也不會掉格），疊上字卡，編成 H.264 的 mp4。
+// 把實際影片＋數據（或 3D 動畫）做成直式短影片：逐格重畫（不是側錄，所以再慢的手機也不會掉格），疊上字卡，編成 H.264 的 mp4。
 import { clamp, lerp, smooth } from "./replay.js";
 import { mp4 } from "./mp4.js";
 import { render } from "./sound.js";

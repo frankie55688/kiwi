@@ -30,6 +30,13 @@ SURE = 5.0  # 負對數概似差多少以上才算數
 TURN = np.array([[-1.0, 0, 0, COURT_WIDTH], [0, -1, 0, COURT_LENGTH], [0, 0, 1, 0], [0, 0, 0, 1]])  # 球場轉 180 度：P @ TURN
 
 
+def apart(cam: np.ndarray, jumps) -> np.ndarray:
+    """剪接點的前一格當作不是現場畫面，這樣就不會拿跳到別的時間的切換來對時、認方向。jumps：跳過去之後的第一幀們。"""
+    cam = cam.copy()
+    cam[np.array(jumps, int) - 1] = -1
+    return cam
+
+
 def to_world_time(delays: np.ndarray, cam: np.ndarray, traj: np.ndarray, feet: dict[int, np.ndarray]):
     """把每個機位的畫面移到真正發生的時間格。
 

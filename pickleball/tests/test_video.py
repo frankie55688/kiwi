@@ -50,6 +50,28 @@ def test_source_rate_behind_repeated_frames(tmp_path):
     assert info.fps == pytest.approx(30.0, rel=0.01)
 
 
+def test_a_repeated_frame_with_compression_noise_is_still_a_repeat():
+    """50 fps 的片源放在 60 fps 的檔案裡。重複的那張有時會有一點點雜訊；當成新畫面的話，後面好幾張都會放錯時間格。"""
+    rng = np.random.default_rng(0)
+    info = video.VideoInfo("", 50.0, (1920, 1080), 1.0, 600, 60.0, ratio=5 / 6, change=1500.0)
+    line, got = video.Timeline(info), []
+    for i in range(600):
+        repeat = i % 6 == 5
+        change = (46.0 if i % 24 == 17 else 0.0) if repeat else rng.uniform(1100, 1900)
+        at = line.place(None if i == 0 else change, i / 60)
+        assert (at is None) == repeat, i
+        got += [] if at is None else [at[0]]
+    assert got == list(range(500))
+
+
+def test_when_the_action_dies_down_frames_are_not_thrown_away():
+    """大動作突然變成小動作（轉場剛結束、大家站著等）：最多只會看錯一張。"""
+    info = video.VideoInfo("", 50.0, (1920, 1080), 1.0, 300, 50.0, change=1500.0)
+    line = video.Timeline(info)
+    dup = [line.place(None if i == 0 else 1500.0 if i < 100 else 90.0, i / 50)[1] for i in range(300)]
+    assert sum(dup) <= 1
+
+
 def test_black_bars_are_cropped(tmp_path):
     frames = [cv2.copyMakeBorder(f, 60, 60, 0, 0, cv2.BORDER_CONSTANT) for f in moving(60)]
     info = video.probe(write(tmp_path / "a.mp4", frames, 30.0))

@@ -1,9 +1,12 @@
 """3D 解碼器：由模擬的 2D 軌跡（含雜訊、漏失、遮擋）還原整個回合，再和標準答案比對。"""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
+from pickleball_analyzer.decoder import _Refiner
 from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
@@ -135,3 +138,13 @@ def test_earlier_rallies_tell_where_the_cameras_stand():
     assert layout([seen], [side, main]) == {(0, 1): 10.0} and layout([seen], [side, turn(main)]) == {(0, 1): -10.0}
     assert layout([seen], [turn(side), turn(main)]) == {(0, 1): 10.0}  # 整個回合轉了 180 度，兩台還是一致的
     assert recall([seen], [turn(side), turn(main)], 50.0) == {(0, 1): pytest.approx(-7.85)} and recall([seen], [side, turn(main)], 50.0) == {}
+
+
+def test_a_camera_in_line_with_the_net():
+    """場邊的相機常常就架在球網的延長線上，網面在畫面裡只是一條線：不能去解視線和網面的交點（以前會整個當掉）。"""
+    guess = np.array([12.0, 20.0, 3.0])
+    for y in (22.0, 22.003, 30.0):
+        cam = SynthCamera(position=(34, y, 8), target=(10, y, 1.5), focal=470.0)
+        dec = SimpleNamespace(Pf=cam.P[None], C=np.array([cam.position], float), traj=cam.project([[7.0, 22.0, 2.5]]))
+        got = _Refiner._on_plane(SimpleNamespace(d=dec), 0, 1, 22.0, guess)
+        assert np.allclose(got, [7, 22, 2.5] if y == 30 else [12, 22, 3], atol=0.01)

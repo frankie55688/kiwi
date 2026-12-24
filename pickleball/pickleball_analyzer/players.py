@@ -322,18 +322,18 @@ def turned(court: Court) -> Court:
     return Court(court.image_corners[[2, 3, 0, 1]], court.lens)
 
 
-def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court], fps: float, hints: dict | None = None) -> tuple[list[bool], list[float]]:
+def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court], fps: float, hints: dict | None = None, jumps=()) -> tuple[list[bool], list[float]]:
     """各機位要不要轉 180° 才和 courts[0] 同一個方向 → (要不要轉, 每一台有多確定)。
 
     切換鏡頭的瞬間，球員不會瞬間移動。兩隊都在網前時，站的位置轉過去幾乎一樣，所以還要看別的線索。
-    hints：{(i, j): 對數勝算}，正 = 這兩台現在就一致（見 sync.same_end、sync.layout）。"""
+    hints：{(i, j): 對數勝算}，正 = 這兩台現在就一致（見 sync.same_end、sync.layout）。jumps：這些切換其實跳到了別的時間，不能用。"""
     if len(courts) < 2:
         return [False] * len(courts), [np.inf] * len(courts)
     pairs, last = {}, None
     for g in sorted(dets):
         k, xy = int(cam[g]), feet_of(dets[g], courts[cam[g]])
         xy = xy[(np.abs(xy[:, 0] - 10) < 15) & (np.abs(xy[:, 1] - 22) < 30)]
-        if last is not None and last[1] != k and g - last[0] < 0.7 * fps and len(xy) and len(last[2]):
+        if last is not None and last[1] != k and g - last[0] < 0.7 * fps and len(xy) and len(last[2]) and not any(last[0] < q <= g for q in jumps):
             pairs.setdefault((last[1], k), []).append((last[2], xy))
         last = (g, k, xy)
 
@@ -350,8 +350,10 @@ def orient(dets: dict[int, list[Detection]], cam: np.ndarray, courts: list[Court
     return list(best), [np.inf] + [score[best] - max(s for f, s in score.items() if f[k] != best[k]) for k in range(1, len(courts))]
 
 
-def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: float, per_side: int | None = None) -> dict[int, dict]:
-    """逐幀偵測 → 固定 ID 的球員。courts：每一幀用哪個校正。回傳 id → {幀: (x, y, [x1, y1, x2, y2], 關鍵點)}；近端 1、2，遠端 3、4。"""
+def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: float, per_side: int | None = None, jumps=()) -> dict[int, dict]:
+    """逐幀偵測 → 固定 ID 的球員。courts：每一幀用哪個校正。jumps：跳接後的第一幀（見 vision.find_jumps）。
+
+    回傳 id → {幀: (x, y, [x1, y1, x2, y2], 關鍵點)}；近端 1、2，遠端 3、4。"""
     frames = sorted(dets)
     feet = {f: feet_of(dets[f], courts[f]) for f in frames}
     per_side = per_side or players_per_side(feet)
@@ -374,8 +376,13 @@ def associate(dets: dict[int, list[Detection]], courts: dict[int, Court], fps: f
         for seq in (range(seed + 1, len(frames)), range(seed - 1, -1, -1)):
             for s, (p, last) in zip(slots, start):
                 s.pos, s.vel, s.last = p, np.zeros(2), last
+            before = frames[seed]
             for k in seq:
                 f = frames[k]
+                if any(min(before, f) < g <= max(before, f) for g in jumps):  # 跳接：中間隔了多久不知道，人可能站到別的地方去了
+                    for s in slots:
+                        s.vel, s.last = np.zeros(2), -10**9
+                before = f
                 _assign(slots, f, [(feet[f][j], dets[f][j]) for j in idx[f]], fps)
         for s in slots:
             pid += 1
@@ -423,14 +430,15 @@ def _assign(slots, f, cand, fps):
             _take(slots[a], f, *cand[c], fps)
 
 
-def fill(track: dict, n: int, fps: float, cam: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """稀疏的偵測 → 每個時間格的 (腳點 (n,2), 外框 (n,4))，已補洞並平滑。cam：每幀的機位（外框不能跨機位內插）。"""
+def fill(track: dict, n: int, fps: float, cam: np.ndarray | None = None, jumps=()) -> tuple[np.ndarray, np.ndarray]:
+    """稀疏的偵測 → 每個時間格的 (腳點 (n,2), 外框 (n,4))，已補洞並平滑。cam：每幀的機位（外框不能跨機位內插）。jumps：跳接後的第一幀，前後不能內插。"""
     xy, box = np.full((n, 2), np.nan), np.full((n, 4), np.nan)
     for f, (x, y, b, _) in track.items():
         xy[f], box[f] = (x, y), b
-    cut = np.r_[0, np.where(np.diff(cam))[0] + 1, n] if cam is not None else [0, n]
+    cut = np.unique(np.r_[0, np.where(np.diff(cam))[0] + 1 if cam is not None else [], list(jumps), n]).astype(int)
     box = np.concatenate([_interp(box[a:b], int(1.0 * fps)) for a, b in zip(cut[:-1], cut[1:])])
-    return smooth_track(xy, fps), box
+    take = np.r_[0, sorted(jumps), n].astype(int)
+    return np.concatenate([smooth_track(xy[a:b], fps) for a, b in zip(take[:-1], take[1:])]), box
 
 
 def _interp(a: np.ndarray, max_gap: int) -> np.ndarray:

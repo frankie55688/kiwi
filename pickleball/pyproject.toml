@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pickleball-analyzer"
 version = "0.3.0"
-description = "匹克球比賽分析：影片 → 3D 球路、每一拍的數據、可旋轉的 3D 回放"
+description = "匹克球比賽分析：影片 → 貼在實際影片上的球路與即時數據、每個回合的戰術紀錄、可旋轉的 3D 動畫"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26", "opencv-python-headless>=4.10"]

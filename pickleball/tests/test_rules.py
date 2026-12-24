@@ -188,11 +188,11 @@ def test_tactics_in_the_csv_and_the_printed_summary(tmp_path, capsys):
     r = _played("serve", "return", "drop", "dink", "dink", "dink", "speed-up", "block", reason="net", mph={1: 45.0, 3: 22.0, 7: 36.0})
     for s in r["shots"]:
         s.update(t=float(s["n"]), contact=[10.0, 20.0, 2.0], net_clearance_in=4.0)
-    res = {"rallies": [r], "players": [{"id": k, "name": f"{k} 號"} for k in (1, 2, 3, 4)], "summary": {"rallies": 1, "shots": 8, "avg_shots_per_rally": 8.0, "avg_speed_mph": 20.0}, "tactics": analytics.tactics([r])}
+    res = {"rallies": [r], "players": [{"id": k, "name": n, "team": t} for k, n, t in ((1, "Player A", "near"), (2, "小明", "near"), (3, "Player C", "far"), (4, "Player D", "far"))], "summary": {"rallies": 1, "shots": 8, "avg_shots_per_rally": 8.0, "avg_speed_mph": 20.0}, "tactics": analytics.tactics([r])}
     write_events_csv(res, tmp_path / "shots.csv")
     rows = [q["tactic"] for q in csv.DictReader((tmp_path / "shots.csv").open(encoding="utf-8-sig"))]
     assert rows == ["serve", "", "third_drop", "dinks_1", "dinks_2", "dinks_3", "broke_dinks", "forced_error"]
     _print_summary(res)
     text = capsys.readouterr().out
-    for line in ("第 1 個回合：8 拍，丁克 3 拍", "72 km/h", "第三拍：1 號 掉球 35 km/h", "第 4–6 拍，連續 3 拍", "第 7 拍加速 58 km/h 先打破", "掛網（受迫失誤）"):
+    for line in ("橘隊：1 號、小明", "綠隊：3 號、4 號", "第 1 個回合：8 拍，丁克 3 拍", "72 km/h", "第三拍：1 號 掉球 35 km/h", "第 4–6 拍，連續 3 拍", "第 7 拍加速 58 km/h 先打破", "掛網（受迫失誤）"):
         assert line in text, (line, text)

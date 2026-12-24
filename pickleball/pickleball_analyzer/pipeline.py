@@ -16,7 +16,7 @@ from .court import NEAR, TEAM_COLORS, Court
 from .decoder import kink_score
 from .events import estimate_noise_px, noise_by_camera, player_sides, reconstruct, visible_runs
 from .physics import cubic
-from .sync import estimate_delays, recall, to_world_time
+from .sync import apart, estimate_delays, recall, to_world_time
 from .view import find_views
 from .vision import Tracks, track
 from .visualize import annotate_video, court_image, tracking_image
@@ -80,7 +80,7 @@ def analyze(
     fresh = getattr(trk, "skeletons", None) is None
     if skeletons and fresh:
         pad = int(0.5 * trk.fps)
-        spans = [(a - pad, b + pad) for a, b in visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam)]
+        spans = [(a - pad, b + pad) for a, b in visible_runs(trk.ball, int(trk.fps), int(1.2 * trk.fps), cam=trk.cam, jumps=getattr(trk, "jumps", ()))]
         try:
             trk.skeletons = pose.detect(info, trk, spans, workers=workers, progress=lambda f: report("pose", f),
                                         watch=preview and _snapshots(trk, preview))
@@ -122,7 +122,7 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
         flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
     result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
                             progress=progress, cam=trk.cam, skeletons=trk.skeletons if skeletons else None,
-                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength,
+                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength, jumps=getattr(trk, "jumps", ()),
                             known={**(getattr(trk, "late", None) or {}), **recall(known, [c.center for c in cams], trk.fps)})
     delays, view, sure = result.pop("sync")
     result["wear"] = {str(p): w for p, q in (trk.skeletons or {}).items() if (w := pose.outfit(q))}  # 合併整場比賽時，靠穿著認出同一個人
@@ -132,6 +132,9 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
     cuts = np.r_[0, np.where(np.diff(view))[0] + 1]
     for k in np.where(np.abs(delays) >= 0.5)[0]:
         say(f"      機位 {k} 比主機位慢 {delays[k] / trk.fps:.2f} 秒，已對齊")
+    jumps = [round(float(g / trk.fps), 3) for g in getattr(trk, "jumps", ())]
+    if jumps:
+        say(f"      影片剪輯過，有 {len(jumps)} 處直接跳到別的時間（{'、'.join(f'{t:.1f}' for t in jumps[:8])}{'…' if len(jumps) > 8 else ''} 秒），前後分開分析")
     result["meta"] = {"title": title, "video": os.path.basename(info.path), "fps": round(info.fps, 3), "frames": trk.n,
                       "image_size": list(info.size), "source": {"size": list(info.source), "crop": list(info.crop) if info.crop else None, "start_s": round(info.start_s, 3)},
                       "units": "ft", "court": {"width": 20, "length": 44, "net_y": 22, "nvz": 7},
@@ -145,6 +148,7 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
                       "detector": trk.detector, "ball_visible": round(float(seen), 3),
                       "calibration": {"lines_matched": round(cal.support, 3), "error_px": None if np.isnan(cal.error_px) else round(cal.error_px, 2)},
                       "shown": shown(trk.cam, trk.fps), "moves": moves(trk.moves, trk.cam, trk.size),
+                      **({"jumps": jumps} if jumps else {}),  # 影片的第幾秒直接跳到別的時間（剪輯過）
                       "live_view": round(float((trk.cam >= 0).mean()), 3), "camera_moves": bool(trk.moves)}
     say(f"[3/4] 3D 重建：{len(result['rallies'])} 回合，{sum(len(r['shots']) for r in result['rallies'])} 拍")
     if heard := sound.verify(result, strength):
@@ -200,33 +204,40 @@ def _snapshots(trk: Tracks, preview, every: float = 2.5, most: int = 24):
 
 def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,
                    rally_scoring: bool = False, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
-                   skeletons: dict | None = None, boxes: dict | None = None, foot_sd: float = 0.07, strength: np.ndarray | None = None, known: dict | None = None) -> dict:
+                   skeletons: dict | None = None, boxes: dict | None = None, foot_sd: float = 0.07, strength: np.ndarray | None = None, known: dict | None = None, jumps=()) -> dict:
     """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。多機位時 camera 是清單，cam 是每一幀的機位。
     skeletons、boxes：pose.detect() 的結果與球員外框（有的話，擊球者與擊球點會準很多）。foot_sd：腳的位置誤差 (ft)。
-    strength：錄音（sound.listen() 的結果），看不出機位之間的時間差時會用到。known：{(i, j): 機位 j 比 i 慢幾幀}，已經有把握的時間差。"""
+    strength：錄音（sound.listen() 的結果），看不出機位之間的時間差時會用到。known：{(i, j): 機位 j 比 i 慢幾幀}，已經有把握的時間差。
+    jumps：影片直接跳到別的時間，跳過去之後的第一幀們（見 vision.find_jumps）。"""
     cams = list(camera) if isinstance(camera, (list, tuple)) else [camera]
     P = np.stack([c.P for c in cams])
     cam = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
-    delays, late, sure = np.zeros(len(P)), None, [True] * len(P)
+    delays, late, sure, jumps = np.zeros(len(P)), None, [True] * len(P), sorted(jumps)
     if len(P) > 1:  # 各攝影機的傳輸延遲不同：先換算到同一個時鐘
         traj = np.where((cam >= 0)[:, None], traj, np.nan)
-        delays = estimate_delays(P, traj, cam, fps, noise_by_camera(traj, cam, len(P)), strength=strength, feet=feet,
+        delays = estimate_delays(P, traj, apart(cam, jumps), fps, noise_by_camera(traj, cam, len(P)), strength=strength, feet=feet,
                                  known=known, sure=sure, workers=workers)
     n, swings, bodies, hands, toes = len(traj), {}, {}, {}, {}
     if skeletons:
-        bodies = pose.lift(skeletons, cams, [c.court for c in cams], cam, boxes, fps, delays, n / fps)
+        bodies = pose.lift(skeletons, cams, [c.court for c in cams], cam, boxes, fps, delays, n / fps, jumps=jumps)
     if np.any(np.abs(delays) >= 0.25):
-        cam, late, traj, feet, _ = to_world_time(delays, cam, traj, feet)
+        was = cam
+        cam, late, traj, feet, src = to_world_time(delays, cam, traj, feet)
+        for i, g in enumerate(jumps):
+            jumps[i] = w = int(np.clip(g - round(delays[max(was[g], 0)]), 1, n - 1))
+            old = w + np.where((src[w:w + int(fps)] >= 0) & (src[w:w + int(fps)] < g))[0]  # 比較慢的機位，跳接前的最後幾幀會排到跳接之後
+            cam[old], traj[old] = was[g], np.nan
     if bodies:
         sigma = noise_by_camera(traj, cam, len(P))[np.maximum(cam, 0)]
-        hands = pose.paddle_hands(bodies, P, cam, traj, kink_score(traj, 0, n - 3, fps, sigma, cam), fps)
+        take = np.searchsorted(jumps, np.arange(n), "right")
+        hands = pose.paddle_hands(bodies, P, cam, traj, kink_score(traj, 0, n - 3, fps, sigma, cam + len(P) * take), fps)
         swings = {p: pose.swing(b, hands[p], n, fps, P, cam) for p, b in bodies.items()}
         sides = player_sides(feet)
         toes = {p: pose.front_toe(b, n, fps, sides.get(p) == NEAR) for p, b in bodies.items()}
         for p in swings:
             swings[p]["toe"], swings[p]["toe_sd"] = toes[p]
         feet = {p: np.where(np.isfinite(q := pose.feet_on_grid(bodies[p], n, fps)), q, xy) if p in bodies else xy for p, xy in feet.items()}
-    tracks = [t for t in reconstruct(P, traj, fps, feet, workers=workers, progress=progress, cam=cam, late=late, swings=swings)
+    tracks = [t for t in reconstruct(P, traj, fps, feet, workers=workers, progress=progress, cam=cam, late=late, swings=swings, jumps=jumps)
               if analytics.is_rally(t)]
     rallies = [analytics.build_rally(t, feet, fps, toes, foot_sd) for t in tracks]
     analytics.score_match(rallies, rally_scoring)

@@ -895,11 +895,13 @@ class _Refiner:
         return (lab - d.DROP) % d.H if lab >= d.DROP else lab - d.TAP if lab >= d.TAP else lab % d.H
 
     def _on_plane(self, f, axis, value, fallback):
-        P, keep = self.d.Pf[f], [a for a in range(3) if a != axis]
+        P, keep, flat = self.d.Pf[f], [a for a in range(3) if a != axis], np.where(np.arange(3) == axis, value, fallback)
+        if abs(self.d.C[f, axis] - value) < 0.5:  # 相機幾乎就在這個平面上（場邊那台常架在球網的延長線）：平面看起來只是一條線，沒有交點
+            return flat
         q = np.linalg.solve(np.column_stack([P[:, keep], value * P[:, axis] + P[:, 3]]), np.array([*self.d.traj[f], 1.0]))
         out = np.empty(3)
         out[keep], out[axis] = q[:2] / q[2], value
-        return out if np.all(np.abs(out - [10, 22, 3]) < [30, 45, 20]) else np.where(np.arange(3) == axis, value, fallback)
+        return out if np.all(np.abs(out - [10, 22, 3]) < [30, 45, 20]) else flat
 
     # 以下的 A、B、C 都是 (..., 6) 的事件點，可以一次算很多組（數值微分用）
     def _acc(self, A, B):

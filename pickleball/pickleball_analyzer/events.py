@@ -48,10 +48,10 @@ def settle(events: list[Event], flights: list[Flight], after: float = 1.6) -> tu
     return events[:n + 1], flights[:n]
 
 
-def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0, cam: np.ndarray | None = None) -> list[tuple[int, int]]:
+def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int = 0, cam: np.ndarray | None = None, jumps=()) -> list[tuple[int, int]]:
     """連續看得到球的區段；中間消失不超過 max_gap 幀的視為同一段。
 
-    sky_gap：高吊球從畫面上緣飛出去再掉回來時，允許消失更久。
+    sky_gap：高吊球從畫面上緣飛出去再掉回來時，允許消失更久。jumps：跳接後的第一幀，前後一定不是同一段。
     """
     vis = np.where(~np.isnan(traj[:, 0]))[0]
     if len(vis) == 0:
@@ -65,6 +65,8 @@ def visible_runs(traj: np.ndarray, min_len: int, max_gap: int = 0, sky_gap: int 
         y, dy = traj[vis, 1], np.r_[0.0, np.diff(traj[vis, 1]) / np.maximum(np.diff(vis), 1)]
         up, down = y[:-1] + 3 * dy[:-1] < 0, y[1:] - 3 * np.r_[dy[2:], 0.0] < 0
         cut &= ~(up & down & (gap <= sky_gap))
+    if len(jumps):
+        cut |= np.diff(np.searchsorted(np.sort(jumps), vis, "right")) > 0
     cut = np.where(cut)[0]
     starts, ends = np.r_[vis[0], vis[cut + 1]], np.r_[vis[cut], vis[-1]]
     return [(int(a), int(b)) for a, b in zip(starts, ends) if b - a + 1 >= min_len]
@@ -113,20 +115,23 @@ def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray
 
 def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cfg: DecoderConfig | None = None,
                 sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
-                late: np.ndarray | None = None, swings: dict | None = None) -> list[RallyTrack]:
+                late: np.ndarray | None = None, swings: dict | None = None, jumps=()) -> list[RallyTrack]:
     """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。
 
     P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面），
-    late 是每一幀比它的時間格晚多少（不到一幀的部分；見 sync.py）；swings 是各球員的球拍位置（見 pose.swing）。"""
+    late 是每一幀比它的時間格晚多少（不到一幀的部分；見 sync.py）；swings 是各球員的球拍位置（見 pose.swing）。
+    jumps：跳接後的第一幀：前後是不相干的兩段，解其中一段時，另一段當作不是現場畫面。"""
     P = np.asarray(P, float).reshape(-1, 3, 4)
     own = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
+    take = np.searchsorted(np.sort(jumps), np.arange(len(traj)), "right") if len(jumps) else np.zeros(len(traj), int)
     traj = np.where((own >= 0)[:, None], traj, np.nan)
     sigma = noise_by_camera(traj, own, len(P)) if sigma is None else np.broadcast_to(np.asarray(sigma, float), len(P))
-    traj = drop_outliers(traj, sigma[np.maximum(own, 0)], own)
+    traj = drop_outliers(traj, sigma[np.maximum(own, 0)], own + len(P) * take)
     feet = {p: np.asarray(xy, float) for p, xy in feet.items()}
     sides = player_sides(feet)
-    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own)
-    jobs = [(P, traj, fps, feet, sides, sigma, cfg, own, late, swings or {}, s, e) for s, e in spans]
+    spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own, jumps=jumps)
+    only = lambda s: (traj, own) if not take[-1] else (np.where((take == take[s])[:, None], traj, np.nan), np.where(take == take[s], own, -1))
+    jobs = [(P, q, fps, feet, sides, sigma, cfg, c, late, swings or {}, s, e) for s, e in spans for q, c in [only(s)]]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []
 

@@ -249,7 +249,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
     fps = float(np.median([r["meta"]["fps"] for r in parts]))
     teams = {i: NEAR if i < 3 else FAR for w in who for i in w["map"].values() if i}
     out = {"rallies": [], "ball": [], "player_tracks": {str(i): [] for i in sorted(teams)}}
-    bodies, cams, cuts, shown, moves, info = {i: {"hand": {}, "scale": [], "parts": []} for i in teams}, [], [], [], [], []
+    bodies, cams, cuts, shown, moves, jumps, info = {i: {"hand": {}, "scale": [], "parts": []} for i in teams}, [], [], [], [], [], []
     shaky, base = any(r["meta"].get("moves") for r in parts), parts[0]["meta"]
     for r, w, t0, nth, tag in zip(parts, who, at, order, ids):
         m, name, own = r["meta"], w["map"], r["meta"]["fps"]
@@ -281,6 +281,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         cuts += _windows(m.get("cuts") or [[0.0, 0]], lo, hi, t0, cam)
         late = [c["delay_s"] for c in m["cameras"]]
         shown += _windows(m.get("shown") or [[0.0, 0]], max(0.0, lo + min(late)), hi + max(late), t0, cam)
+        jumps += [round(t + t0, 3) for t in m.get("jumps") or [] if lo + min(late) <= t <= hi + max(late)]
         if shaky:
             a, b = (lo + min(late)) * own, (hi + max(late)) * own
             q = [v for v in m.get("moves") or [] if a - 24 <= v[0] <= b + 24] or [[a, *[0] * 8], [b, *[0] * 8]]
@@ -321,9 +322,9 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         "player_tracks": out["player_tracks"],
         "poses": {**{k: v for k, v in posed[0].items() if k not in ("fit", "players")}, **fit, "players": {
             str(i): {"hand": max(b["hand"], key=b["hand"].get), "scale": round(sum(s * h for s, h in b["scale"]) / sum(h for _, h in b["scale"]), 3), "parts": b["parts"]} for i, b in sorted(bodies.items()) if b["parts"]}} if posed else None,
-        "meta": {**{k: copy.deepcopy(v) for k, v in base.items() if k not in ("cameras", "cuts", "shown", "moves", "sound")},
+        "meta": {**{k: copy.deepcopy(v) for k, v in base.items() if k not in ("cameras", "cuts", "shown", "moves", "jumps", "sound")},
                  "title": title or base["title"], "fps": round(fps, 3), "frames": int(round(max(q["end_t"] for q in rallies) * fps)) + 1,
-                 "source": {**base["source"], "start_s": 0.0}, "cameras": cams, "cuts": cuts, "shown": shown, "moves": moves if shaky else None,
+                 "source": {**base["source"], "start_s": 0.0}, "cameras": cams, "cuts": cuts, "shown": shown, "moves": moves if shaky else None, **({"jumps": jumps} if jumps else {}),
                  "ball_visible": share("ball_visible"), "live_view": share("live_view"), "camera_moves": any(r["meta"].get("camera_moves") for r in parts),
                  "calibration": {"lines_matched": round(float(np.mean([r["meta"]["calibration"]["lines_matched"] for r in parts])), 3), "error_px": round(float(np.mean(err)), 2) if err else None},
                  "sound": {"heard": sum(s["sound_ms"] is not None for s in asked), "of": len(asked), "rest": sum(len(q["shots"]) for q in rallies) - len(asked), "chance": round(float(np.average([s["chance"] for s in heard], weights=[s["of"] for s in heard])), 3),

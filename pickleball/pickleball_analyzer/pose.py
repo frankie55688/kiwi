@@ -4,7 +4,7 @@
 以及以骨盆為中心、公尺為單位的 3D 姿勢；再用相機參數和「腳踩在地上」這件事，換算成球場座標。
 裁切範圍由追蹤結果決定，所以兩個人重疊時也不會看錯人。
 
-用途：手（球拍）的位置決定誰在擊球、擊球點有多遠；3D 回放裡的人偶照著真人的動作動。
+用途：手（球拍）的位置決定誰在擊球、擊球點有多遠；影片上的骨架和 3D 動畫的人偶照著真人的動作動。
 """
 from __future__ import annotations
 
@@ -462,8 +462,8 @@ def _plant(J: np.ndarray, hz: float) -> np.ndarray:
 
 
 def lift(raw: dict[int, RawPose], cams: list, courts: list, cam: np.ndarray, boxes: dict[int, np.ndarray], fps: float,
-         delays: np.ndarray | None = None, seconds: float | None = None, hz: float = 25.0) -> dict[int, Body]:
-    """逐幀骨架 → 球場座標的連續動作（各機位的延遲已經對齊、已平滑）。cam：原始影片每一幀的機位。"""
+         delays: np.ndarray | None = None, seconds: float | None = None, hz: float = 25.0, jumps=()) -> dict[int, Body]:
+    """逐幀骨架 → 球場座標的連續動作（各機位的延遲已經對齊、已平滑）。cam：原始影片每一幀的機位。jumps：跳接後的第一幀，動作不跨過去接。"""
     delays = np.zeros(len(cams)) if delays is None else delays
     out = {}
     for p, r in raw.items():
@@ -485,9 +485,15 @@ def lift(raw: dict[int, RawPose], cams: list, courts: list, cam: np.ndarray, box
         med = np.array([np.median(C[max(0, i - 6):i + 7], axis=0) for i in range(len(C))])
         R = R * np.where(np.linalg.norm((C - med)[:, :2], axis=1) > 3.0, 100.0, 1.0)[:, None, None]  # 跳到別的地方去的：多半看錯人
         at = np.arange(0, int(np.ceil((seconds or tt[-1]) * hz)) + 1) / hz
-        root, dev = _track(tt, C, R, at, 80.0, 0.6)
-        J = root[:, None] + _smooth(tt, V, np.clip(vj, 0.02, 1.0), at, 0.045)
-        out[p] = Body(hz, _plant(J, hz), s0, dev, (tt, k[good][o], uv, vj, C, V))
+        J, dev = np.full((len(at), len(JOINTS), 3), np.nan), np.full((len(at), 3), 9.0)
+        edge = np.r_[-np.inf, [(g - delays[max(cam[g], 0)]) / fps for g in sorted(jumps)], np.inf]
+        for a, b in zip(edge[:-1], edge[1:]):  # 一段一段來；跳接的地方空一格，之後的步驟就知道兩邊不相連
+            m, w = (tt >= a) & (tt < b), (at >= a + (0.5 / hz if np.isfinite(a) else 0)) & (at < b - (0.5 / hz if np.isfinite(b) else 0))
+            if m.sum() < 2 or not w.any():
+                continue
+            root, dev[w] = _track(tt[m], C[m], R[m], at[w], 80.0, 0.6)
+            J[w] = _plant(root[:, None] + _smooth(tt[m], V[m], np.clip(vj[m], 0.02, 1.0), at[w], 0.045), hz)
+        out[p] = Body(hz, J, s0, dev, (tt, k[good][o], uv, vj, C, V))
     return out
 
 

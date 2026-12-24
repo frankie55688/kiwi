@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 import cv2
@@ -89,6 +90,16 @@ class Motion:
             return None
         d = cv2.absdiff(a, b)
         return float(np.count_nonzero(cv2.max(cv2.max(d[..., 0], d[..., 1]), d[..., 2]) > 20))
+
+
+CELL = 8  # 看「哪裡變了」時，縮圖切成幾像素見方的小格
+
+
+def changed(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """兩張縮圖哪裡不一樣：每個小格裡有幾個明顯變化的像素。"""
+    d = np.abs(a.astype(np.int16) - b).max(2) > 20
+    h, w = d.shape[0] // CELL, d.shape[1] // CELL
+    return d[:h * CELL, :w * CELL].reshape(h, CELL, w, CELL).sum((1, 3)).astype(np.uint8)
 
 
 def _borders(looks: list[tuple[np.ndarray, np.ndarray]]) -> tuple[int, int, int, int] | None:
@@ -239,17 +250,33 @@ class Timeline:
     def __init__(self, info: VideoInfo):
         self.info, self.level = info, _dup_level(info.change)
         self.i, self.k, self.last, self.t0, self.offset = -1, -1, -1, None, 0.0
+        self.moved: dict[int, float] = {}  # 時間格 → 和上一張差多少（重複幀不算），用來找跳接
+        self.where: dict[int, np.ndarray] = {}  # 畫面突然大變的時間格 → 變的是哪些地方（changed）
+        self.recent, self.real, self.was = deque(maxlen=8), 0.0, False  # 最近幾張各差多少；上一張真的新畫面差多少；上一張是不是重複幀
+        self.small = None  # 上一張的縮圖
 
-    def place(self, change: float | None, seconds: float) -> tuple[int, bool] | None:
-        """→ (時間格編號, 是否為重複幀)；None = 內容和上一張相同，不用分析。change：和上一張差多少（Motion）；seconds：這一幀的時間戳。"""
-        info = self.info
+    def _same(self, change: float | None, usual: float) -> bool:
+        """這一張只是把上一張再放一次。壓縮過的影片，重複幀也會有一點雜訊，所以還要和最近的動作比：比平常、也比上一張新畫面小很多，而且不會連續兩張（可能是動作真的變小）。"""
+        if change is None or self.info.change <= 0:
+            return False
+        self.was = change < self.level or (change < 0.08 * min(usual, self.real) and not self.was)
+        self.real = self.real if self.was else change
+        return self.was
+
+    def place(self, change: float | None, seconds: float, small: np.ndarray | None = None) -> tuple[int, bool] | None:
+        """→ (時間格編號, 是否為重複幀)；None = 內容和上一張相同，不用分析。change：和上一張差多少（Motion）；seconds：這一幀的時間戳；small：分析範圍的縮圖。"""
+        info, before = self.info, self.small
         self.i += 1
-        dup = change is not None and info.change > 0 and change < self.level
+        q = sorted(self.recent, reverse=True)
+        usual = q[round(4 * info.ratio)] if len(q) == 8 else 0.0  # 最近不重複的那幾張通常差多少
+        dup, self.small = self._same(change, usual), small
+        self.recent.append(change or 0.0)
+        sudden = change is not None and usual > 0 and change > 2 * usual
         self.t0 = seconds if self.t0 is None else self.t0
         if info.ratio < 1:  # 片源節奏：第 k 張不重複的畫面。用平均進度鎖住相位，漏判或多判都會自動修正
             want = ((seconds - self.t0) * info.fps if info.timed else self.i * info.ratio) + self.offset
             if not dup:
-                if self.k >= 0 and self.k + 1 - want > 0.95:
+                if self.k >= 0 and self.k + 1 - want > 0.95 and not (sudden and change > 5 * usual):
                     dup = True  # 關鍵幀重新編碼造成的假變化
                 else:
                     self.k = self.k + 1 if self.k < 0 or want - self.k < 1.9 else int(round(want))
@@ -262,19 +289,25 @@ class Timeline:
         else:
             g = self.i
         self.last = g
+        if change is not None and not dup:
+            self.moved[g] = change
+            if sudden and small is not None and before is not None:
+                self.where[g] = changed(before, small)
         return g, dup
 
 
-def frames(info: VideoInfo):
-    """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.fps。"""
-    cap, line, moved = _open(info.path, info.first), Timeline(info), Motion()
+def frames(info: VideoInfo, line: Timeline | None = None):
+    """依序產生 (時間格編號, 影像, 是否為重複幀)。時間 = 編號 / info.fps。line：想在讀完之後看 Timeline 記下的東西，就自己給一個。"""
+    cap, line, moved, k = _open(info.path, info.first), line or Timeline(info), Motion(), 0
     whole = info.first + info.count >= int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     while whole or info.end_s or line.i + 1 < info.count:
         ok, f = cap.read()
         t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
         if not ok or (info.end_s and t > info.end_s - 0.5 / info.file_fps):  # 手機在暗處會自動降低幀率，數張數會不準
             break
-        at = line.place(moved(f), t)
+        k = k or shrink(f.shape[1])
+        x0, y0, x1, y1 = [q // k for q in info.crop or (0, 0, f.shape[1], f.shape[0])]
+        at = line.place(moved(f), t, moved.prev[y0:y1, x0:x1])
         if at:
             yield at[0], info.prepare(f), at[1]
     cap.release()

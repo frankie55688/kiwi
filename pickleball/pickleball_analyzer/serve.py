@@ -1,4 +1,4 @@
-"""網頁服務：在手機或電腦的瀏覽器貼上影片連結、或上傳影片，看著進度跑完，直接打開 3D 回放。
+"""網頁服務：在手機或電腦的瀏覽器貼上影片連結、或上傳影片，看著進度跑完，直接打開疊好數據的影片。
 
   python -m pickleball_analyzer serve          # 只有這台電腦能開
   python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能開（掃終端機裡的 QR code）
