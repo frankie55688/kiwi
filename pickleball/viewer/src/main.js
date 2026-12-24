@@ -29,7 +29,9 @@ export async function start(data, opts = {}) {
     rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); },
     back: () => parent.postMessage({ close: 1 }, "*"),
     film: () => { pause(); studio.open(); },
-    seek: (u, live) => { if (live && S.play) { S.resume = true; pause(true); } go(lerp(S.r.start_t, S.r.end_t, u)); }, release: () => { if (S.resume) { S.resume = false; play(); } }, video: (f) => compare(f),
+    seek: (u, live) => { if (live && S.play) { S.resume = true; pause(true); } go(lerp(S.r.start_t, S.r.end_t, u)); }, release: () => { if (S.resume) { S.resume = false; play(); } },
+    /** 使用者自己選了原影片（單一網頁檔、以前的分析紀錄）：直接疊上去 */
+    video: (f) => { uncompare(); if (S.own) URL.revokeObjectURL(S.own); S.file = f; ui.vid.src = opts.video = S.own = URL.createObjectURL(f); studio.track = studio.style = undefined; ui.own(); act.camera("ar"); if (matchMedia("(max-width: 899px)").matches) ui.stage.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" }); },
   };
   const ui = new UI(root, R, act, opts), stage = new Stage(ui.gl, { reduced, preserve: !!opts.preserve }), sound = new Sound();
   const players = R.players.map((p, i) => new Player(p, i, R, COLORS)); players.forEach((p) => stage.scene.add(p.group));
@@ -67,7 +69,7 @@ export async function start(data, opts = {}) {
       if (!S.done.has(h)) { if (d > 0 && d < h.pre) rate *= lerp(0.16, 1, smooth(0, h.pre, d)); if (d <= (live ? 0 : rate * dt) && d > (live ? -0.25 : -0.05)) { S.t = h.t; S.done.add(h); S.hold = halt(h); if (S.ar && !S.film) ui.vid.pause(), aim(); sound.play("slow"); h.az0 = dir.azimuthTo(h.at); h.side = h.at.x > 0 ? -1 : 1; if (Math.abs(h.az0) > 2) h.side *= -1; h.side = dir.openSide(h, h.s.player); return; } }
       else if (h.az0 != null && d <= 0 && d > -0.3) rate *= lerp(0.2, 1, smooth(0, 0.3, -d));
     }
-    if (live && !S.wait) { const v = ui.vid, k = [1, 0.6, 0.35, 0.2].find((q) => rate >= q * 0.82) || 0.12; if (Math.abs(v.playbackRate - k) > 0.02) try { v.playbackRate = k; } catch { /* 不能放這麼慢就照原速 */ } } else S.t += dt * rate;
+    if (live && !S.wait) { const v = ui.vid, k = S.rough ? S.rate : [1, 0.6, 0.35, 0.2].find((q) => rate >= q * 0.82) || 0.12; if (Math.abs(v.playbackRate - k) > 0.02) try { v.playbackRate = k; } catch { /* 不能放這麼慢就照原速 */ } } else S.t += dt * rate;
     if (S.t >= r.end_t) { S.t = r.end_t; S.wait += dt; if (S.wait > 4.2) { const n = R.rallies[r.i + 1] || (S.hero && R.rallies[0]); if (n) go(n.start_t); else { pause(); if (!S.ar) S.wait = 0; } } }
   }
 
@@ -85,10 +87,9 @@ export async function start(data, opts = {}) {
     return null;
   }
 
-  /** 原影片墊在 3D 畫面底下，用同一個機位疊著看。src：使用者選的檔案，或影片網址 */
+  /** 原影片墊在 3D 畫面底下，用同一個機位疊著看 */
   function under(src) {
-    uncompare(); S.crop = null; stage.camera.clearViewOffset(); if (S.url) URL.revokeObjectURL(S.url); S.url = src instanceof Blob ? URL.createObjectURL(S.file = src) : null;
-    if (S.url || !ui.vid.getAttribute("src")) ui.vid.src = S.url || src; ui.vid.hidden = false; S.video = true; S.hold = null; dir.set("origin");
+    uncompare(); S.crop = null; stage.camera.clearViewOffset(); if (!ui.vid.getAttribute("src")) ui.vid.src = src; ui.vid.hidden = false; S.video = true; S.hold = null; dir.set("origin");
   }
   /** 左右對照：中間一條可以拖的分界 */
   function compare(src) { under(src); ui.wipe.hidden = false; ui.camera("video"); layout(); }
@@ -98,13 +99,16 @@ export async function start(data, opts = {}) {
   const start = (R.meta.source && R.meta.source.start_s) || 0;
   /** 讓影片跳到現在這一刻 */
   function aim() { const t = videoTime(); S.ar.vt = dir.eye = S.now = null; if (Math.abs(ui.vid.currentTime - t) > 0.004) ui.vid.currentTime = t; }
-  function roll() { if (ui.vid.paused) ui.vid.play().catch((e) => { if (e.name === "NotAllowedError" && S.ar && S.play) pause(); }); } // 省電模式會擋自動播放：停在播放鍵，按了就能播
+  function roll() { const v = ui.vid; if (v.paused) v.play().catch((e) => { if (e.name === "NotAllowedError") setTimeout(() => { if (v.paused && S.ar && S.play && !S.hold && !S.ar.open && !S.film) pause(); }, 250); }); } // 省電模式會擋自動播放：停在播放鍵，按了就能播。有的瀏覽器嘴上說不行其實在播，所以等一下再看
   /** 疊圖播放時影片是主人：時間跟著真正顯示出來的那一格走，圖才貼得住。還沒有新的一格就回傳 false */
   function chase() {
     const v = ui.vid; if (v.seeking || v.readyState < 2) return false; if (v.ended) { S.t = S.r.end_t; return true; } if (v.paused) roll();
     const q = R.atVideo((S.ar.vt ?? v.currentTime) - start); S.ar.off = q.k < 0; if (q.k >= 0) dir.eye = q.k; S.now = q.t; S.t = Math.max(S.t, q.t); return true; // 換機位時影片會倒退一點點（慢的那一台），時間不跟著倒退
   }
-  ui.vid.addEventListener("error", () => { if (S.ar && !S.film && ui.vid.getAttribute("src")) act.camera("auto"); }); // 播不出來就看 3D
+  ui.vid.addEventListener("error", () => { // 有的播放器在放慢的時候會壞掉：重新載入，從同一刻繼續，之後不再放慢；還是不行就看 3D
+    const v = ui.vid; if (!S.ar || S.film || !v.getAttribute("src")) return; if (S.rough) return act.camera("auto"); S.rough = true; v.load(); v.addEventListener("loadeddata", () => { if (S.ar && !S.film) aim(), S.play && !S.hold && !S.ar.open && roll(); }, { once: true });
+  });
+  for (const k of ["preservesPitch", "webkitPreservesPitch"]) if (k in ui.vid) ui.vid[k] = false; // 慢動作時聲音跟著變低
   if (ui.vid.requestVideoFrameCallback) { const seen = (_, m) => { S.seen = m.mediaTime; S.count++; if (S.ar) S.ar.vt = m.mediaTime, (fresh = true); ui.vid.requestVideoFrameCallback(seen); }; ui.vid.requestVideoFrameCallback(seen); }
   const quiet = () => S.ar && !S.film && !S.ar.open && !S.hold && R.meta.sound !== null; // 原影片自己有聲音，就不配合成的
   function wipeTo(u) { S.wipe = clamp(u, 0.02, 0.98); ui.wipe.style.left = `${S.wipe * 100}%`; ui.gl.style.clipPath = S.video && !S.ar && dir.mode === "origin" && !dir.free ? `inset(0 0 0 ${S.wipe * 100}%)` : ""; }
@@ -246,7 +250,7 @@ export async function start(data, opts = {}) {
     const c = S.crop, f = dir.flight, u = on ? away : clamp(f.u, 0, 1), e = u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2; if (e >= 1) cam.clearViewOffset(); else cam.setViewOffset(W, H_, lerp(c.x, 0, e), lerp(c.y, 0, e), lerp(W / c.z, W, e), lerp(H_ / c.z, H_, e));
   }
   const END = 3.4, real = clock, app = {
-    S, R, stage, ui, headline: (h) => headline(R, h), get rally() { return S.r; }, get original() { const c = R.meta.cameras && R.meta.cameras[0]; return !!((opts.video || S.url) && c && c.P); },
+    S, R, stage, ui, headline: (h) => headline(R, h), get rally() { return S.r; }, get original() { const c = R.meta.cameras && R.meta.cameras[0]; return !!(opts.video && c && c.P); },
     enter(f) { pause(); S.film = { paths: S.paths, rate: S.rate, t: S.r.start_t, level: stage.level, home: S.ar ? "ar" : "auto" }; stage.level = Math.max(1, stage.level); uncompare(); endIntro(); S.paths = false; S.rate = 1; stage.resize(390, (390 * f.height) / f.width, [f.width, f.height]); dir.aspect = f.width / f.height; dir.set("auto"); },
     /** 原影片在這裡播得出來嗎 */
     async probe(r) { if (!ui.vid.getAttribute("src")) ui.vid.src = opts.video; ui.vid.hidden = false; S.t = r.start_t; return app.sync(4000); },
@@ -270,7 +274,7 @@ export async function start(data, opts = {}) {
     move(dt, t) { clock = () => t; sound.at = t; advance(dt); return S.wait >= END; },
     draw(dt) { frame(dt, true); },
     rect: zoomed, steady, /** 這一格該配錄音的第幾秒：聽得出擊球聲就用它對時（轉播裡每台攝影機的畫面會晚一點，聲音不會），不然就跟著畫面 */
-    time: () => (R.meta.sound ? S.t + start + R.meta.sound.lag_ms / 1000 : videoTime()) + S.wait, hits: (r) => (R.meta.sound ? r.shots.filter((s) => s.sound_ms != null).map((s) => s.t + start + (R.meta.sound.lag_ms + s.sound_ms) / 1000) : []), get source() { return S.file || S.url || opts.video; },
+    time: () => (R.meta.sound ? S.t + start + R.meta.sound.lag_ms / 1000 : videoTime()) + S.wait, hits: (r) => (R.meta.sound ? r.shots.filter((s) => s.sound_ms != null).map((s) => s.t + start + (R.meta.sound.lag_ms + s.sound_ms) / 1000) : []), get source() { return S.file || opts.video; },
     leave() { const k = S.film; if (!k) return; sound.log = null; clock = real; S.play = false; S.intro = null; uncompare(); ui.vid.hidden = true; S.film = S.crop = null; stage.camera.clearViewOffset(); stage.level = k.level; S.paths = k.paths; S.rate = k.rate; dir.flight = null; dir.outro = null; act.camera("auto"); go(k.t); S.r = null; S.over = undefined; layout(); if (k.home === "ar") act.camera("ar"); frame(0); },
   }, studio = new Studio(app, ui, opts);
 

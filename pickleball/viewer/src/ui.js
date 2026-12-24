@@ -22,7 +22,6 @@ export class UI {
     this.R = replay; this.act = act; this.root = root; this.opts = opts; this.tab = "log"; this.filter = 0;
     const m = replay.meta, multi = replay.rallies.length > 1;
     this.scored = replay.rallies.some((r) => r.serving && r.score_after && r.score_after.near + r.score_after.far > 0) && !replay.rallies.some((r) => r.partial && r.i === 0);
-    const own = m.cameras && m.cameras[0] && m.cameras[0].P, cams = [...(own && opts.video ? [["ar", "原片疊圖"]] : []), ...MODES, ...(own ? [["origin", "原機位"], ...(opts.video ? [["video", "對照原片"]] : [])] : [])];
     root.innerHTML = `
       <section id="stage" aria-label="3D 球場"><video id="vid" playsinline muted hidden></video><canvas id="gl"></canvas>
         <div id="over"><svg id="ink" aria-hidden="true"></svg><div id="cals"></div>
@@ -37,7 +36,7 @@ export class UI {
         <div class="bar"><button data-a="prev" aria-label="上一拍">${svg("prev")}</button><button data-a="play" class="play" aria-label="播放">${svg("play")}</button><button data-a="next" aria-label="下一拍">${svg("next")}</button>
           <button data-a="rate" class="txt" aria-label="播放速度">1×</button><button data-a="unit" class="txt" aria-label="切換公制與英制">km/h</button><button data-a="paths" aria-label="顯示整回合軌跡" aria-pressed="false">${svg("path")}</button><button data-a="sound" aria-label="音效" aria-pressed="false">${svg("mute")}</button><button data-a="film" aria-label="存成影片">${svg("film")}</button>
           <div class="clock n"><b>0.0</b> / 0.0</div></div>
-        <div class="row" data-r="cam" role="group" aria-label="鏡頭">${cams.map(([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("")}</div>
+        <div class="row" data-r="cam" role="group" aria-label="鏡頭">${this.chips()}</div>
         ${multi ? `<div class="row" data-r="rally" role="group" aria-label="回合">${replay.rallies.map((r) => `<button class="chip w" style="--c:${r.winner ? colorOf(r.winner) : "var(--dim)"}" data-rally="${r.i}" aria-pressed="false"><span class="n">${r.i + 1}</span><i>${r.shots.length} 拍</i></button>`).join("")}</div>` : ""}</section>
       <aside id="side"><div class="tabs" role="tablist">${[["log", "逐拍紀錄"], ["players", "球員"], ["map", "落點"], ["about", "說明"]].map(([k, n]) => `<button role="tab" data-tab="${k}" aria-selected="${k === "log"}">${n}</button>`).join("")}</div><div class="pane" role="tabpanel"></div></aside>`;
     const q = (s) => root.querySelector(s);
@@ -53,6 +52,14 @@ export class UI {
     for (const k of ["pointerup", "pointercancel"]) this.tl.addEventListener(k, () => { if (this.scrub) { this.scrub = false; act.release(); } });
     this.pad = 14; this.calPool = []; this.lineKey = null; this.show("log");
   }
+
+  /** 鏡頭的選項；有原影片才有疊圖和對照 */
+  chips() {
+    const c = this.R.meta.cameras?.[0]?.P, v = c && this.opts.video;
+    return [...(v ? [["ar", "原片疊圖"]] : []), ...MODES, ...(c ? [["origin", "原機位"]] : []), ...(v ? [["video", "對照原片"]] : [])].map(([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === "auto"}">${n}</button>`).join("");
+  }
+  /** 後來才拿到原影片 */
+  own() { this.root.querySelector("[data-r=cam]").innerHTML = this.chips(); if (this.tab === "about") this.show("about"); }
 
   team(k) { const n = this.R.players.filter((p) => p.team === k).map((p) => p.name).filter((s) => s && !/^Player [A-D]$/.test(s)); return `<span>${n.length ? esc(n.join(" / ")) : TEAM[k]}</span>`; }
   name(id) { const p = this.R.byId[id]; if (!p) return "未知球員"; return /^Player [A-D]$/.test(p.name || "Player A") ? `球員 ${id}` : esc(p.name); }
@@ -106,9 +113,9 @@ export class UI {
     return `<div class="txt">${window.__NOTE__ ? `<p>${esc(window.__NOTE__)}</p>` : ""}<h3>這些數字怎麼來的</h3><p>程式從一般影片裡找出球場線、球和球員，算出攝影機的位置，再用拋體運動（重力、空氣阻力、彈跳）和匹克球規則，解出每一刻球在三度空間的位置。人物動作來自影片裡的骨架。</p>
       <dl>${row("攝影機", `<span class="n">${cams || "—"}</span> 個機位，球場線吻合 <span class="n">${c.lines_matched == null ? "—" : Math.round(c.lines_matched * 100)}</span>%`)}${row("球可見", `<span class="n">${m.ball_visible == null ? "—" : Math.round(m.ball_visible * 100)}</span>% 的畫面`)}${row("軌跡誤差", `<span class="n">${rm.length ? (rm.reduce((a, b) => a + b, 0) / rm.length).toFixed(2) : "—"}</span> 像素（投影回影片）`)}${row("更新率", `每秒 <span class="n">${Math.round(m.fps || 0)}</span> 格`)}${m.sound ? row("擊球聲", `<span class="n">${m.sound.of}</span> 拍裡聽得到 <span class="n">${m.sound.heard}</span> 拍`) : ""}</dl>
       <h3>可信度</h3><p>標籤上的 ± 是程式估計的一個標準差。單一攝影機看「深度」最不準，所以擊球點前後的位置誤差比左右、高低大；落點因為有地面可以對照，通常準得多。球的轉速沒有量測，畫面上的旋轉只是示意。看不清楚的項目會顯示「—」，不會猜。</p>${m.sound === undefined ? "" : m.sound ? `<h3>用聲音核對</h3><p>每一拍都只從畫面算出來，再拿影片錄到的「啪」聲核對：${m.sound.heard === m.sound.of ? `${m.sound.of} 拍全部聽得到` : `${m.sound.of} 拍裡聽得到 ${m.sound.heard} 拍，其他的可能被別的聲音蓋過`}。如果隨便挑時刻，只會碰巧對上 ${Math.max(1, Math.round(100 * m.sound.chance))}%。時間軸最下面那一排是錄到的聲音，對得上擊球的塗成球隊的顏色。</p>` : "<h3>用聲音核對</h3><p>這段影片沒有聲音，或背景太吵，沒辦法用擊球聲核對。</p>"}
-      <h3>和原影片比對</h3>${this.opts.video ? `<p>3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。</p><p><button class="btn" data-cam="video">疊上原片</button></p>` : `<p>選擇你手機裡的同一支影片，3D 重建會疊在原畫面上，拖動中間的分界就能逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>`}
+      ${!m.cameras?.[0]?.P ? "" : `<h3>和原影片比對</h3>${this.opts.video ? `<p>「原片疊圖」把球路、球速和號碼貼在原影片上，精彩球定格時會打開成 3D。「對照原片」可以拖動中間的分界，逐格核對 3D 重建。</p><p><button class="btn" data-cam="ar">原片疊圖</button> <button class="btn" data-cam="video">對照原片</button></p>` : `<p>選擇你手機裡的同一支影片，球路、球速和號碼就會貼在原影片上，也可以拖動分界逐格核對。影片只在這台裝置上播放，不會上傳。</p><p><label class="btn">選擇原影片<input id="file" type="file" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></p>`}`}
       ${this.opts.back ? `<h3>原始數據</h3><p><a class="btn" href="shots.csv">下載逐拍數據（CSV）</a></p>` : ""}
-      <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到導播。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p><p><button class="btn" data-a="unit">換成${unit.metric ? "英制（mph、吋）" : "公制（km/h、公分）"}</button> <button class="btn" data-a="film">存成影片</button></p></div>`;
+      <h3>操作</h3><p>單指拖曳：自由環繞；兩指：縮放與平移；點兩下：回到自動鏡頭。鍵盤：空白鍵播放，左右鍵換拍，1–8 換鏡頭。</p><p><button class="btn" data-a="unit">換成${unit.metric ? "英制（mph、吋）" : "公制（km/h、公分）"}</button> <button class="btn" data-a="film">存成影片</button></p></div>`;
   }
 
   // ---- 每幀更新（只在內容改變時動 DOM）
