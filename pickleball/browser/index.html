@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>匹克球 3D 分析</title>
-<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，做成可以自由換視角的 3D 回放，還能一鍵存成直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
+<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，再用錄音裡的擊球聲核對，做成可以自由換視角的 3D 回放。可以請 AI 教練用中文講評，也能一鍵存成直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060e1a">
 <link rel="stylesheet" href="style.css">
@@ -31,7 +31,7 @@
       <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
       <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機固定不動、橫著拍。1080p、每秒 60 格最理想。</li><li>一次選一兩個回合最快，太長的影片可以分段做。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
       <details><summary>YouTube、Instagram 的影片</summary><p>網頁不能直接讀別的網站的影片，所以貼連結沒有用。請用手機的「螢幕錄影」把那一段錄下來，再從這裡選那支錄影。播放器的按鈕和標題會擋住畫面，錄之前先讓它們消失。</p></details>
-      <details><summary>數字準不準</summary><p>24 場有標準答案的模擬比賽：478 拍找到 477 拍，擊球者 99% 正確，九成的球速相差 2 公里／時以內、落點相差 3 公分以內。</p><p>真實轉播逐拍核對過 78 拍：每一拍都是真的，擊球者對了 77 拍。真實影片沒有標準答案能驗證球速和高度，畫質、角度、遮擋也會讓誤差變大，所以數字都附上程式自己估計的誤差範圍。</p></details>
+      <details><summary>數字準不準</summary><p>24 場有標準答案的模擬比賽：478 拍找到 477 拍，擊球者 99% 正確，九成的球速相差 2 公里／時以內、落點相差 3 公分以內。</p><p>真實轉播逐拍核對過 79 拍：每一拍都是真的，擊球者對了 78 拍。程式找擊球時不靠聲音，所以再拿錄音裡的擊球聲核對一次：79 拍裡聽得到 73 拍，時刻相差 25 毫秒以內。真實影片沒有標準答案能驗證球速和高度，畫質、角度、遮擋也會讓誤差變大，所以數字都附上程式自己估計的誤差範圍。</p></details>
       <p class="foot">請只分析你有權使用的影片。使用的開源元件：Pyodide、NumPy、OpenCV、LiteRT、EfficientDet、BlazePose、Mediabunny、three.js、Dela Gothic One、Barlow Condensed。</p>
     </div>
 

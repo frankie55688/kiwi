@@ -229,7 +229,7 @@ function pick(id) {
   busy?.abort(); busy = null; who = id; for (const b of $("#who").children) { const on = +b.dataset.who === id; b.setAttribute("aria-checked", on); b.tabIndex = on ? 0 : -1; }
   const s = said(), box = $("#advice"); box.replaceChildren(); if (s.text) { box.append(...write(s.text, game.rallies, spot)); for (const [q, a] of s.more) box.append(line(q, "q"), ...write(a, game.rallies, spot)); } settle();
 }
-function settle() { const s = said(), on = !!s.text; $("#advice").hidden = !$("#advice").childNodes.length; $("#advice").setAttribute("aria-busy", !!busy); $("#more").hidden = !on || !!busy; $("#consult").hidden = on && !busy; $("#consult").textContent = busy ? "停下來" : "聽聽教練怎麼說"; body.classList.toggle("talk", on || !!busy); size(); }
+function settle() { const s = said(), on = !!s.text; $("#advice").hidden = !$("#advice").childNodes.length; $("#advice").setAttribute("aria-busy", !!busy); $("#more").hidden = !on || !!busy; $("#consult").hidden = on && !busy && !s.cut; $("#consult").textContent = busy ? "停下來" : on ? "重新講一次" : "聽聽教練怎麼說"; body.classList.toggle("talk", on || !!busy); size(); }
 const line = (s, c) => { const e = document.createElement("p"); e.className = c; e.textContent = s; return e; };
 /** 倒回某一拍：上面的 3D 會慢動作打到那一拍定格 */
 function spot(i, n, b) { for (const e of document.querySelectorAll(".shot.on")) e.classList.remove("on"); b.classList.add("on"); tell({ spot: [i, n] }); }
@@ -240,8 +240,8 @@ async function consult(q) {
   const here = () => busy === stop && result === me && who === me2, show = (text) => { if (here() && text.trim()) part.replaceChildren(...write(text, game.rallies, spot)); }; let text = "", why = "";
   try { const out = await sample(talk, { signal: stop.signal, modelTier: "default", onText: (d) => show((text = d.text)) }); text = out.text; if (out.truncated) why = "（講到一半，字數到上限了。）"; }
   catch (e) { text = e?.text || text; why = { not_granted: "沒有同意使用 Claude，所以什麼都沒有送出去。", rate_limited: "現在問太多次了，過幾分鐘再試。" }[e?.code] || (stop.signal.aborted ? "" : "教練沒有回應，請再試一次。"); if (e?.code === "not_granted" && here()) $("#consult").disabled = true; }
-  if (text.trim()) { q ? s.more.push([q, text.trim()]) : (s.text = text.trim()); me.run.coach.last = me2; store.put(me.run); } // 停下來的也留著已經寫好的部分
-  if (!here()) return; show(text); if (!text.trim()) part.replaceChildren(); if (why) part.append(line(why, "soft")); busy = null; settle();
+  if (text.trim()) { if (q) s.more.push([q, text.trim()]); else s.text = text.trim(), (s.more = []), (s.cut = stop.signal.aborted || !!why); me.run.coach.last = me2; store.put(me.run); } // 停下來的也留著已經寫好的部分，還可以請他重講
+  if (!here()) return; show(text); if (!text.trim()) { part.replaceChildren(); if (!q && s.text) box.prepend(...write(s.text, game.rallies, spot)); } if (why) part.append(line(why, "soft")); busy = null; settle();
 }
 $("#consult").onclick = () => { if (busy) return busy.abort(); consult(); };
 $("#more").onsubmit = (e) => { e.preventDefault(); const q = $("#q").value.trim(); if (!q || busy) return; $("#q").value = ""; $("#q").blur(); consult(q); };
