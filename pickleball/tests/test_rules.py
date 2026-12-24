@@ -55,6 +55,9 @@ def test_net_out_and_winner():
     assert (r["reason"], r["winner"]) == ("out", "near")
     r = judge(rally(base, [bounce(3.7, 10, 41.0)]))
     assert (r["reason"], r["winner"], r["decided_by"]) == ("winner", "far", 4)
+    for x in (10, 22.5):  # 落在自己這邊，場內場外都是沒過網，不是出界
+        r = judge(rally(base, [bounce(3.7, x, 12.0)]))
+        assert (r["reason"], r["winner"]) == ("net", "near")
 
 
 def test_partial_rally_does_not_guess_the_server():

@@ -122,10 +122,10 @@ let bad = new Map(); // 這一次沒有分析成功的：起點 → 為什麼
 /** 每個回合的記號、完成了幾個 */
 function mark() { if (!book) return; picker.marks([...book.parts.map((p) => ({ start: p.start, hits: p.sum.rallies === 1 ? p.sum.shots : 0 })), ...[...bad].map(([start, why]) => ({ start, bad: why }))]); picker.whole({ watch: book.parts.length > 1 }); }
 /** 分析好一段：存起來，更新清單上的數字 */
-async function keep(run, text, big, home) {
+async function keep(run, text, big, home, late) {
   const { thumb, ...part } = run, old = book.parts.filter((p) => near(p.start, trim.a) && Math.abs(p.end - trim.b) < 0.6); Object.assign(part, { start: trim.a, end: trim.b, nth: picker.now >= 0 ? picker.now : null });
   book.parts = [...book.parts.filter((p) => !old.includes(p)), part].sort((a, b) => a.start - b.start); const sums = book.parts.map((p) => p.sum), total = (k) => sums.reduce((t, q) => t + q[k], 0), most = Math.max(...sums.map((q) => q.shots));
-  if (!book.thumb || run.sum.shots >= most) book.thumb = thumb; book.made = run.made; book.shape = shape; book.sum = { rallies: total("rallies"), shots: total("shots"), top: Math.max(...sums.map((q) => q.top)), winners: [] }; book.book.found = picker.list.length; book.book.home = home ?? book.book.home; bad.delete(trim.a);
+  if (!book.thumb || run.sum.shots >= most) book.thumb = thumb; book.made = run.made; book.shape = shape; book.sum = { rallies: total("rallies"), shots: total("shots"), top: Math.max(...sums.map((q) => q.top)), winners: [] }; book.book.found = picker.list.length; book.book.home = home ?? book.book.home; if (late.length > 1) book.book.late = [late, ...(book.book.late ?? [])].slice(0, 3); bad.delete(trim.a); // late：機位之間的時間差，後面的回合可以沿用
   store.runs.set(book.id, book); await store.save(`${book.id}/${part.id}`, [text, big]); await store.put(book); for (const p of old) store.drop(`${book.id}/${p.id}`); return part;
 }
 /** 把分析好的回合合併成一份。沒有新的回合，就用上次合併好的 */
@@ -198,7 +198,7 @@ async function start(ask = false) {
   if (!file || !trim) return; const s = trim.b - trim.a, me = crew; clip.pause(); $("#found").replaceChildren(); $("#pct").textContent = "0"; live.start(); view("run"); lane(); $("#cancel").textContent = sweep ? "停下來" : "取消";
   $("#cut").hidden = true; state = { s, ask, t0: performance.now(), k: "boot", at: performance.now(), v: 0, shown: 0, took: {}, ready: false, seen: 0, load: sweep ? load(s) : null }; tick();
   noted(); if (!lock || lock.released) awake(); const run = state;
-  me.run(file, { start: trim.a, end: trim.b < trim.n - 0.05 ? trim.b : null, max_width: light ? 960 : 1280, ask, home: book?.book.home ?? null, quiet: !!sweep && book.parts.length > 0 }, (d) => (me === crew && run === state ? hear(d) : d.shot?.close())); // 整場分析時，第一個回合認不出球場會停下來問；之後的用同一個位置，真的看不到就跳過
+  me.run(file, { start: trim.a, end: trim.b < trim.n - 0.05 ? trim.b : null, max_width: light ? 960 : 1280, ask, home: book?.book.home ?? null, late: book?.book.late ?? null, quiet: !!sweep && book.parts.length > 0 }, (d) => (me === crew && run === state ? hear(d) : d.shot?.close())); // 整場分析時，第一個回合認不出球場會停下來問；之後的用同一個位置，真的看不到就跳過
 }
 /** 做到哪裡了：網頁萬一被系統關掉，下次打開才知道 */
 const noted = () => store.mark({ pct: Math.floor(100 * state.shown), ...(sweep ? { all: picker.list.length, nth: picker.now + 1 } : {}) });
@@ -263,7 +263,7 @@ async function done(text) {
   if (!sweep) release(); const thumb = await exposure(640, 0.8), big = await exposure(1600, 0.9);
   const run = { id: `${Date.now()}`, made: Date.now(), name: $("#name").textContent, seconds: S.s, took: (performance.now() - S.t0) / 1000, shape, thumb, sum: { rallies: r.rallies.length, shots, top, winners: r.rallies.map((q) => q.winner || null), types: r.rallies.length === 1 ? r.rallies[0].reason : null } };
   if (!book) return await store.add(run, text, big), present({ run, text, big, own: true, fresh: true }, { intro: true });
-  const part = await keep(run, text, big, S.home); if (!sweep) return present({ run: part, text, big, book, own: true, fresh: true }, { intro: true });
+  const part = await keep(run, text, big, S.home, r.meta.cameras.filter((c) => c.synced).map((c) => [c.center_ft, c.delay_s])); if (!sweep) return present({ run: part, text, big, book, own: true, fresh: true }, { intro: true });
   if (state !== S) return; sweep.miss = 0; sweep.did++; state = null; step(); // 停下來了：這個回合做完了，已經存好
 }
 /** 光繪照片：整段球路與每個人的動作疊在乾淨的球場上 */
@@ -274,7 +274,7 @@ function finish() {
   $("#whole").hidden = !b || whole || b.parts.length < 2; $("#whole").textContent = b ? `看整場（${b.parts.length} 個回合）` : ""; $("#again").hidden = !more; $("#again").textContent = picker.list.length > 1 ? "回合清單" : "分析另一段"; $("#fresh").textContent = more ? "換一支影片" : "分析另一支影片";
   $("#score").textContent = one ? (w ? `${sum.shots} 拍來回，${w === "near" ? "近端" : "遠端"}拿下這一分` : `${sum.shots} 拍來回`) : `${sum.rallies} 個回合，共 ${sum.shots} 拍`;
   const cell = (v, u, n) => `<div><b>${v}${u ? `<small>${u}</small>` : ""}</b><span>${n}</span></div>`, r = JSON.parse(result.text), q = r.rallies.flatMap((x) => x.shots), net = q.map((s) => s.net_clearance_in).filter((x) => x != null && x >= 0);
-  const ear = r.meta.sound; $("#heard").hidden = !ear; if (ear) $("#heard span").textContent = ear.heard === ear.of ? `用錄音核對過，${ear.of} 拍都聽得到擊球聲。` : `用錄音核對過，${ear.of} 拍裡聽得到 ${ear.heard} 拍的擊球聲。`;
+  const ear = r.meta.sound; $("#heard").hidden = !ear; if (ear) $("#heard span").textContent = (ear.heard === ear.of ? `用錄音核對過，${ear.of} 拍都聽得到擊球聲。` : `用錄音核對過，${ear.of} 拍裡聽得到 ${ear.heard} 拍的擊球聲。`) + (ear.rest ? `另外 ${ear.rest} 拍所在的回合太短或太吵，沒辦法核對。` : "");
   $("#stats").innerHTML = cell(sum.top ? kmh(sum.top) : "—", "km/h", "最快球速") + (whole ? cell(["near", "far"].map((t) => r.rallies.filter((x) => x.winner === t).length).join(":"), "", "橘隊：綠隊") : cell(net.length ? Math.round(Math.min(...net) * 2.54) : "—", "cm", "最低過網")) + cell(one ? r.rallies[0].duration_s?.toFixed(0) ?? Math.round(r.rallies[0].end_t - r.rallies[0].start_t) : Math.max(...r.rallies.map((x) => x.shots.length)), one ? "秒" : "拍", one ? "這一回合" : "最長來回"); coach(r);
 }
 $("#open").onclick = enlarge; $("#again").onclick = next;

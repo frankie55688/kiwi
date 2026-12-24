@@ -18,7 +18,7 @@ import itertools
 
 import numpy as np
 
-from . import analytics, pose
+from . import analytics, pose, sound
 from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, TEAM_COLORS, other_side, zone_of
 
 PAD = 0.6  # 每個回合前後多留幾秒的動作
@@ -241,6 +241,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
     parts, at, order = [copy.deepcopy(results[k]) for k in todo], [float(at[k]) for k in todo], [order[k] for k in todo]
     who = identify(parts)
     seen = [(_Seen(r, p), w["map"].get(p["id"])) for r, w in zip(parts, who) for p in r["players"]]
+    _listen_again(parts, at)
     for r, w in zip(parts, who):
         if w["turned"]:
             turn(r)
@@ -287,8 +288,8 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
         # 每個回合
         for q in r["rallies"]:
             _shift(q, when, frame, name)
-            if q.get("sound") and m.get("sound"):
-                q["sound"]["t0"], q["sound"]["lag_ms"] = round(q["sound"]["t0"] + t0, 2), m["sound"]["lag_ms"]
+            if q.get("sound"):
+                q["sound"] = {**(m.get("sound") and {"lag_ms": m["sound"]["lag_ms"]} or {}), **q["sound"], "t0": round(q["sound"]["t0"] + t0, 2)}
             out["rallies"].append(q)
         out["ball"] += [{**b, "rally": b["rally"] + first, "t0": round(b["t0"] + t0, 4), "t1": round(b["t1"] + t0, 4)} for b in r["ball"]]
         src = m["source"]
@@ -306,7 +307,7 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
     span = [q["end_t"] - q["start_t"] for q in rallies]
     share = lambda key: round(float(np.average([r["meta"].get(key) or 0.0 for r in parts], weights=[max(1, len(r["rallies"])) for r in parts])), 3)
     heard = [r["meta"]["sound"] for r in parts if r["meta"].get("sound")]
-    of = sum(len(q["shots"]) for q in rallies)
+    asked = [s for q in rallies if q.get("sound") for s in q["shots"]]  # 用錄音核對過的
     err = [r["meta"]["calibration"]["error_px"] for r in parts if (r["meta"].get("calibration") or {}).get("error_px") is not None]
     return {
         "players": [{"id": i, "name": names[i], "team": teams[i], "color": TEAM_COLORS[teams[i]], **({"wear": [pose.swatch(q) for q in looks[i]]} if np.isfinite(looks[i]).any() else {})} for i in ranked],
@@ -323,11 +324,28 @@ def merge(results: list[dict], at: list[float] | None = None, order: list[int] |
                  "source": {**base["source"], "start_s": 0.0}, "cameras": cams, "cuts": cuts, "shown": shown, "moves": moves if shaky else None,
                  "ball_visible": share("ball_visible"), "live_view": share("live_view"), "camera_moves": any(r["meta"].get("camera_moves") for r in parts),
                  "calibration": {"lines_matched": round(float(np.mean([r["meta"]["calibration"]["lines_matched"] for r in parts])), 3), "error_px": round(float(np.mean(err)), 2) if err else None},
-                 "sound": {"heard": sum(s["sound_ms"] is not None for q in rallies for s in q["shots"]), "of": of, "chance": round(float(np.average([s["chance"] for s in heard], weights=[s["of"] for s in heard])), 3),
+                 "sound": {"heard": sum(s["sound_ms"] is not None for s in asked), "of": len(asked), "rest": sum(len(q["shots"]) for q in rallies) - len(asked), "chance": round(float(np.average([s["chance"] for s in heard], weights=[s["of"] for s in heard])), 3),
                            "lag_ms": int(np.median([s["lag_ms"] for s in heard]))} if heard else None,
                  "processing_s": round(sum(r["meta"].get("processing_s") or 0.0 for r in parts), 1),
                  "match": {"parts": info, "found": found, "played_s": round(sum(span), 1)}},
     }
+
+
+def _listen_again(parts: list[dict], at: list[float]):
+    """拍數太少、單獨聽不出來的回合，用別的回合量到的錄音時間差再核對一次。
+    轉播的每個機位延遲都不同，所以錄音比畫面晚多少要看是哪個機位。同一個機位的都沒有，才拿時間最近的來用（手持拍攝時位置本來就一直變）。"""
+    known = [(np.array(c["center_ft"], float), h["lag_ms"] - 1000 * c["delay_s"], h.get("loud", 1.2), t) for r, t in zip(parts, at) if (h := r["meta"].get("sound"))
+             for i, c in enumerate(r["meta"]["cameras"]) if c.get("synced", i == 0 or bool(c["delay_s"]))]  # 時間差沒量出來的機位不算
+    for r, t in zip(parts, at):
+        m = r["meta"]
+        for q in r["rallies"]:
+            if known and not m.get("sound") and q["shots"]:
+                seen = [[c for s, c in m.get("cuts") or [[0.0, 0]] if s <= x["t"] and c >= 0][-1:] or [0] for x in q["shots"]]
+                same = {i: [k for k in known if np.linalg.norm(k[0] - m["cameras"][i]["center_ft"]) < 3] for i, in seen}
+                close = {i: sorted(v or known, key=lambda k: abs(k[3] - t))[:3] for i, v in same.items()}
+                lag = {i: float(np.median([k[1] for k in v])) + 1000 * m["cameras"][i]["delay_s"] for i, v in close.items()}
+                sound.borrow(q, np.array([lag[i] for i, in seen]), float(np.median([k[2] for v in close.values() for k in v])))
+            q.pop("echo", None)
 
 
 def _keep_once(parts: list[dict], at: list[float]):

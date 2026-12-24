@@ -96,6 +96,30 @@ def test_says_so_when_the_sound_proves_nothing(x):
     assert all(q["sound_ms"] is None for r in rallies for q in r["shots"]) and "sound" not in rallies[0]
 
 
+def test_a_short_rally_borrows_the_lag_of_the_others():
+    """三拍的回合太短，單獨看不能確定；知道錄音晚多少之後就分得出真假。"""
+    good = bad = 0
+    for seed in range(12):
+        rallies, end = game(n=3, seed=20 + seed, rallies=1)
+        x = strength(recording(times(rallies) + 0.14, end + 1, seed=seed, tick=0.5))
+        result = {"meta": {"cameras": [{"center_ft": [10.0, 80.0, 20.0]}]}, "rallies": rallies}
+        assert sound.verify(result, x) is None and "echo" in rallies[0] and "sound" not in rallies[0]
+        fake = copy.deepcopy(rallies[0])
+        for s, d in zip(fake["shots"], (0.17, -0.21, 0.23)):  # 時刻都不對
+            s["t"] += d
+        if sound.borrow(rallies[0], np.array([131.0, 140.0, 147.0]), 1.0):
+            good += 1
+            w = rallies[0]["sound"]
+            assert abs(w["lag_ms"] - 140) <= 25 and w["t0"] == pytest.approx(rallies[0]["start_t"] - 0.3, abs=0.02)
+            assert len(w["v"]) == pytest.approx(100 * (rallies[0]["end_t"] - rallies[0]["start_t"]) + 60, abs=2)
+            for s in rallies[0]["shots"]:
+                i = round(100 * (s["t"] - w["t0"]))
+                assert s["sound_ms"] is None or max(int(c, 36) for c in w["v"][i - 4:i + 5]) >= 12
+        bad += sound.borrow(fake, 140.0, 1.0)
+        assert "echo" not in rallies[0] and "echo" not in fake
+    assert good == 12 and bad == 0
+
+
 def test_reads_the_sound_of_a_video(tmp_path):
     if not shutil.which("ffmpeg"):
         assert sound.listen("whatever.mp4") is None

@@ -252,6 +252,9 @@ class Jobs:
         cmd += [f"--start={start}"] if start is not None else []
         cmd += [f"--end={end}"] if end is not None else ["--ask"]  # 沒說到哪裡為止：太長的話先列出回合來問
         cmd += ["--cookies", self.cookies] if self.cookies and not job.file else []
+        with self.lock:  # 同一支影片先做好的回合：機位之間的時間差可以沿用
+            done = sorted((j for j in self.jobs.values() if j.parent and j.parent == job.parent and j.state == "done"), key=lambda j: abs(j.start - job.start))[:3]
+        cmd += [f"--known={os.path.join(self.path(j.id), 'replay.json')}" for j in done]
         flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join([os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.environ.get("PYTHONPATH", "")])}
         with self.lock:

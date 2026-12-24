@@ -7,15 +7,23 @@
 作法：切換的前後，球多半還在同一段飛行裡。把兩個機位的觀測放進同一條符合物理的軌跡，試不同的延遲，
 看哪一個合得起來；延遲正確時，重疊的那幾幀等於短暫的立體視覺，錯了就對不上。整支影片的切換一起投票。
 
-切換的瞬間球剛好被擋住，就投不出結果。這時改用聲音：轉播的錄音只有一份，每台攝影機拍到的擊球各自和「啪」聲
-差多少，相減就是兩台攝影機的時間差。
+切換的前後剛好有人擊球、球剛好落地或被擋住，就投不出結果。這時依序改用：
+1. 聲音：轉播的錄音只有一份，每台攝影機拍到的擊球各自和「啪」聲差多少，相減就是兩台攝影機的時間差。
+2. 完整解碼：切換前後各一秒多，連同擊球、落地一起解，看延遲多少的時候整段最合理。慢很多，但是只看一次切換也很準。
+
+同一支影片的其他片段量過同樣兩個機位的話（known），那個答案會當成先驗。
 """
 from __future__ import annotations
+
+import os
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
 from . import sound
-from .decoder import DecoderConfig, RallyDecoder, _Refiner, kink_score
+from .decoder import DecoderConfig, RallyDecoder, _Refiner, drop_outliers, kink_score
+
+SURE = 5.0  # 負對數概似差多少以上才算數
 
 
 def to_world_time(delays: np.ndarray, cam: np.ndarray, traj: np.ndarray, feet: dict[int, np.ndarray]):
@@ -125,11 +133,131 @@ def _by_ear(traj, cam, fps, sigma, strength, count, reach) -> dict[tuple[int, in
     return out
 
 
-def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3,
-                    strength: np.ndarray | None = None, verbose: bool = False) -> np.ndarray:
+class _At:
+    """幀 → 球員位置。"""
+
+    def __init__(self, xy):
+        self.xy = xy
+
+    def __call__(self, f):
+        p = self.xy[min(max(int(f), 0), len(self.xy) - 1)]
+        return p if np.isfinite(p[0]) else None
+
+
+def _play_cost(job) -> float:
+    """一小段有一次切換的畫面（cam：0 = 切換前、1 = 切換後、−1 = 沒有）：假設切換後的機位慢 d 幀，完整解碼的代價。"""
+    P, traj, cam, feet, sides, fps, sigma, d = job
+    more = int(np.ceil(max(0.0, -d))) + 1  # 切換後的機位如果比較快，它的觀測要往後移
+    cam, traj = np.r_[cam, np.full(more, -1)], np.vstack([traj, np.full((more, 2), np.nan)])
+    feet = {p: np.vstack([xy, np.repeat(xy[-1:], more, 0)]) for p, xy in feet.items()}
+    count = np.isfinite(traj[:, 0]).sum()
+    cam, late, traj, feet, _ = to_world_time(np.array([0.0, float(d)]), cam, traj, feet)
+    vis = np.where(np.isfinite(traj[:, 0]))[0]
+    if len(vis) < 8:
+        return np.inf
+    players = {p: {"pos": _At(feet[p]), "side": s, "swing": None} for p, s in sides.items()}
+    dec = RallyDecoder(P, drop_outliers(traj, sigma[np.maximum(cam, 0)], cam), fps, players, sigma, None, cam, late)
+    s, e = int(vis[0]), int(vis[-1])
+    dec._set_span(s, e)
+    return float(dec._search(s, e)[1]) + float(count - len(vis))  # 兩邊重疊而沒用到的觀測，也算它一般的代價，不同的延遲才能比
+
+
+def _by_play(P, traj, cam, feet, fps, sigma, i, j, reach, apart, workers=None, around: float = 1.15, most: int = 3):
+    """機位 j 比 i 慢幾幀？→ (延遲, 比別的可能好多少)，沒有可以用的切換時回傳 None。
+
+    先隔 60 幾毫秒試一次，再往最好的兩個附近細找；幀率高的影片這一步只用一半的幀。最後用全部的幀比較前三名。"""
+    vis, w, cuts, sides = np.isfinite(traj[:, 0]), int(around * fps), [], {}
+    for p, xy in feet.items():
+        if np.isfinite(xy[:, 1]).any():
+            sides[p] = "near" if np.nanmedian(xy[:, 1]) > 22 else "far"
+    for c in np.where(((cam[1:] == j) & (cam[:-1] == i)) | ((cam[1:] == i) & (cam[:-1] == j)))[0] + 1:
+        a, b = c - 1, c
+        while a > max(0, c - w) and cam[a - 1] == cam[c - 1]:
+            a -= 1
+        while b < min(len(cam), c + w) and cam[b] == cam[c]:
+            b += 1
+        if min(vis[a:c].sum(), vis[c:b].sum()) >= max(5, 0.12 * fps):
+            cuts.append((int(vis[max(a, c - w // 2):c].sum() + vis[c:c + w // 2].sum()), a, c, b))
+    cuts = sorted(cuts, reverse=True)[:most]
+    if not cuts:
+        return None
+
+    def look(run, into, ds, skip):
+        ds, todo = sorted({d for d in ds if d not in into and abs(d) <= far}), []
+        for d in ds:
+            for _, a, c, b in cuts:
+                k = [cam[c - 1], cam[c]]
+                todo.append((P[k], traj[a:b:skip], (np.arange(a, b, skip) >= c).astype(int), {p: feet[p][a:b:skip] for p in sides}, sides, fps / skip, sigma[k], (d if cam[c] == j else -d) / skip))
+        into.update(zip(ds, np.array(list(run(_play_cost, todo))).reshape(len(ds), len(cuts)).sum(1).tolist()))
+
+    skip, step, far = 2 if fps > 40 else 1, max(1, int(round(0.065 * fps))), int(round(reach * fps))
+
+    def search(run):
+        rough, full, best = {}, {}, []
+        look(run, rough, [*range(0, far + 1, step), *range(0, -far - 1, -step)], skip)
+        for d in sorted(rough, key=rough.get)[:2]:
+            look(run, rough, range(d - step + 1, d + step), skip)
+        for d in sorted(rough, key=rough.get):
+            if len(best) < 3 and all(abs(d - q) > apart for q in best):
+                best.append(d)
+        if skip == 1:
+            full = rough
+        look(run, full, best, 1)
+        for _ in range(3):  # 往更低的地方走，兩邊的鄰居都算過才停
+            d = min(full, key=full.get)
+            look(run, full, (d - 1, d + 1), 1)
+        d = min(full, key=full.get)
+        if abs(d) >= far or not np.isfinite([full[d - 1], full[d], full[d + 1]]).all():
+            return 0.0, 0.0
+        l, m, r = full[d - 1], full[d], full[d + 1]
+        return d + float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)), min((c for q, c in full.items() if abs(q - d) > apart), default=m) - m
+
+    workers = min(len(cuts) * 9, workers or os.cpu_count() or 1)
+    try:
+        if workers < 2:
+            raise OSError
+        with ProcessPoolExecutor(workers) as pool:
+            return search(pool.map)
+    except (OSError, RuntimeError, ImportError, AssertionError):  # 不允許開子行程的環境（例如瀏覽器）
+        return search(map)
+
+
+def _settle(grid, v, apart: float):
+    """→ (延遲, 有多確定)。確定的程度：最低點比距離 apart 以外的都低多少；最低點在邊緣的不算。"""
+    k = int(np.argmin(v))
+    if not 0 < k < len(v) - 1:
+        return 0.0, 0.0
+    l, m, r = v[k - 1:k + 2]
+    f = float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)) * (grid[1] - grid[0])  # 拋物線內插
+    return float(grid[k]) + f, float(v[np.abs(grid - grid[k]) > apart].min() - m)
+
+
+def remember(meta: dict) -> list[list]:
+    """一次分析量到的機位時間差：[[機位在哪裡 (ft), 慢幾秒], …]，給同一支影片的其他片段用。沒有真的量到的不列。"""
+    out = [[c["center_ft"], c["delay_s"]] for c in meta.get("cameras") or [] if c.get("synced")]
+    return out if len(out) > 1 else []
+
+
+def recall(late: list[list[list]] | None, centers, fps: float) -> dict[tuple[int, int], float]:
+    """remember() 的結果（可以好幾份）→ {(i, j): 機位 j 比 i 慢幾幀}。位置差不到 3 呎就是同一個機位。"""
+    seen: dict[tuple[int, int], list[float]] = {}
+    for cams in late or []:
+        near = [next((d for c, d in cams if np.linalg.norm(np.subtract(c, at)) < 3), None) for at in centers]
+        for j, b in enumerate(near):
+            for i, a in enumerate(near[:j]):
+                if a is not None and b is not None:
+                    seen.setdefault((i, j), []).append((b - a) * fps)
+    return {k: float(np.median(v)) for k, v in seen.items()}
+
+
+def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3, strength: np.ndarray | None = None,
+                    verbose: bool = False, feet: dict | None = None, known: dict | None = None, sure: list | None = None, workers: int | None = None) -> np.ndarray:
     """各機位比 0 號機位慢幾幀（可以是小數）。traj：去除鏡頭變形的影像座標。看不出來的機位回傳 0。
-    strength：錄音每一毫秒突然變大聲的程度（sound.listen() 的結果）；看不出來的時候用聽的。"""
-    count = len(P)
+
+    strength：錄音每一毫秒突然變大聲的程度（sound.listen() 的結果）；用看的看不出來就用聽的。
+    feet：球員 id → 每一幀的球場座標；還是不知道的時候，連同擊球、落地完整解碼來比較。
+    known：{(i, j): j 比 i 慢幾幀}，同一支影片的其他片段量到的。sure：給一個清單的話，會放進每個機位是不是真的量到了。"""
+    count, known = len(P), known or {}
     sigma = np.broadcast_to(np.asarray(sigma, float), count)
     grid = np.arange(-round(reach * fps), round(reach * fps) + 0.1, 0.5)
     zero = len(grid) // 2
@@ -147,31 +275,36 @@ def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float
         v = _vote(cost, len(fr))
         key, v = ((i, j), v) if i < j else ((j, i), v[::-1])
         votes[key] = votes.get(key, 0.0) + v
-    rel = {}
-    for key, v in votes.items():
-        k = int(np.argmin(v))
-        f, gain = float(grid[k]), float(v[zero] - v[k])
-        if gain < 5 or not 0 < k < len(grid) - 1:  # 和「沒有延遲」分不出來，或超出合理範圍
-            f = 0.0
-        else:  # 拋物線內插
-            l, m, r = v[k - 1:k + 2]
-            f += float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)) * (grid[1] - grid[0])
-        rel[key] = (f, float(np.ptp(v)) if 0 < k < len(grid) - 1 else 0.0)
-    if strength is not None and count > 1:
+    pairs = {(int(min(a, b)), int(max(a, b))) for a, b in zip(cam[:-1], cam[1:]) if a != b and min(a, b) >= 0}
+    apart, rel = max(1.0, 0.045 * fps), {}
+    for key in pairs:
+        v = votes.get(key, np.zeros(len(grid)))
+        if key in known:
+            v = v + np.minimum(8.0, 5.0 * ((grid - known[key]) / apart) ** 2)
+        f, w = _settle(grid, v, apart)
+        rel[key] = (f, w) if w >= SURE or v[zero] - v.min() >= SURE else (0.0, 0.0)  # 至少要明顯比「沒有延遲」好；還有別的可能時 w 不到 SURE，下面再確認
+    if strength is not None and count > 1 and any(w < SURE for _, w in rel.values()):
         heard = _by_ear(traj, cam, fps, sigma, strength, count, 1000 * reach)
         for key, d in heard.items():
-            if rel.get(key, (0, 0))[1] < 5:  # 用看的看不出來
-                rel[key] = (d * fps / 1000, 5.0)
+            if rel.get(key, (0, 0))[1] < SURE:
+                rel[key] = (d * fps / 1000, SURE)
         if verbose:
             print("   用聽的：", heard)
-    out, known = np.zeros(count), {0}
-    while True:  # 沒有直接切換過的機位，經由其他機位推算
-        todo = [(w, k) for k, (_, w) in rel.items() if (k[0] in known) != (k[1] in known)]
-        if not todo:
-            return out
-        i, j = max(todo)[1]
-        if i in known:
-            out[j] = out[i] + rel[i, j][0]
-        else:
-            out[i] = out[j] - rel[i, j][0]
-        known |= {i, j}
+    for key, (_, w) in list(rel.items()):
+        if w < SURE and feet:
+            got = _by_play(P, traj, cam, feet, fps, sigma, *key, reach, apart, workers)
+            if verbose:
+                print(f"   完整解碼 {key}：{got and f'延遲 {got[0]:+.1f} 幀，比其他的好 {got[1]:.1f}'}")
+            if got and got[1] >= SURE:
+                rel[key] = got
+    out, done, true = np.zeros(count), {0}, {0}
+    while todo := [(w, k) for k, (_, w) in rel.items() if (k[0] in done) != (k[1] in done)]:  # 沒有直接切換過的機位，經由其他機位推算
+        w, (i, j) = max(todo)
+        a, b = (i, j) if i in done else (j, i)
+        out[b] = out[a] + rel[i, j][0] * (1 if a == i else -1)
+        done.add(b)
+        if w >= SURE and a in true:
+            true.add(b)
+    if sure is not None:
+        sure[:] = [k in true for k in range(count)]
+    return out

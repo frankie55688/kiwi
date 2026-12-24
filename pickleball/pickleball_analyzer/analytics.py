@@ -256,7 +256,7 @@ def judge(rally: dict) -> dict:
     if spot is None:
         return base
     if side_of(spot[1]) == last["side"]:
-        return fault(last, "net" if in_bounds(*spot) else "out")
+        return fault(last, "net")  # 落在自己這邊：根本沒過網，不管是不是在場內
     if not in_bounds(*spot):
         return fault(last, "out")
     last["result"] = "winner"

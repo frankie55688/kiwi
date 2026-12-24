@@ -79,16 +79,47 @@ def listen(path: str, start: float = 0.0, end: float | None = None) -> np.ndarra
 
 def verify(result: dict, strength: np.ndarray | None) -> dict | None:
     """核對整份分析結果。寫入 meta.sound（check() 的結果；聽不出來是 None）、每一拍的 sound_ms，
-    以及每個回合的 sound：{t0, v}，從 t0 秒開始每 10 毫秒一個字（0–z），畫時間軸用，時間已經和畫面對齊。"""
+    以及每個回合的 sound：{t0, v}，從 t0 秒開始每 10 毫秒一個字（0–z），畫時間軸用，時間已經和畫面對齊。
+    聽不出來的時候改寫 echo：一樣的內容，但是還沒對齊、前後也留得比較長，合成整場時再核對一次（borrow）。"""
     got = result["meta"]["sound"] = check(strength, result["rallies"], result["meta"]["cameras"][0]["center_ft"])
     for r in result["rallies"]:
-        r.pop("sound", None)
-        if got:
-            a, b = int(100 * r["start_t"]) - 30, int(100 * r["end_t"]) + 30
-            i = 10 * np.arange(a, b)[:, None] + np.arange(10) + got["lag_ms"]
+        r.pop("sound", None), r.pop("echo", None)
+        if strength is not None:
+            more, lag = (30, got["lag_ms"]) if got else (30 + LAG // 10, 0)
+            a, b = int(100 * r["start_t"]) - more, int(100 * r["end_t"]) + more
+            i = 10 * np.arange(a, b)[:, None] + np.arange(10) + lag
             v = np.where((i >= 0) & (i < len(strength)), strength[np.clip(i, 0, len(strength) - 1)], 0).max(1)
-            r["sound"] = {"t0": a / 100, "v": "".join(DIGITS[k] for k in np.clip(12 * v, 0, 35).astype(int))}
+            r["sound" if got else "echo"] = {"t0": a / 100, "v": "".join(DIGITS[k] for k in np.clip(12 * v, 0, 35).astype(int))}
     return got
+
+
+def borrow(rally: dict, lag_ms: float | np.ndarray, loud: float, seed: int = 0) -> bool:
+    """拍數太少、單獨核對不了的回合：借用同一支錄音裡其他回合的時間差（每一拍可以不同）和音量，再核對一次。
+
+    對得上就寫入 sound（多了 lag_ms）和每一拍的 sound_ms，回傳 True。用同樣多個隨便挑的時刻試，
+    超過百分之一的機會也能對上這麼多拍，就還是當成聽不出來。"""
+    e, shots = rally.pop("echo", None), rally["shots"]
+    if not e or not shots:
+        return False
+    v = np.array([DIGITS.index(c) for c in e["v"]]) / 12
+    edge = NEAR // 10
+    p = np.pad(v, 200)
+    near = np.lib.stride_tricks.sliding_window_view(np.pad(p, edge), 2 * edge + 1).max(-1)
+    at = lambda t, d: np.clip(np.floor(100 * (np.asarray(t) + (lag_ms + d) / 1000 - e["t0"])).astype(int) + 200, 0, len(p) - 1)
+    tries = np.arange(-20, 21, 10)  # 每個回合的時間差會有一點點不同
+    heard = lambda t: np.stack([near[at(t, d)] >= loud for d in tries])  # (時間差, …, 拍)
+    t = np.array([s["t"] for s in shots])
+    ok = heard(t)
+    k = max(range(len(tries)), key=lambda i: (ok[i].sum(), -abs(tries[i])))
+    luck = np.random.default_rng(seed).uniform(t[0] - 0.3, t[-1] + 0.3, (4000, len(t)))
+    if (heard(luck).sum(-1).max(0) >= ok[k].sum()).mean() > 0.01:
+        return False
+    lag = int(round(float(np.median(lag_ms)) + tries[k]))
+    for s, good, i in zip(shots, ok[k], at(t, tries[k])):
+        s["sound_ms"] = 10 * int(np.argmax(np.pad(p, edge)[i:i + 2 * edge + 1]) - edge) if good else None
+    a = int(round(lag / 10)) + LAG // 10  # 對齊畫面，前後留得和其他回合一樣長
+    rally["sound"] = {"t0": round(e["t0"] + LAG / 1000, 2), "v": e["v"][a:len(e["v"]) - 2 * (LAG // 10) + a], "lag_ms": lag}
+    return True
 
 
 def peaks(s: np.ndarray, half: int) -> np.ndarray:
@@ -100,8 +131,8 @@ def peaks(s: np.ndarray, half: int) -> np.ndarray:
 def check(strength: np.ndarray | None, rallies: list[dict], eye=None, seed: int = 0) -> dict | None:
     """錄音和分析結果對不對得上。會在每一拍寫入 sound_ms：聲音比分析晚幾毫秒（None = 聽不到）。
 
-    回傳 {heard, of, chance, spread_ms, lag_ms}：of 拍裡聽得到幾拍、隨便挑時刻會碰巧對上的比例、時刻差的標準差、
-    錄音整體比畫面晚多少。聲音派不上用場（沒有聲音、音樂太大聲、旁邊球場太吵）時回傳 None。
+    回傳 {heard, of, chance, spread_ms, lag_ms, loud}：of 拍裡聽得到幾拍、隨便挑時刻會碰巧對上的比例、時刻差的標準差、
+    錄音整體比畫面晚多少、多大聲才算。聲音派不上用場（沒有聲音、音樂太大聲、旁邊球場太吵）時回傳 None。
     eye：攝影機的位置 (ft)。用攝影機收音時，遠處的聲音會晚一點到。"""
     shots = [s for r in rallies for s in r["shots"]]
     for s in shots:
@@ -149,4 +180,4 @@ def check(strength: np.ndarray | None, rallies: list[dict], eye=None, seed: int 
     gap = win.argmax(1) - NEAR
     for q, good, ms in zip(shots, ok, gap):
         q["sound_ms"] = int(ms) if good else None
-    return {"heard": int(ok.sum()), "of": len(shots), "chance": round(chance, 3), "spread_ms": round(float(gap[ok].std()), 1), "lag_ms": int(np.median(1000 * (when - t)))}
+    return {"heard": int(ok.sum()), "of": len(shots), "chance": round(chance, 3), "spread_ms": round(float(gap[ok].std()), 1), "lag_ms": int(np.median(1000 * (when - t))), "loud": loud}

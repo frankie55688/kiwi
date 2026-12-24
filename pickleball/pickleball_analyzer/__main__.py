@@ -67,12 +67,26 @@ def cmd_analyze(a):
         note({"file": clip.path, "title": clip.title, "cut": [clip.start, clip.end]})
         res = analyze(clip.path, court=court, out_dir=a.out, detector=a.detector, names=names, start=clip.start, end=clip.end,
                       title=a.title or clip.title or "匹克球回放", annotate=a.annotate, focal=a.focal, fps=a.fps,
-                      track_cache=a.track_cache, rally_scoring=a.rally_scoring, **tell)
+                      track_cache=a.track_cache, rally_scoring=a.rally_scoring, known=_known(a.known), **tell)
     except FetchError as e:
         sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail and not a.progress else str(e))
     except (RuntimeError, ValueError) as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
         sys.exit(str(e))
     _print_summary(res)
+
+
+def _known(files: list[str]) -> list:
+    """同一支影片的其他片段的 replay.json → 那時量到的機位時間差。讀不到的略過。"""
+    from .sync import remember
+
+    out = []
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                out.append(remember(json.load(f)["meta"]))
+        except (OSError, ValueError, KeyError):
+            continue
+    return [q for q in out if q]
 
 
 def _whole(a, clip, found, get: dict, **how):
@@ -81,6 +95,7 @@ def _whole(a, clip, found, get: dict, **how):
     from .intake import take
     from .match import merge
     from .pipeline import analyze, write_events_csv
+    from .sync import remember
     from .viewer import write_viewer
 
     if not found.rallies:
@@ -101,7 +116,7 @@ def _whole(a, clip, found, get: dict, **how):
             print(f"\n第 {i + 1}/{n} 個回合，{_clock(r['first'])} 開始，約 {r['hits']} 拍")
             try:
                 piece = Clip(clip.path, title, clip.url, 0.0, start, end) if clip.full else take(a.video, folder, start, end, **get)
-                analyze(piece.path, out_dir=folder, start=piece.start, end=piece.end, title=title, **how)
+                analyze(piece.path, out_dir=folder, start=piece.start, end=piece.end, title=title, known=[q for r in results if (q := remember(r["meta"]))][-3:], **how)
             except (FetchError, RuntimeError, ValueError) as e:
                 print(f"  跳過這個回合：{e}")
                 continue
@@ -245,6 +260,7 @@ def main(argv=None):
     s.add_argument("--rally-scoring", action="store_true", help="每球得分制（預設為發球方得分制）")
     s.add_argument("--fps", type=float, help="強制指定幀率（預設由時間戳推算）")
     s.add_argument("--track-cache", help="偵測/追蹤結果快取檔（.pkl）：存在就直接讀取，方便調整後續參數")
+    s.add_argument("--known", action="append", default=[], metavar="REPLAY.JSON", help="同一支影片的其他片段分析好的結果：沿用那時量到的機位時間差（可以給好幾個）")
     s.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)  # 太長又沒說要哪一段：只列出回合，不分析
     s.set_defaults(fn=cmd_analyze)

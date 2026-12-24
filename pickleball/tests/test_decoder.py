@@ -7,7 +7,7 @@ from pickleball_analyzer.court import Court
 from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
-from pickleball_analyzer.sync import estimate_delays
+from pickleball_analyzer.sync import estimate_delays, recall, remember
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 from test_sound import recording, strength
 
@@ -57,6 +57,30 @@ def test_camera_delay_is_heard(seed, delay):
     ear = strength(recording(np.array([s["t"] for s in d["gt"]["shots"]]) + 0.1, end, tick=1.0))
     assert estimate_delays(P, d["traj"], d["cam"], d["fps"], sigma)[1] == 0
     assert estimate_delays(P, d["traj"], d["cam"], d["fps"], sigma, strength=ear)[1] == pytest.approx(delay * d["fps"], abs=0.7)
+
+
+@pytest.mark.parametrize("seed, cut, delay", [(1501, 4.0614, 0.1782), (1502, 4.8013, -0.135), (1506, 4.3768, -0.173)])
+def test_camera_delay_from_a_single_cut(seed, cut, delay):
+    """一個回合只切換一次，而且前後剛好有人擊球：同一段飛行解釋不了，要連同擊球一起解。還是看不出來就要說不確定，可以沿用別的片段量到的。"""
+    d = simulate_tracks(seed, n_rallies=1, cams=[HIGH, SIDE], cuts=[cut], delays=[0.0, delay])
+    cams = [Camera(Court(c.corners()), (c.width, c.height)) for c in d["cams"]]
+    a = np.stack([c.P for c in cams]), d["traj"], d["cam"], d["fps"], noise_by_camera(d["traj"], d["cam"], 2)
+    sure = []
+    assert estimate_delays(*a, sure=sure)[1] == 0 and sure == [True, False]
+    found = estimate_delays(*a, feet=d["feet"], sure=sure)[1]
+    if seed == 1506:
+        assert found == 0 and sure == [True, False]
+        meta = {"cameras": [{"center_ft": (c.center + 0.4).tolist(), "delay_s": s, "synced": True} for c, s in zip(cams[::-1], (0.0, 0.17))]}  # 那一段的主機位是另一台
+        known = recall([remember(meta), []], [c.center for c in cams], d["fps"])
+        assert known == {(0, 1): pytest.approx(-0.17 * d["fps"])}
+        found = estimate_delays(*a, known=known, sure=sure)[1]
+    assert found == pytest.approx(delay * d["fps"], abs=0.8) and sure == [True, True]
+
+
+def test_only_measured_delays_are_passed_on():
+    cam = {"center_ft": [10.0, 130.0, 30.0], "delay_s": 0.0}
+    assert remember({"cameras": [cam]}) == [] and remember({"cameras": [{**cam, "synced": True}, {**cam, "synced": False}]}) == []
+    assert recall([[[[10, 130, 30], 0.0], [[34, 22, 8], 0.15]]], [[10, 130, 30], [60, 22, 8]], 30.0) == {}
 
 
 def test_dead_ball_is_trimmed():

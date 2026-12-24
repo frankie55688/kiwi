@@ -98,6 +98,32 @@ def test_everything_uses_the_time_of_the_whole_film(game):
     assert all(p["t0"] <= q["start_t"] for p, q in zip(r["poses"]["players"]["1"]["parts"], r["rallies"]))
 
 
+def test_a_short_rally_uses_the_lag_of_the_same_camera(game):
+    """錄音晚多少要看是哪個機位：兩個機位差 150 毫秒，第一段只看得到慢的那個。"""
+    _, parts, _ = game
+    parts, slow = copy.deepcopy(parts[:3]), 0.15
+    for k, r in enumerate(parts):
+        a, b = copy.deepcopy(r["meta"]["cameras"][0]), copy.deepcopy(r["meta"]["cameras"][0])
+        b["center_ft"], b["delay_s"] = [30.0, 22.0, 7.0], slow
+        r["meta"]["cameras"], q = ([a, b] if k else [{**b, "delay_s": 0.0}]), r["rallies"][0]
+        lag, at = (0.12 if k else 0.12 - slow), q["start_t"] - (0.3 if k else 0.9)
+        v = np.zeros(int(100 * (q["end_t"] - q["start_t"])) + (60 if k else 180), int)
+        for s in q["shots"]:
+            v[int(100 * (s["t"] - at + (0 if k else lag)))] = 30
+            s["sound_ms"] = 0 if k else None
+        q["sound" if k else "echo"] = {"t0": round(at, 2), "v": "".join("0123456789abcdefghijklmnopqrstuvwxyz"[i] for i in v)}
+        r["meta"]["sound"] = {"heard": len(q["shots"]), "of": len(q["shots"]), "chance": 0.05, "spread_ms": 3.0, "lag_ms": 120, "loud": 1.5} if k else None
+    r = match.merge(parts)
+    n = sum(len(q["shots"]) for q in r["rallies"])
+    assert r["meta"]["sound"]["heard"] == r["meta"]["sound"]["of"] == n and r["meta"]["sound"]["rest"] == 0
+    assert abs(r["rallies"][0]["sound"]["lag_ms"] + 30) <= 10 and [q["sound"]["lag_ms"] for q in r["rallies"][1:]] == [120, 120]
+    for q in parts[0]["rallies"][0]["shots"]:  # 根本沒有那些聲音的話，要說沒辦法核對
+        q["t"] += 0.4
+    r = match.merge(parts)
+    assert "sound" not in r["rallies"][0] and r["meta"]["sound"]["rest"] == len(r["rallies"][0]["shots"]) and r["meta"]["sound"]["of"] == n - r["meta"]["sound"]["rest"]
+    assert all("echo" not in q for q in r["rallies"])
+
+
 def test_turning_twice_changes_nothing(game):
     _, parts, _ = game
     r = match.turn(copy.deepcopy(parts[1]))

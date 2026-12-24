@@ -16,7 +16,7 @@ from .court import NEAR, TEAM_COLORS, Court
 from .decoder import kink_score
 from .events import estimate_noise_px, noise_by_camera, player_sides, reconstruct, visible_runs
 from .physics import cubic
-from .sync import estimate_delays, to_world_time
+from .sync import estimate_delays, recall, to_world_time
 from .view import find_views
 from .vision import Tracks, track
 from .visualize import annotate_video, court_image, tracking_image
@@ -41,6 +41,7 @@ def analyze(
     end: float | None = None,
     skeletons: bool = True,
     preview=None,
+    known: list | None = None,
 ) -> dict:
     """影片 → 分析結果（dict，與 replay.json 內容相同）。start、end：只分析這一段（秒）。
 
@@ -48,6 +49,7 @@ def analyze(
     skeletons：要不要多跑一輪逐人的 3D 骨架（擊球者、擊球點、腳的位置會準很多，時間大約加倍）。
     progress(stage, fraction)：stage 為 "track" | "pose" | "decode" | "done"。
     preview(image)：分析途中拿到幾張預覽圖（球場校正、追蹤結果）。
+    known：同一支影片的其他片段分析過的話，那時量到的機位時間差，[sync.remember(result["meta"]), …]。
     """
     t_start = time.time()
     report = progress or (lambda *_: None)
@@ -89,7 +91,7 @@ def analyze(
         with open(track_cache, "wb") as fh:
             pickle.dump(trk, fh)
     strength = sound.listen(video_path, info.start_s, info.start_s + info.n / info.fps)
-    result = finish(info, scene, trk, names, title, rally_scoring, workers, lambda f: report("decode", f), say, skeletons, strength)
+    result = finish(info, scene, trk, names, title, rally_scoring, workers, lambda f: report("decode", f), say, skeletons, strength, known)
     result["meta"]["processing_s"] = round(time.time() - t_start, 1)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -107,8 +109,9 @@ def analyze(
 
 
 def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "", rally_scoring: bool = False, workers: int | None = None,
-           progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None) -> dict:
-    """追蹤結果 → 分析結果（3D 解碼、規則、統計，加上影片與相機的資訊）。strength：sound.listen() 的結果，用來對時與核對每一拍。"""
+           progress=None, say=lambda *_: None, skeletons: bool = True, strength: np.ndarray | None = None, known: list | None = None) -> dict:
+    """追蹤結果 → 分析結果（3D 解碼、規則、統計，加上影片與相機的資訊）。strength：sound.listen() 的結果，用來對時與核對每一拍。
+    known：同一支影片的其他片段量到的機位時間差，[sync.remember(meta), …]。"""
     cal = scene.views[0].cal
     seen = np.isfinite(trk.ball[~trk.dup, 0]).mean() if (~trk.dup).any() else 0.0
     say(f"[2/4] 追蹤完成（{trk.detector}）：球可見 {seen * 100:.0f}%，雜訊 {estimate_noise_px(trk.ball):.2f}px，"
@@ -119,8 +122,8 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
         flat[trk.cam == k] = c.undistort(trk.ball[trk.cam == k])
     result = analyze_tracks(cams, flat, trk.feet, trk.fps, names=names, rally_scoring=rally_scoring, workers=workers,
                             progress=progress, cam=trk.cam, skeletons=trk.skeletons if skeletons else None,
-                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength)
-    delays, view = result.pop("sync")
+                            boxes=trk.boxes, foot_sd=0.07 if trk.detector == "motion" else 0.35, strength=strength, known=known)
+    delays, view, sure = result.pop("sync")
     result["wear"] = {str(p): w for p, q in (trk.skeletons or {}).items() if (w := pose.outfit(q))}  # 合併整場比賽時，靠穿著認出同一個人
     for p in result["players"]:
         if w := result["wear"].get(str(p["id"])):
@@ -134,6 +137,7 @@ def finish(info: video.VideoInfo, scene, trk: Tracks, names=None, title: str = "
                       "cameras": [{"focal_px": round(c.focal, 1), "center_ft": np.round(c.center, 2).tolist(),
                                    "P": np.round(c.P / np.linalg.norm(c.P[2, :3]), 6).tolist(), "k1": round(c.lens.k1, 5) if c.lens else 0.0,
                                    "delay_s": round(float(delays[k] / trk.fps), 4),  # 影片時間 = 回放時間 + delay_s
+                                   **({"synced": bool(sure[k])} if len(cams) > 1 else {}),  # delay_s 是真的量到的，還是只是先當成 0
                                    "share": round(float((trk.cam == k).mean()), 3), "lines_matched": round(v.cal.support, 3)}
                                   for k, (c, v) in enumerate(zip(cams, scene.views))],
                       "cuts": [[round(float(g / trk.fps), 3), int(view[g])] for g in cuts],  # [時間, 機位]；-1 = 重播、特寫
@@ -195,17 +199,18 @@ def _snapshots(trk: Tracks, preview, every: float = 2.5, most: int = 24):
 
 def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[int, np.ndarray], fps: float, names=None,
                    rally_scoring: bool = False, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
-                   skeletons: dict | None = None, boxes: dict | None = None, foot_sd: float = 0.07, strength: np.ndarray | None = None) -> dict:
+                   skeletons: dict | None = None, boxes: dict | None = None, foot_sd: float = 0.07, strength: np.ndarray | None = None, known: list | None = None) -> dict:
     """已有球與球員軌跡時的後半段：3D 解碼 → 規則 → 統計。多機位時 camera 是清單，cam 是每一幀的機位。
     skeletons、boxes：pose.detect() 的結果與球員外框（有的話，擊球者與擊球點會準很多）。foot_sd：腳的位置誤差 (ft)。
-    strength：錄音（sound.listen() 的結果），看不出機位之間的時間差時會用到。"""
+    strength：錄音（sound.listen() 的結果），看不出機位之間的時間差時會用到。known：同一支影片的其他片段量到的時間差（sync.remember()）。"""
     cams = list(camera) if isinstance(camera, (list, tuple)) else [camera]
     P = np.stack([c.P for c in cams])
     cam = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
-    delays, late = np.zeros(len(P)), None
+    delays, late, sure = np.zeros(len(P)), None, [True] * len(P)
     if len(P) > 1:  # 各攝影機的傳輸延遲不同：先換算到同一個時鐘
         traj = np.where((cam >= 0)[:, None], traj, np.nan)
-        delays = estimate_delays(P, traj, cam, fps, noise_by_camera(traj, cam, len(P)), strength=strength)
+        delays = estimate_delays(P, traj, cam, fps, noise_by_camera(traj, cam, len(P)), strength=strength, feet=feet,
+                                 known=recall(known, [c.center for c in cams], fps), sure=sure, workers=workers)
     n, swings, bodies, hands, toes = len(traj), {}, {}, {}, {}
     if skeletons:
         bodies = pose.lift(skeletons, cams, [c.court for c in cams], cam, boxes, fps, delays, n / fps)
@@ -246,7 +251,7 @@ def analyze_tracks(camera: Camera | list[Camera], traj: np.ndarray, feet: dict[i
         "player_tracks": {str(p): [[f, *np.round(xy[f], 2).tolist()] for f in range(0, len(xy), 2) if np.isfinite(xy[f, 0])]
                           for p, xy in feet.items()},
         "poses": pose.pack(bodies, hands) if bodies else None,
-        "sync": (delays, cam),
+        "sync": (delays, cam, sure),
     }
 
 

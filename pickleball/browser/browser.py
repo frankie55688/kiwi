@@ -218,9 +218,10 @@ def _skeleton(q, M) -> list:
 
 
 async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_width: int = 1920, people_hz: float = 5.0, pose_hz: float = 25.0, ask: bool = False,
-                  home: dict | None = None, quiet: bool = False) -> dict:
+                  home: dict | None = None, quiet: bool = False, late: list | None = None) -> dict:
     """ask：球場找到了也要請使用者確認（自動找的不對時用）。
-    home：同一支影片的別的回合放好的球場 {"corners", "support", "size", "hand"：是使用者指的}。quiet：找不到球場就算了，不要停下來問。"""
+    home：同一支影片的別的回合放好的球場 {"corners", "support", "size", "hand"：是使用者指的}。quiet：找不到球場就算了，不要停下來問。
+    late：別的回合量到的機位時間差，[[[機位在哪裡, 慢幾秒], …], …]（見 sync.remember()）。"""
     began = time.time()
     clock = lambda: round(time.time() - began, 1)
     film = Film(meta)
@@ -381,7 +382,7 @@ async def analyze(meta: dict, start: float = 0.0, end: float | None = None, max_
     tell("posed", took=clock(), looks=sum(len(v) for v in todo.out.values()))
     # 6. 錄音、3D 解碼、規則、統計
     strength = await _listen(film.when(first), film.when(first + count))
-    result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength)
+    result = pipeline.finish(info, scene, trk, workers=1, progress=lambda f: tell("progress", stage="decode", value=round(f, 3)), title="", strength=strength, known=late)
     result["meta"]["processing_s"] = clock()
     tell("done", took=clock(), heard=result["meta"]["sound"])
     return result
