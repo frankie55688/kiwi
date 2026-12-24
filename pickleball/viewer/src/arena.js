@@ -109,7 +109,7 @@ function net() {
       #include <colorspace_fragment>
     }` }));
   net_.renderOrder = 4;
-  const shape = []; // 白色帆布邊：沿著下垂的曲線
+  // 白色帆布邊：沿著下垂的曲線
   const tape = new THREE.BoxGeometry(2 * POST, 0.052, 0.022, N, 1, 1), q = tape.attributes.position;
   for (let i = 0; i < q.count; i++) q.setY(i, q.getY(i) + top(q.getX(i)) - 0.026);
   const white = new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.75, emissive: 0xdfe9f5, emissiveIntensity: 0.1 });

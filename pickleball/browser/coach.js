@@ -1,7 +1,8 @@
 // AI 教練：把這一場的數字排成文字交給 Claude，請它用中文講評。只送數字，不送影片、檔名或任何名字。
-// 講評裡的「第 12 拍」會變成按鈕，按下去 3D 回放就倒回那一拍。
+// 講評裡的「第 12 拍」會變成按鈕，按下去影片就倒回那一拍。
 
-const TYPE = { serve: "發球", return: "接發球", drop: "吊球", drive: "抽球", dink: "網前小球", "speed-up": "加速", counter: "反擊", block: "擋球", reset: "化解", volley: "截擊", lob: "高吊球", smash: "扣殺", groundstroke: "落地球" };
+import { TYPE, tactics } from "./tactics.js";
+
 const WHY = { winner: "致勝球", ace: "發球直接得分", net: "失誤：沒過網", out: "失誤：出界", serve_fault: "發球失誤", two_bounce_fault: "違反兩跳規則", kitchen_fault: "廚房區犯規", unknown: "結果沒拍到" };
 const MOST = 240, call = (r) => (r.meta.match ? { near: "橘隊", far: "綠隊" } : { near: "近端", far: "遠端" }); // 最多列幾拍，再多就只列回合結果；整場的隊伍不會因為換場地就變，另外取名字
 const kmh = (v) => Math.round(v * 1.609), cm = (ft) => Math.round(ft * 30.48), m = (ft) => (ft * 0.3048).toFixed(1), sd = (v) => (v > 0 ? `±${Math.max(1, Math.round(v))}` : "");
@@ -17,6 +18,14 @@ const short = (s) => !!s.landing && s.landing[1] > 22 === (s.side === "near"); /
 function where(s) {
   if (!s.landing) return ""; if (short(s)) return "沒過網"; const [x, y] = s.landing, d = Math.abs(y - 22), u = s.side === "near" ? x : 20 - x;
   return `${s.landing_in === false ? (s.result === "in_play" ? "壓線" : "出界") : d <= 7 ? "廚房區" : d < 14.5 ? "中場" : "底線附近"}${u < 6.7 ? "左" : u > 13.3 ? "右" : "中"}`; // 落在線外一點點但雙方繼續打：壓線
+}
+
+/** 一個回合的戰術紀錄 → 一行字 */
+function plan(q) {
+  const t = tactics(q), who = (e) => `球員 ${e.player ?? "不明"}`, pace = (e) => (e.speed_mph == null ? "" : ` ${kmh(e.speed_mph)} 公里／時`), won = (e) => (e.won == null ? "" : e.won ? "，後來拿下這一回合" : "，後來沒拿下"), bits = [];
+  if (t.third) bits.push(`第三拍 ${who(t.third)} 打${{ drop: "掉球", drive: "抽球", lob: "高吊球" }[t.third.kind]}${pace(t.third)}${won(t.third)}`); if (t.dinks) bits.push(`丁克共 ${t.dinks} 拍`);
+  for (const x of t.exchanges) bits.push(`第 ${x.from}–${x.to} 拍丁克對打 ${x.count} 拍${x.broken_by ? `，${who(x.broken_by)} 在第 ${x.broken_by.shot} 拍用${TYPE[x.broken_by.type] || x.broken_by.type}${pace(x.broken_by)} 先打破${won(x.broken_by)}` : ""}`);
+  if (t.end) bits.push(t.end.kind === "winner" ? `${who(t.end)} 致勝` : `${who(t.end)} ${t.end.forced ? "被逼出失誤" : "自己失誤（非受迫）"}`); return bits.join("；") || "沒有可以記的";
 }
 
 /** 整場的數字 → 給模型看的文字 */
@@ -36,7 +45,7 @@ export function sheet(r) {
   r.rallies.forEach((q, i) => {
     const last = q.shots.find((s) => s.n === q.decided_by), end = q.winner ? `${TEAM[q.winner]}得分，${WHY[q.reason] || q.reason}${last ? `（第 ${last.n} 拍，球員 ${last.player ?? "不明"}）` : ""}` : "結果不明";
     out.push("", `【第 ${i + 1} 回合】${q.shots.length} 拍，${Math.round(q.duration_s ?? q.end_t - q.start_t)} 秒，${q.server ? `球員 ${q.server} 發球，` : ""}${end}${q.partial ? "（只拍到一部分）" : ""}`);
-    if (left < q.shots.length) return; left -= q.shots.length; out.push(`拍 | 球員 | 球種 | 球速 | 過網 | 擊球高 | 怎麼接 | 反應 | 落點 | 落點離對手 | 離廚房線 ${ids.join("/")}`);
+    out.push(`戰術：${plan(q)}`); if (left < q.shots.length) return; left -= q.shots.length; out.push(`拍 | 球員 | 球種 | 球速 | 過網 | 擊球高 | 怎麼接 | 反應 | 落點 | 落點離對手 | 離廚房線 ${ids.join("/")}`);
     for (const s of q.shots) {
       const land = s.landing, foes = land && !short(s) && (s.landing_in || s.result === "in_play") ? ids.filter((id) => team[id] !== s.side).map((id) => feet(r, id, s.landing_t ?? s.t)).filter(Boolean).map((p) => Math.hypot(p[0] - land[0], p[1] - land[1])) : [];
       const spots = ids.map((id) => { const p = feet(r, id, s.t); return p ? m(team[id] === "near" ? p[1] - 29 : 15 - p[1]) : "?"; }).join("/");
@@ -70,7 +79,7 @@ export function brief(r, who = 0) {
 - 「±」是誤差，差距比誤差小就不要比較。球種是程式判斷的，偶爾會錯。樣本很少時，不要說成這個人的習慣。
 - 除了上面的標題和「- 」，不要用粗體、表格、表情符號或其他標記。
 
-欄位說明：球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。${r.meta.match ? "橘隊、綠隊和球員編號整場都是同一批人，中間換過場地也一樣。拿下幾個回合不等於比分：只有發球方贏的回合才得分。" : "近端是靠近鏡頭的一隊。"}
+欄位說明：「戰術」是程式照規則整理的：掉球是從後場輕輕放進對方廚房區，抽球是從後場平平打快，丁克是在網前輕輕放進對方廚房區，先打破是丁克對打時第一個改打快球的人。球速是離拍時的公里／時；過網是球越過網子時高出網頂幾公分；擊球高是公分；反應是對手擊球後隔幾秒打到；落點的左右是從打球的人看出去的方向；落點離對手是落地時離最近的對手幾公尺；離廚房線是擊球當下每位球員離自己的廚房線幾公尺，0 附近是站在網前，5 左右是在底線，負的是踩進廚房區。${r.meta.match ? "橘隊、綠隊和球員編號整場都是同一批人，中間換過場地也一樣。拿下幾個回合不等於比分：只有發球方贏的回合才得分。" : "近端是靠近鏡頭的一隊。"}
 
 ${sheet(r)}`;
 }

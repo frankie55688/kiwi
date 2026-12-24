@@ -138,7 +138,8 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
         sd = float(np.linalg.norm([(e.speed_sd or 0.0) * FTPS_TO_MPH, SPEED_FLOOR[0], SPEED_FLOOR[1] * speed]))
         clear = None if e.net_z is None or net else (e.net_z - float(net_height(e.net_x))) * 12
         clear_sd = (e.net_z_sd or 0.0) * 12
-        aim_t, aim = (fly_to_ground(flight) if flight is not None else (e.t, e.pos)) if land is None else (land.t, land.pos)
+        # 原本想打到哪裡：擦網之後方向被改掉了，落點不算，要從碰網之前的飛行接著算
+        aim = land.pos if land is not None and (cord is None or flight is None) else fly_to_ground(flight)[1] if flight is not None else e.pos
         over = side_of(aim[1]) != e.side
         aim_kitchen = in_kitchen(aim[0], aim[1], 1.0) and over
         before = ev[hits[n - 1] + 1:i] if n else ev[:i]

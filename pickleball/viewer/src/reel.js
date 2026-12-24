@@ -4,7 +4,9 @@ import { mp4 } from "./mp4.js";
 import { render } from "./sound.js";
 import { clip } from "./track.js";
 import { Warp } from "./warp.js";
-import { TEAM, TYPE, ending, small, speed } from "./labels.js";
+import { TEAM, TYPE, small, speed } from "./labels.js";
+import { words } from "./record.js";
+import { tactics } from "../../pickleball_analyzer/web/tactics.js";
 
 const FPS = 30, W = 1080, H = 1920, L = 60; // 版面以 1080 × 1920 設計
 const TOP = 236, CARD_Y = 1316, RAIL_Y = 1552; // 上面讓開限時動態的帳號列，下面讓開 Reels 的說明文字
@@ -39,7 +41,7 @@ export class Painter {
     this.font(50, 700, true); this.write("pickle.replay", L, TOP, INK);
     const n = R.rallies.length > 1 ? [["第", 32, MUTE, 0, 600], [String(r.i + 1), 46, INK, 1], ["回合", 32, MUTE, 0, 600]] : [[String(r.shots.length), 46, INK, 1], ["拍來回", 32, MUTE, 0, 600]]; this.run(n, W - L - this.run(n, 0, 0, true), TOP);
     const p = this.part, first = p && !p.k ? 1 - smooth(2.1, 2.5, this.now) : 0, last = p && p.k === p.n - 1 && S.over ? out3((this.over - 1.7) / 0.5) : 0; if (p && last < 1) g.globalAlpha = (1 - first) * (1 - last) * (1 - this.loud), this.run([[`${p.k + 1}`, 38, BALL, 1], [`/${p.n}`, 38, MUTE, 1, 600], [p.name, 34, INK, 0, 600]], L, TOP + 58), (g.globalAlpha = 1);
-    if (intro == null) { if (!first && !last) this.hold(); if (S.over) this.end(last); else { this.rail(); if (!S.back) this.card(dt); } if (!first && !last) this.tags(); }
+    if (intro == null) { if (!first && !last) this.hold(); if (S.over) this.end(last); else { this.rail(); if (!S.back) this.card(dt), this.note(dt); } if (!first && !last) this.tags(); }
     else { const y = Math.max(TOP + 130, (this.app.rect().inner[1] * W) / this.app.stage.w - 34); g.globalAlpha = Math.min(1, intro / 0.4) * (1 - first); if (S.wipe > 0.22) this.pill("原影片", L, y); if (S.wipe < 0.72) this.pill("3D 重建", W - L, y, true); g.globalAlpha = 1; }
     if (S.back) this.rewind(S.back.u); if (first) this.title(first); if (last) this.finale(this.over - 1.7);
     if (p) this.sweep(p.k ? this.now : 9, p.k < p.n - 1 ? left : 9);
@@ -75,7 +77,7 @@ export class Painter {
 
   /** 這一拍的字卡 */
   card(dt) {
-    const { S, R } = this.app, s = S.shot, g = this.g; if (s !== this.seen) this.seen = s, (this.age = 0); else this.age += dt; if (!s) return;
+    const { S } = this.app, s = S.shot, g = this.g; if (s !== this.seen) this.seen = s, (this.age = 0); else this.age += dt; if (!s) return;
     const x = L, y = CARD_Y, w = 850, h = 146, pop = 1 + 0.16 * (1 - out3(this.age / 0.22)), c = TINT[s.side], [v, u] = speed(s.speed_mph), sub = [];
     if (s.net_clearance_in != null) sub.push(s.net_cord ? [["擦網而過", 32, MUTE, 0, 500]] : [["過網", 32, MUTE, 0, 500], [small(s.net_clearance_in)[0], 40, INK, 1, 600], [small(s.net_clearance_in)[1], 32, MUTE, 0, 500]]);
     if (s.volley && s.reaction_s != null) sub.push([["反應", 32, MUTE, 0, 500], [s.reaction_s.toFixed(2), 40, INK, 1, 600], ["秒", 32, MUTE, 0, 500]]);
@@ -83,6 +85,15 @@ export class Painter {
     this.font(92, 700, true); this.write(String(s.player || "?"), x + 58, y + 106, "#06101c", "center"); this.font(54, 700); const t = this.write(TYPE[s.type] || s.type, x + 148, y + 66, INK); this.font(32, 500); this.write(`第 ${s.n} 拍`, x + 148 + t + 20, y + 64, MUTE);
     let at = x + 148; for (const q of sub) at += this.run(q, at, y + 121) + 30;
     g.save(); g.translate(x + w - 34, y + 98); g.scale(pop, pop); this.font(36, 600); const k = g.measureText(u).width; this.write(u, 0, 0, MUTE, "right"); this.font(112, 700, true); this.write(v, -k - 12, 0, S.hold ? BALL : INK, "right"); g.restore();
+  }
+
+  /** 戰術字幕，疊在字卡上面：發球、第三拍掉球還是抽球、丁克打到第幾拍、誰先打破。定格時上面已經有大字，就不重複 */
+  note(dt) {
+    const { S } = this.app, q = S.hold ? null : S.note, key = q ? `${q.kind}${q.s?.n}${q.count ?? ""}` : "", was = this.noteKey || ""; if (key !== was) this.noteKey = key, (this.noteAge = 0), (this.count = q?.kind === "dinks" && was.startsWith("dinks")), (this.told = q && words(q, this.r)), this.told && q.kind !== "dinks" && q.s === S.shot && (this.told.value = null); else this.noteAge += dt; // 下面的字卡正寫著這一拍的球速，就不寫兩次
+    if (!q) return; const w = this.told, g = this.g, h = 88, y = CARD_Y - 22 - h, u = this.count ? 1 : out3(this.noteAge / 0.3), pop = this.count ? 1 + 0.5 * (1 - out3(this.noteAge / 0.3)) : 1, c = w.side ? TINT[w.side] : BALL, id = w.player ? 88 : 0;
+    const text = [[w.short || w.name, 42, INK, 0, 700], ...(w.what ? [[w.what, 48, BALL, 0, 700]] : [])], a = this.run(text, 0, 0, true), n = w.value ? this.run([[w.value, 62, INK, 1], [w.unit, 32, MUTE, 0, 600]], 0, 0, true) : 0, wide = id + 30 + a + (n ? 14 + n : 0) + 26;
+    g.save(); g.globalAlpha = u; g.translate(-40 * (1 - u), 0); this.box(L, y, wide, h, 14, CARD); if (id) g.save(), g.beginPath(), g.roundRect(L, y, wide, h, 14), g.clip(), (g.fillStyle = c), g.fillRect(L, y, id, h), g.restore(), this.font(64, 700, true), this.write(String(w.player), L + id / 2, y + 66, "#06101c", "center"); else (g.fillStyle = c), g.fillRect(L, y + 16, 8, h - 32);
+    this.run(text, L + id + 26, y + 60); if (n) { const x = L + id + 26 + a + 14; g.translate(x + n / 2, y + 62); g.scale(pop, pop); this.run([[w.value, 62, INK, 1], [w.unit, 32, MUTE, 0, 600]], -n / 2, 3); } g.restore();
   }
 
   /** 整回合的進度：每一拍一個點，近端在下、遠端在上 */
@@ -96,7 +107,7 @@ export class Painter {
   /** 定格時的大數字 */
   hold() {
     const { S, headline } = this.app, h = S.hold; this.loud = 0; if (!h) return void (this.mark = null); if (this.mark !== h.h) this.mark = h.h, (this.say = headline(h.h));
-    const q = this.say, now = h.u * h.dur, t = Math.max(0, now - (S.ar && !h.inn ? 0.7 : 0)), a = out3(t / 0.35) * (S.ar && !h.out ? 1 - smooth(h.dur - 1.35, h.dur - 0.95, now) : 1 - smooth(0.93, 1, h.u)), g = this.g; if (!q) return; this.loud = a; const d = g.createRadialGradient(220, TOP + 260, 0, 220, TOP + 260, 720); d.addColorStop(0, `rgba(4,8,15,${0.66 * a})`); d.addColorStop(0.5, `rgba(4,8,15,${0.42 * a})`); d.addColorStop(1, "rgba(4,8,15,0)"); g.fillStyle = d; g.fillRect(0, 0, 940, TOP + 980); g.save(); g.globalAlpha = a; g.translate(-50 * (1 - out3(t / 0.4)), 0);
+    const q = this.say, now = h.u * h.dur, deep = S.ar && !h.flat, t = Math.max(0, now - (deep && !h.inn ? 0.7 : 0)), a = out3(t / 0.35) * (deep && !h.out ? 1 - smooth(h.dur - 1.35, h.dur - 0.95, now) : 1 - smooth(h.flat ? 0.86 : 0.93, 1, h.u)), g = this.g; if (!q) return; this.loud = a; const d = g.createRadialGradient(220, TOP + 260, 0, 220, TOP + 260, 720); d.addColorStop(0, `rgba(4,8,15,${0.66 * a})`); d.addColorStop(0.5, `rgba(4,8,15,${0.42 * a})`); d.addColorStop(1, "rgba(4,8,15,0)"); g.fillStyle = d; g.fillRect(0, 0, 940, TOP + 980); g.save(); g.globalAlpha = a; g.translate(-50 * (1 - out3(t / 0.4)), 0);
     this.font(58, 700); this.write(q.label, L, TOP + 116, BALL); let y = TOP + (q.value != null ? 326 : 188);
     if (q.value != null) { const v = q.value * (0.55 + 0.45 * out3(t / 0.6)), s = v.toFixed(q.digits || 0); this.font(250, 700, true); const w = this.write(s, L - 6, y, INK); this.font(62, 700); const x = L + w + 16, z = this.write(q.unit, x, y, INK); if (q.pm && t > 0.6) { this.font(44, 600, true); this.write(q.pm, x + z + 16, y, MUTE); } y += 62; }
     if (q.sub) { this.font(38, 500); this.write(q.sub, L, y, "#d5e0ec"); } g.restore();
@@ -119,33 +130,33 @@ export class Painter {
 
   /** 結束字卡。gone：精華的最後一段，字卡要讓給片尾 */
   end(gone = 0) {
-    if (gone >= 1) return; const g = this.g, { R } = this.app, r = this.r, s = r.shots.find((q) => q.n === r.decided_by), a = this.over, c = r.winner ? TINT[r.winner] : MUTE, y = 1250; g.save(); g.globalAlpha = out3(a / 0.4); g.translate(0, 40 * (1 - out3(a / 0.5)));
-    g.fillStyle = c; g.fillRect(L, y - 88, 12, 196); this.font(104, 700); this.write(ending(r.reason, r), L + 44, y, INK); this.font(42, 600);
-    const who = s && s.player && R.byId[s.player] ? `，球員 ${s.player} ${["winner", "ace"].includes(r.reason) ? "致勝" : "失誤"}` : ""; if (r.winner) { const w = this.write(`${TEAM[r.winner]}拿下這一回合`, L + 46, y + 78, c); this.write(who, L + 46 + w, y + 78, MUTE); }
-    const fast = Math.max(0, ...r.shots.map((q) => q.speed_mph || 0)), clear = r.shots.filter((q) => q.net_clearance_in != null && q.net_clearance_in >= 0).map((q) => q.net_clearance_in), cells = [[String(r.shots.length), "拍", "來回"], [...speed(fast), "最快一球"], ...(clear.length ? [[...small(Math.min(...clear)), "最低過網"]] : [])];
-    cells.forEach(([v, u, name], i) => { const x = L + i * 300, b = out3((a - 0.25 - 0.12 * i) / 0.4); g.globalAlpha = b; this.font(112, 700, true); const w = this.write(v, x, y + 236, INK); this.font(36, 600); this.write(u, x + w + 10, y + 236, MUTE); this.font(34, 500); this.write(name, x + 2, y + 284, MUTE); }); g.restore();
+    if (gone >= 1) return; const g = this.g, r = this.r, t = tactics(r), w = words({ kind: "end", e: t.end }, r), a = this.over, c = r.winner ? TINT[r.winner] : MUTE, y = 1250; g.save(); g.globalAlpha = out3(a / 0.4); g.translate(0, 40 * (1 - out3(a / 0.5)));
+    g.fillStyle = c; g.fillRect(L, y - 88, 12, 196); this.font(104, 700); this.write(w.name, L + 44, y, INK); this.font(42, 600);
+    const who = w.player && w.what ? `，球員 ${w.player} ${w.what}` : ""; if (r.winner) { const x = this.write(`${TEAM[r.winner]}拿下`, L + 46, y + 78, c); this.write(who, L + 46 + x, y + 78, MUTE); }
+    const fast = Math.max(0, ...r.shots.map((q) => q.speed_mph || 0)), clear = r.shots.filter((q) => q.net_clearance_in != null && q.net_clearance_in >= 0).map((q) => q.net_clearance_in), cells = [[String(r.shots.length), "拍", "來回"], ...(t.dinks ? [[String(t.dinks), "拍", "丁克"]] : []), [...speed(fast), "最快一球"], ...(!t.dinks && clear.length ? [[...small(Math.min(...clear)), "最低過網"]] : [])];
+    cells.forEach(([v, u, name], i) => { const x = L + i * 300, b = out3((a - 0.25 - 0.12 * i) / 0.4); g.globalAlpha = b; this.font(112, 700, true); const z = this.write(v, x, y + 236, INK); this.font(36, 600); this.write(u, x + z + 10, y + 236, MUTE); this.font(34, 500); this.write(name, x + 2, y + 284, MUTE); }); g.restore();
   }
 }
 
 /**
- * 算出整支影片。app：main.js 給的操作介面；o：{clips（要哪幾段，見 app.begin；單一回合就是 [{r}]）, over（疊在原影片上）, intro（3D 回放時先放一段原影片）, sound, track(r) → 原影片的音軌（見 track.js）, format, canvas, step(進度 0–1, 還要幾秒), stop() → 要不要停}
+ * 算出整支影片。app：main.js 給的操作介面；o：{clips（要哪幾段，見 app.begin；單一回合就是 [{r}]）, over（實際影片，球路和數據疊在上面）, deep（定格時打開成 3D）, intro（3D 回放時先放一段原影片）, sound, track(r) → 原影片的音軌（見 track.js）, format, canvas, step(進度 0–1, 還要幾秒), stop() → 要不要停}
  * → {blob, seconds, width, height, sound（own＝原聲、made＝合成、null）}；取消時回傳 null
  */
 export async function film(app, o) {
   const { S, stage, ui } = app, f = o.format, c = o.canvas, g = c.getContext("2d", { alpha: false }), k = f.width / W, fps = o.fps || FPS, dt = 1 / fps, vid = ui.vid, samples = [], events = [], heard = [], n = o.clips.length;
-  let config = null, color = null, broken = null, enc = null, lost = 0; c.width = f.width; c.height = f.height; app.enter(f);
+  let config = null, color = null, broken = null, enc = null, lost = 0; c.width = f.width; c.height = f.height; app.enter(f); app.deep = !!o.deep;
   try {
-    const real = (o.over || o.intro) && (await app.probe(o.clips[0].r)), ar = real && o.over, how = (j) => (ar ? "ar" : real && !j ? "intro" : null), total = o.clips.reduce((q, c, j) => q + app.begin(c, dt, how(j), []), 0), blur = document.createElement("canvas"), t0 = performance.now(); let i = 0; blur.width = 27; blur.height = 48;
+    const real = (o.over || o.intro) && (await app.probe(o.clips[0].r)), ar = real && o.over, how = (j) => (ar ? (app.can(o.clips[j].r) ? "ar" : null) : real && !j ? "intro" : null), total = o.clips.reduce((q, c, j) => q + app.begin(c, dt, how(j), []), 0), blur = document.createElement("canvas"), t0 = performance.now(); let i = 0; blur.width = 27; blur.height = 48;
     enc = new VideoEncoder({ error: (e) => { broken = e; }, output: (q, m) => {
       const d = new Uint8Array(q.byteLength), s = m?.decoderConfig?.description; q.copyTo(d); samples.push({ data: d, key: q.type === "key", time: q.timestamp / 1e6 });
       if (s) config = s instanceof ArrayBuffer ? new Uint8Array(s.slice(0)) : new Uint8Array(s.buffer.slice(s.byteOffset, s.byteOffset + s.byteLength)), (color = m.decoderConfig.colorSpace);
     } });
     enc.configure({ codec: f.codec, width: f.width, height: f.height, bitrate: f.bitrate, framerate: fps, avc: { format: "avc" } });
     for (const [j, part] of o.clips.entries()) { // 一段一段做，時間接在一起
-    if (ar && j) await app.probe(part.r); const from = i, all = i + app.begin(part, dt, how(j), events), paint = new Painter(app, part.r, n > 1 ? { k: j, n, name: part.name } : null), map = [];
+    const live = how(j) === "ar"; if (live && j) await app.probe(part.r); const from = i, all = i + app.begin(part, dt, how(j), events), paint = new Painter(app, part.r, n > 1 ? { k: j, n, name: part.name } : null), map = [];
     for (let done = false; !done && i < all + 30; i++) {
       if (o.stop()) return null;
-      if (ar) { // 疊圖：時間先走，等原影片跳到那一格，再把 3D 畫的東西疊上去
+      if (live) { // 疊圖：時間先走，等原影片跳到那一格，再把 3D 畫的東西疊上去
         done = app.move(dt, i * dt); if (S.ar.hole < 1 && lost < 9) lost = (await app.sync()) ? 0 : lost + 1; app.draw(dt); layer(app, g, f);
       } else if (done = app.tick(dt, i * dt), S.video) { // 開場：原影片在底下，3D 從右邊蓋過來
         if (lost < 3) lost = (await app.sync()) ? 0 : lost + 1; const q = app.rect(), [x0, y0, w0, h0] = q.inner, r = Math.max(stage.w / w0, stage.h / h0) * 1.05; g.fillStyle = "#04080f"; g.fillRect(0, 0, f.width, f.height);
@@ -176,14 +187,14 @@ function picture({ stage, ui, rect, steady }, g, f) {
   g.save(); g.beginPath(); g.rect(x * z, y * z, w * z, h * z); g.clip(); g.drawImage(ui.vid, q.x * z, q.y * z, q.w * z, q.h * z); g.restore();
 }
 
-/** 一張靜止畫面（開始之前先給人看成品的樣子）：停在第一個定格；over：疊圖，停在 3D 世界正在擴散的那一刻；intro：會先放一段原影片。回傳整支影片大約幾秒 */
-export async function still(app, clips, f, canvas, over, intro) {
+/** 一張靜止畫面（開始之前先給人看成品的樣子）：停在第一個定格；over：實際影片；deep：定格時打開成 3D，停在正在打開的那一刻；intro：會先放一段原影片。回傳整支影片大約幾秒 */
+export async function still(app, clips, f, canvas, over, deep, intro) {
   const { r } = clips[0], many = clips.length > 1;
-  const g = canvas.getContext("2d", { alpha: false }), dt = 1 / 15; canvas.width = f.width; canvas.height = f.height; app.enter(f);
+  const g = canvas.getContext("2d", { alpha: false }), dt = 1 / 15; canvas.width = f.width; canvas.height = f.height; app.enter(f); app.deep = deep;
   try {
-    const S = app.S, real = (over || intro) && (await app.probe(r)), ar = real && over, lead = real && !over ? app.begin(clips[0], dt, "intro", []) : 0, rest = clips.slice(1).reduce((q, c) => q + app.begin(c, dt, ar ? "ar" : null, []), 0), n = app.begin(clips[0], dt, ar ? "ar" : null, []), paint = new Painter(app, r, many ? { k: 0, n: clips.length, name: clips[0].name } : null), any = app.holds(r);
+    const S = app.S, real = (over || intro) && (await app.probe(r)), ar = real && over, lead = real && !over ? app.begin(clips[0], dt, "intro", []) : 0, rest = clips.slice(1).reduce((q, c) => q + app.begin(c, dt, ar && app.can(c.r) ? "ar" : null, []), 0), n = app.begin(clips[0], dt, ar ? "ar" : null, []), paint = new Painter(app, r, many ? { k: 0, n: clips.length, name: clips[0].name } : null), any = app.holds(r);
     for (let i = 0; i < n; i++) {
-      if (many ? i * dt > 1.2 : S.hold ? (ar ? S.hold.u * S.hold.dur > 0.36 : S.hold.u > 0.4) : !any && i > n * 0.45) { if (ar) app.move(0, i * dt), await app.sync(4000), app.draw(dt), layer(app, g, f); else app.tick(dt, i * dt), g.drawImage(app.ui.gl, 0, 0, f.width, f.height); paint.seen = S.shot; paint.now = many ? 1.2 : 0; paint.draw(g, dt, f.width / W, null); break; }
+      if (many ? i * dt > 1.2 : S.hold ? (ar && deep ? S.hold.u * S.hold.dur > 0.36 : S.hold.u > 0.4) : !any && i > n * 0.45) { if (ar) app.move(0, i * dt), await app.sync(4000), app.draw(dt), layer(app, g, f); else app.tick(dt, i * dt), g.drawImage(app.ui.gl, 0, 0, f.width, f.height); paint.seen = S.shot; paint.now = many ? 1.2 : 0; paint.draw(g, dt, f.width / W, null); break; }
       app.skip(dt);
     }
     return ((lead || n) + rest) * dt;

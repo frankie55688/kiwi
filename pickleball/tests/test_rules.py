@@ -1,4 +1,5 @@
 """規則：發球、雙彈跳、廚房截擊、界外、掛網、比分。"""
+import numpy as np
 import pytest
 
 from pickleball_analyzer import analytics
@@ -116,6 +117,24 @@ def test_shot_types_on_shots_checked_by_eye():
     assert _type(36.3, 0.9, 9.0) == "speed-up" and _type(20.5, 1.0, 6.0) == "speed-up"
     assert _type(31.6, 1.6, 10.0, volley=True, incoming=23.0) == "counter" and _type(15.7, 5.0, -4.0, volley=True, incoming=27.7) == "reset"
     assert _type(5.8, 0.5, None, volley=True, incoming=27.5) == "block"
+
+
+def test_a_net_cord_does_not_turn_a_speed_up_into_a_dink():
+    """在網前加速、擦到網帶之後掉進廚房附近：球種看的是原本想打到哪裡，不是被網子改過的落點。"""
+    from pickleball_analyzer.decoder import Event, Flight
+    from pickleball_analyzer.events import RallyTrack
+    g = np.array([0.0, 0.0, -32.17])
+
+    def leg(t0, t1, a, b):
+        a, b, d = np.array(a, float), np.array(b, float), t1 - t0
+        return Flight(t0, t1, a, (b - a) / d - g * d / 2, 0.0, g)
+
+    fl = [leg(0.5, 0.63, [7.0, 28.0, 2.4], [8.0, 22.0, 2.85]), leg(0.63, 1.2, [8.0, 22.0, 2.85], [12.0, 15.5, 0.0]), leg(1.2, 1.5, [12.0, 15.5, 0.0], [13.0, 13.0, 1.0])]
+    hit = lambda t, p, side, i, player: Event("hit", t, np.array(p, float), v_out=fl[i].vel(t) if i < 3 else None, v_in=np.array([0.0, 12.0, 0.0]), side=side, player=player, role="rally")
+    ev = [Event("start", 0.4, np.array([7.0, 26.0, 2.4])), hit(0.5, [7.0, 28.0, 2.4], "near", 0, 1), Event("cord", 0.63, np.array([8.0, 22.0, 2.85])), Event("bounce", 1.2, np.array([12.0, 15.5, 0.0])), Event("end", 1.5, np.array([13.0, 13.0, 1.0]))]
+    r = analytics.build_rally(RallyTrack(0.4, 1.5, ev, [leg(0.4, 0.5, [7.0, 26.0, 2.4], [7.0, 28.0, 2.4]), *fl]), {1: np.tile([7.0, 30.0], (200, 1))}, 60.0)
+    (s,) = r["shots"]
+    assert s["net_cord"] == 0.63 and s["landing_zone"] == "far_kitchen" and s["aim"][1] < 12 and s["type"] == "speed-up"
 
 
 def test_third_shot_drop_or_drive():

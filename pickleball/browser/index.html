@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>匹克球 3D 分析</title>
-<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，算出每一拍的球速、過網高度與落點，再用錄音裡的擊球聲核對。整場比賽的長影片會先聽擊球聲列出每個回合，點一個就分析。球路、球速和球員標記直接疊在原影片上，也能換成自由環繞的 3D 回放。可以請 AI 教練用中文講評，也能一鍵存成直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播；分析時骨架和球路會即時畫在影片上。">
+<meta name="claude:search" content="匹克球影片分析工具，也叫 pickle.replay。在手機或電腦上選一段比賽影片，程式就在這台裝置裡找出球場、球和球員，把球路、球速和落點直接畫在實際影片上，再用錄音裡的擊球聲核對。每個回合都有戰術紀錄：總球數、發球、第三拍是掉球還是抽球、丁克對打幾拍、誰先打破、致勝球和失誤，點一筆就跳到影片的那一刻。整場比賽的長影片會先聽擊球聲列出每個回合，也能全部分析合成一場。另外附自由環繞的 3D 動畫、AI 教練中文講評和直式短影片；影片不會上傳。深藍底配螢光黃球路，像運動轉播。">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060e1a">
 <link rel="stylesheet" href="style.css">
@@ -22,8 +22,8 @@
 
   <section id="panel">
     <div data-for="home">
-      <h1>把比賽影片<br>變成 3D 回放</h1>
-      <p class="lead">選一段影片，<wbr><span id="here">這台裝置</span>會自己算出<wbr>每一拍的球速、<wbr>過網高度和落點。</p>
+      <h1>把球路和數據<br>畫在比賽影片上</h1>
+      <p class="lead">選一段影片，<wbr><span id="here">這台裝置</span>會自己<wbr>記下每一拍的<wbr>球速和落點，<wbr>還有第三拍、<wbr>丁克、<wbr>致勝球和失誤。</p>
       <p class="warn" id="cut" role="status" hidden></p>
       <label class="go" id="pick"><input id="file" type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv">選擇影片</label>
       <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
@@ -75,7 +75,7 @@
       <h2 class="title" id="score"></h2>
       <div class="stats" id="stats"></div>
       <p class="heard" id="heard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2.500M8.200 8v8M12 3.500v17M15.800 7v10M18.500 12H21"/></svg><span></span></p>
-      <button class="go" id="open">打開完整回放</button>
+      <button class="go" id="open">看影片和戰術紀錄</button>
       <div class="two three"><button class="alt" id="film">存成影片</button><button class="alt" id="poster">存成海報</button><button class="alt" id="save">存成網頁</button></div>
       <p class="note" id="told" role="status"></p>
       <section id="coach" aria-labelledby="coach-h" hidden>

@@ -13,7 +13,7 @@ const boneRest = [rest.hips, rest.spine, rest.chest, rest.neck, rest.head, rest.
   mirror(rest.wrist), rest.thigh, rest.knee, rest.ankle, mirror(rest.thigh), mirror(rest.knee), mirror(rest.ankle)];
 const len = (a, b) => a.distanceTo(b);
 const L = { upper: len(rest.shoulder, rest.elbow), fore: len(rest.elbow, rest.wrist), thigh: len(rest.thigh, rest.knee), shin: len(rest.knee, rest.ankle) };
-const GRIP = 0.075, REACH = 0.285; // 手腕 → 握把中心、手腕 → 拍面中心（公尺）
+const REACH = 0.285; // 手腕 → 拍面中心（公尺）
 const UP = new V3(0, 1, 0);
 
 function decode() {

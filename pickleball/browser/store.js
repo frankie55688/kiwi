@@ -3,6 +3,8 @@ const wait = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); 
 // 圖片轉成 ArrayBuffer 再存：Safari 的無痕視窗不能把 Blob 放進 IndexedDB。以前存的 Blob 照樣讀得到
 const flat = async (q) => (q instanceof Blob ? { type: q.type, buf: await q.arrayBuffer() } : q), full = (q) => (q?.buf ? new Blob([q.buf], { type: q.type }) : q);
 
+const MOST = 800e6; // 留下來的實際影片總共最多幾個位元組
+
 export class Store {
   runs = new Map(); data = new Map(); db = null;
 
@@ -30,7 +32,19 @@ export class Store {
 
   async read(key) { return this.data.get(key) ?? (this.db ? await wait(this.box("data").get(key)) : null)?.map(full) ?? []; }
 
-  async drop(key) { this.data.delete(key); if (this.db) try { await wait(this.box("data", "readwrite").delete(key)); } catch { /* 刪掉整筆的時候會再清一次 */ } }
+  async drop(...keys) { for (const key of keys) { this.data.delete(key); if (this.db) try { await wait(this.box("data", "readwrite").delete(key)); } catch { /* 刪掉整筆的時候會再清一次 */ } } }
+
+  /** 留一段實際影片（mp4 的 ArrayBuffer），名字是「紀錄/clip」。放不下就先丟掉最舊的幾段；真的存不了就回傳 false */
+  async film(key, buf) {
+    if (!this.db) return false; let most = MOST; try { most = Math.min(MOST, 0.6 * (await navigator.storage.estimate()).quota || MOST); } catch { /* 問不到就用預設的 */ }
+    const old = this.list().flatMap((r) => (r.parts ?? [r]).filter((p) => p.clip).map((p) => ({ r, p, key: r.parts ? `${r.id}/${p.id}` : r.id }))).sort((a, b) => a.p.made - b.p.made); let sum = old.reduce((n, q) => n + q.p.clip.size, buf.byteLength);
+    const toss = async () => { const q = old.shift(); if (!q) return false; sum -= q.p.clip.size; delete q.p.clip; await this.drop(`${q.key}/clip`); await this.put(q.r); return true; };
+    while (sum > most) if (!(await toss())) return false;
+    for (let i = 0; i < 5; i++) try {
+      await new Promise((ok, no) => { const t = this.db.transaction("data", "readwrite"); t.objectStore("data").put([{ type: "video/mp4", buf }], `${key}/clip`); t.oncomplete = ok; t.onabort = t.onerror = () => no(t.error); }); return true;
+    } catch { if (!(await toss())) return false; }
+    return false;
+  }
 
   /** 連同裡面的每個回合一起刪掉 */
   async remove(id) {

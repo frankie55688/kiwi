@@ -1,5 +1,7 @@
 // 「整場」分頁：兩隊各拿下幾個回合、走勢、最精彩的幾球、兩隊比較、每個回合。好幾個回合合併起來的比賽才有。
 import { TEAM, TYPE, ending, small, speed } from "./labels.js";
+import { THIRD } from "./record.js";
+import { tactics, tally } from "../../pickleball_analyzer/web/tactics.js";
 import { clamp } from "./replay.js";
 
 const p2 = (v) => String(v).padStart(2, "0"), SIDES = ["near", "far"], sum = (a) => a.reduce((p, q) => p + q, 0), mean = (a) => (a.length ? sum(a) / a.length : null);
@@ -23,6 +25,7 @@ function battle(r) {
 export function moments(R) {
   const out = [], pick = (list, f) => list.reduce((a, s) => (a && f(a) >= f(s) ? a : s), null), timed = R.shots.filter((s) => s.speed_mph != null), add = (name, s, [value, unit], sub) => s && out.push({ name, r: R.rallies[s.rally], s, value, unit, sub });
   const long = pick(R.rallies, (r) => r.shots.length); out.push({ name: "最長的回合", r: long, value: long.shots.length, unit: "拍", sub: `${Math.round(long.end_t - long.start_t)} 秒` });
+  const x = tally(R.rallies).longest; if (x && x.count > 3) { const r = R.rallies[x.rally - 1], b = tactics(r).exchanges.find((q) => q.from === x.from)?.broken_by; out.push({ name: "最長的丁克對打", r, s: r.shots[x.from - 1], from: R.shots.indexOf(r.shots[x.from - 1]), value: x.count, unit: "拍", sub: b ? `球員 ${b.player} 先打破` : "沒有人打破" }); }
   const fast = pick(timed.filter((s) => s.role !== "serve"), (s) => s.speed_mph); if (fast) add("最快的一球", fast, speed(fast.speed_mph), TYPE[fast.type]);
   const serve = pick(timed.filter((s) => s.role === "serve"), (s) => s.speed_mph); if (serve) add("最快的發球", serve, speed(serve.speed_mph), "發球");
   const hot = pick(R.rallies, (r) => battle(r)[1]), [k, n] = battle(hot); if (n >= 4) add("網前連續對抗", hot.shots[k], [n, "拍"], "球沒落地，連續截擊"), (out.at(-1).last = hot.shots[k + n - 1]);
@@ -61,7 +64,7 @@ export class Match {
       <button class="btn wide" data-a="montage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.200v13.600c0 .7.8 1.100 1.400.7l10-6.800c.5-.3.500-1.100 0-1.400l-10-6.800c-.6-.4-1.400 0-1.400.7z"/></svg>把精華做成影片</button>
       <h3>比賽走勢</h3><p class="ro" aria-live="off"></p><div class="ch" tabindex="0" role="slider" aria-label="比賽走勢：每個回合之後誰領先" aria-valuemin="1" aria-valuemax="${all.length}"></div>
       <div class="lg"><span><i style="background:var(--near)"></i>${TEAM.near}領先（往上）</span><span><i style="background:var(--far)"></i>${TEAM.far}領先（往下）</span></div>
-      <h3>最精彩的幾球</h3>${moments(R).map((q) => `<button class="shot" ${q.s ? `data-spot="${q.r.i},${q.s.n}" style="--c:var(--${q.s.side})"` : `data-rally="${q.r.i}" style="--c:#8396ad"`}><span class="bd">${q.s ? q.s.player || "?" : "▸"}</span><span><strong>${q.name}</strong><small>第 ${q.r.i + 1} 回合 · ${q.sub}</small></span><span class="sp n">${q.value}<small>${q.unit}</small></span></button>`).join("")}
+      <h3>最精彩的幾球</h3>${moments(R).map((q) => `<button class="shot" ${q.from != null ? `data-from="${q.from}" style="--c:#8396ad"` : q.s ? `data-spot="${q.r.i},${q.s.n}" style="--c:var(--${q.s.side})"` : `data-rally="${q.r.i}" style="--c:#8396ad"`}><span class="bd">${q.from != null ? "⇅" : q.s ? q.s.player || "?" : "▸"}</span><span><strong>${q.name}</strong><small>第 ${q.r.i + 1} 回合 · ${q.sub}</small></span><span class="sp n">${q.value}<small>${q.unit}</small></span></button>`).join("")}
       <h3>兩隊比較</h3>${this.versus()}
       <h3>每個回合</h3><div class="ls">${all.map((r) => this.row(r)).join("")}</div></div>`;
   }
@@ -84,7 +87,8 @@ export class Match {
     const won = (k, serve) => { const q = done.filter((r) => r.serving && (r.serving === k) === serve); return q.length ? { v: (100 * q.filter((r) => r.winner === k).length) / q.length, u: "%", s: `${q.filter((r) => r.winner === k).length}/${q.length}` } : null; };
     const shots = (k) => R.shots.filter((s) => s.side === k), num = (v, u = "", d = 0) => (v == null ? null : { v, u, t: v.toFixed(d) }), pace = (k) => { const q = mean(shots(k).filter((s) => s.speed_mph != null).map((s) => s.speed_mph)); return q == null ? null : { v: q, t: speed(q)[0], u: speed(q)[1] }; };
     const over = (k) => { const q = mean(shots(k).filter((s) => s.net_clearance_in != null).map((s) => s.net_clearance_in)); return q == null ? null : { v: Math.max(0, q), t: small(q)[0], u: small(q)[1] }; };
-    const rows = [["發球時拿下", (k) => won(k, true), 100], ["接發球時拿下", (k) => won(k, false), 100], ["致勝球", (k) => num(st[k]?.winners)], ["失誤", (k) => num(st[k]?.errors)], ["守在網前的時間", (k) => { const q = mean(of(k, (s) => s.kitchen_time_pct)); return q == null ? null : { v: q, u: "%" }; }, 100], ["平均球速", pace], ["平均過網高度", over],
+    const tac = tally(R.rallies).teams, rate = (q) => (q.n ? { v: (100 * q.won) / q.n, u: "%", s: `${q.won}/${q.n}` } : null);
+    const rows = [["發球時拿下", (k) => won(k, true), 100], ["接發球時拿下", (k) => won(k, false), 100], ["第三拍掉球後拿下", (k) => rate(tac[k].third.drop), 100], ["第三拍抽球後拿下", (k) => rate(tac[k].third.drive), 100], ["先打破丁克後拿下", (k) => rate(tac[k].broke), 100], ["丁克拍數", (k) => num(tac[k].dinks)], ["致勝球", (k) => num(tac[k].winners)], ["受迫失誤", (k) => num(tac[k].errors.forced)], ["非受迫失誤", (k) => num(tac[k].errors.unforced)], ["守在網前的時間", (k) => { const q = mean(of(k, (s) => s.kitchen_time_pct)); return q == null ? null : { v: q, u: "%" }; }, 100], ["平均球速", pace], ["平均過網高度", over],
       ...[["1-4", "4 拍以內的回合"], ["5-9", "5–9 拍的回合"], ["10+", "10 拍以上的回合"]].filter(([b]) => st.near?.by_rally_length?.[b]?.played).map(([b, n]) => [n, (k) => num(st[k].by_rally_length[b].won)])];
     return `<div class="vs">${rows.map(([name, f, top]) => {
       const [a, b] = SIDES.map(f), max = top || Math.max(a?.v || 0, b?.v || 0) || 1, val = (q) => (q ? `<b class="n">${q.t ?? Math.round(q.v)}</b>${q.u ? `<small>${q.u}</small>` : ""}${q.s ? `<small class="n">${q.s}</small>` : ""}` : "—");
@@ -93,8 +97,8 @@ export class Match {
   }
 
   row(r) {
-    const fast = Math.max(0, ...r.shots.map((s) => s.speed_mph || 0));
-    return `<button class="shot" data-rally="${r.i}" style="--c:${r.winner ? `var(--${r.winner})` : "#8396ad"}"><span class="bd">${r.i + 1}</span><span><strong>${r.winner ? `${TEAM[r.winner]}拿下` : "沒拍到結果"}${r.reason && r.reason !== "unknown" ? `，${ending(r.reason, r)}` : ""}</strong><small>影片 ${clock(r.start_t)} · 最快 ${speed(fast).join(" ")}</small></span><span class="sp n">${r.shots.length}<small>拍</small></span></button>`;
+    const t = tactics(r), b = t.exchanges.at(-1)?.broken_by, bits = [clock(r.start_t), t.third && `第三拍${THIRD[t.third.kind]}`, t.dinks && `丁克 ${t.dinks} 拍`, b && `${b.player} 號先打破`].filter(Boolean);
+    return `<button class="shot" data-rally="${r.i}" style="--c:${r.winner ? `var(--${r.winner})` : "#8396ad"}"><span class="bd">${r.i + 1}</span><span><strong>${r.winner ? `${TEAM[r.winner]}拿下` : "沒拍到結果"}${r.reason && r.reason !== "unknown" ? `，${ending(r.reason, r)}` : ""}</strong><small>${bits.join(" · ")}</small></span><span class="sp n">${r.shots.length}<small>拍</small></span></button>`;
   }
 
   /** 這一回合的一句話 */
@@ -133,7 +137,7 @@ export class Match {
 
   /** 指著第 k 個回合（null：正在看的那一個） */
   point(k) {
-    this.at = k; if (!this.cur) return; const i = k ?? this.ui.r?.i ?? 0, r = this.R.rallies[i], [x, y] = this.pts[i], m = this.mid[i];
+    this.at = k; if (!this.cur) return; const i = k ?? this.ui.r?.i ?? 0, r = this.R.rallies[i], m = this.mid[i];
     this.cur.innerHTML = `<rect x="${(m - this.unit / 2).toFixed(1)}" y="14" width="${Math.max(3, this.unit).toFixed(1)}" height="164" rx="3" fill="rgba(232,255,60,.13)"/><path d="M${m.toFixed(1)} 178v5" stroke="var(--ball)" stroke-width="${Math.max(3, Math.min(this.bw, 16)).toFixed(1)}"/>`;
     this.say.innerHTML = this.read(r); this.box.setAttribute("aria-valuenow", i + 1); this.box.setAttribute("aria-valuetext", this.say.textContent);
   }

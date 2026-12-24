@@ -1,4 +1,5 @@
 // 回放資料的存取：任何時刻 t 的球、球員骨架、鏡頭。
+import { tactics } from "../../pickleball_analyzer/web/tactics.js";
 // replay.json 用英尺（x 0–20、y 0–44、z 朝上）；3D 場景用公尺（x 右、y 上、z 朝近端）。
 
 export const FT = 0.3048;
@@ -165,7 +166,7 @@ export class Replay {
   /** 第 k 個機位的畫面：size＝分析用的大小、full＝影片原本的大小、crop＝黑邊以內的範圍 */
   picture(k) {
     const m = this.meta, f = m.cameras?.[Math.max(0, k)]?.frame, size = f?.image_size || m.image_size || [16, 9], q = f || m.source || { size };
-    return { size, full: q.size, crop: q.crop || [0, 0, ...q.size] };
+    const [a, b, c, d] = q.crop || [0, 0, ...q.size], w = this.crop; return w ? { size, full: [w[2] - w[0], w[3] - w[1]], crop: [a - w[0], b - w[1], c - w[0], d - w[1]] } : { size, full: q.size, crop: [a, b, c, d] }; // this.crop：影片檔只留了原來的哪一塊畫面
   }
 
   /** 影片 → 回放：這個時刻是哪一台攝影機在拍（沒有就 0） */
@@ -191,8 +192,9 @@ export class Replay {
     const live = r.shots, last = live[live.length - 1], pick = [];
     const add = (s, why, w) => { if (s && !pick.some((p) => p.s === s)) pick.push({ s, why, w }); };
     if (r.reason !== "unknown") add(live.find((s) => s.n === r.decided_by) || last, r.reason, 10);
-    const fast = live.filter((s) => s.speed_mph != null && s.role !== "serve").sort((a, b) => b.speed_mph - a.speed_mph)[0];
-    const top = (list) => list.reduce((a, s) => Math.max(a, s.speed_mph || 0), 0); if (fast) add(fast, fast.speed_mph >= (this.top ??= top(this.shots)) ? "fastest" : fast.speed_mph >= top(live) ? "rally" : "rest", 4);
+    const tac = tactics(r); for (const x of tac.exchanges) if (x.broken_by) add(live[x.broken_by.shot - 1], "broke", x === tac.exchanges.at(-1) ? 8 : 6); if (tac.third) add(live[2], "third", 7);
+    const fast = live.filter((s) => s.speed_mph != null && s.role !== "serve").sort((a, b) => b.speed_mph - a.speed_mph)[0], top = (list) => list.reduce((a, s) => Math.max(a, s.speed_mph || 0), 0);
+    if (fast) { const all = fast.speed_mph >= (this.top ??= top(this.shots)); if (all || fast.role !== "return") add(fast, all ? "fastest" : fast.speed_mph >= top(live) ? "rally" : "rest", all ? 9 : 4); } // 接發球通常最快，但沒什麼好停下來看的
     const low = live.filter((s) => s.net_clearance_in != null && s.net_clearance_in >= 0 && s.net_clearance_in < 4).sort((a, b) => a.net_clearance_in - b.net_clearance_in)[0];
     add(low, "tight", 5);
     const quick = live.filter((s) => s.volley && s.reaction_s != null && s.reaction_s < 0.55).sort((a, b) => a.reaction_s - b.reaction_s)[0];

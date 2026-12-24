@@ -2,7 +2,7 @@
 import * as THREE from "three";
 import { FT, clamp, lerp, netHeight, smooth, toScene } from "./replay.js";
 
-const V3 = THREE.Vector3;
+const V3 = THREE.Vector3, RED = new THREE.Color("#ff4a4a");
 export const BALL_R = 0.054; // 比真球（3.7 公分）大一點，手機上才看得清楚
 const HEAT = [[0, "#e8ff3c"], [22, "#e8ff3c"], [36, "#ffc93a"], [52, "#ff6a3d"], [70, "#ff3d6e"]].map(([m, c]) => [m, new THREE.Color(c)]);
 export function heat(mph, out = new THREE.Color()) {
@@ -27,21 +27,22 @@ function ballMesh() {
 
 /** 永遠面向鏡頭的帶子。點：場景座標；u：0–1 沿線的位置 */
 class Ribbon {
-  constructor(max, { width = 0.03, additive = true, order = 5 } = {}) {
+  constructor(max, { width = 0.03, additive = true, order = 5, edge = 0 } = {}) {
     this.max = max;
     const g = this.geo = new THREE.BufferGeometry(), n = max * 2, idx = [];
     this.pos = new Float32Array(n * 3); this.tan = new Float32Array(n * 3); this.side = new Float32Array(n); this.u = new Float32Array(n); this.col = new Float32Array(n * 3);
     for (let i = 0; i < max; i++) { this.side[2 * i] = 1; this.side[2 * i + 1] = -1; if (i < max - 1) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2); }
     for (const [k, a, s] of [["position", this.pos, 3], ["aTan", this.tan, 3], ["aSide", this.side, 1], ["aU", this.u, 1], ["aCol", this.col, 3]]) g.setAttribute(k, new THREE.BufferAttribute(a, s).setUsage(THREE.DynamicDrawUsage));
     g.setIndex(idx);
-    this.uni = { uWidth: { value: width }, uOpacity: { value: 1 }, uHead: { value: 1 }, uTaper: { value: 0 }, uDash: { value: 0 }, uGain: { value: 1 } };
+    this.uni = { uWidth: { value: width }, uOpacity: { value: 1 }, uHead: { value: 1 }, uTaper: { value: 0 }, uDash: { value: 0 }, uGain: { value: 1 }, uMin: { value: 0.0011 }, uEdge: { value: edge } }; // uMin：再遠也至少這麼粗（和距離的比例）；uEdge：深色描邊，在亮的畫面上也看得見
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       uniforms: this.uni, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      vertexShader: `attribute vec3 aTan, aCol; attribute float aSide, aU; uniform float uWidth, uTaper; varying vec3 vC; varying float vS, vA; varying float vL;
+      vertexShader: `attribute vec3 aTan, aCol; attribute float aSide, aU; uniform float uWidth, uTaper, uMin; varying vec3 vC; varying float vS, vA; varying float vL;
         void main() { vec4 p = modelViewMatrix * vec4(position, 1.); vec3 t = mat3(modelViewMatrix) * aTan, s = normalize(cross(p.xyz, t) + 1e-6);
-          float w = uWidth * mix(1., aU, uTaper); w = max(w, -p.z * .0011); p.xyz += s * aSide * w; vS = aSide; vA = aU; vC = aCol; vL = aU; gl_Position = projectionMatrix * p; }`,
-      fragmentShader: `uniform float uOpacity, uHead, uTaper, uDash, uGain; varying vec3 vC; varying float vS, vA, vL;
+          float w = uWidth * mix(1., aU, uTaper); w = max(w, -p.z * uMin * mix(1., .25 + .75 * aU, uTaper)); p.xyz += s * aSide * w; vS = aSide; vA = aU; vC = aCol; vL = aU; gl_Position = projectionMatrix * p; }`,
+      fragmentShader: `uniform float uOpacity, uHead, uTaper, uDash, uGain, uEdge; varying vec3 vC; varying float vS, vA, vL;
         void main() { float e = 1. - vS * vS; float core = smoothstep(.55, 1., e); float a = (.35 * e + .75 * core) * uOpacity;
+          if (uEdge > 0.) { float q = abs(vS), f = fwidth(vS) + .02, body = 1. - smoothstep(1. - 2. * f, 1., q), ink = 1. - smoothstep(.62 - f, .62 + f, q); if (vL > uHead) discard; gl_FragColor = vec4(mix(vC * .05, vC * uGain, ink), mix(uEdge, 1., ink) * body * uOpacity); return; }
           a *= mix(1., vA * vA, uTaper); float past = step(vL, uHead); a *= mix(uDash > 0. ? step(.5, fract(vL * uDash)) * .55 : 0., 1., past); gl_FragColor = vec4(vC * uGain * (1. + core * .6), a); }`,
     }));
     this.mesh.frustumCulled = false; this.mesh.renderOrder = order; this.n = 0;
@@ -87,7 +88,7 @@ export class Effects {
     this.rings = Array.from({ length: 5 }, ring); this.bursts = Array.from({ length: 3 }, () => this.burst());
     this.group.add(...this.rings, ...this.bursts);
     this.marks = new THREE.Group(); this.group.add(this.marks); // 整回合的落點與軌跡（可開關）
-    this.tracers = []; this.measure = new THREE.Group(); this.group.add(this.measure);
+    this.eyes = new V3(); this.kept = null;
     this.events = replay.rallies.map((r) => r.bounces.map((b) => ({ t: b.t, p: b.pos, in: b.in, zone: b.zone })));
   }
 
@@ -123,8 +124,8 @@ export class Effects {
     return next ? next.t : s.landing_t ? Math.min(r.end_t, s.landing_t + 0.5) : r.end_t;
   }
 
-  /** big：疊在原影片上時畫大一點 */
-  update(t, dt, camera, { slow = 0, big = false } = {}) {
+  /** big：疊在原影片上時畫大一點；unit：見 history */
+  update(t, dt, camera, { slow = 0, big = false, unit = 0.0015 } = {}) {
     const R = this.replay, b = R.ball(t, this.b), r = R.rallyAt(t);
     this.live = !!b && r && t >= r.start_t - 0.3 && t <= r.end_t + 0.4;
     this.ball.visible = this.glow.visible = this.blob.visible = this.trail.mesh.visible = this.arc.mesh.visible = this.live;
@@ -142,7 +143,7 @@ export class Effects {
       if (s && s.rally === r.i) {
         const e = this.shotEnd(s);
         if (this.arcFor !== s) { this.arcFor = s; const [p, c2] = this.path(s.t, e, 110); this.arc.set(p, c2); }
-        this.arc.uni.uHead.value = clamp((t - s.t) / (e - s.t), 0, 1); this.arc.uni.uOpacity.value = 0.5 + 0.35 * slow + (big ? 0.2 : 0); this.arc.uni.uWidth.value = (0.012 + 0.004 * slow) * (big ? 2 : 1);
+        this.arc.uni.uHead.value = clamp((t - s.t) / (e - s.t), 0, 1); this.arc.uni.uOpacity.value = 0.5 + 0.35 * slow + (big ? 0.2 : 0); this.arc.uni.uWidth.value = (0.012 + 0.004 * slow) * (big ? 1.6 : 1); this.arc.uni.uMin.value = big ? unit * 2.1 : 0.0011; this.trail.uni.uMin.value = big ? unit * 3.4 : 0.0011;
       } else this.arc.mesh.visible = false;
     }
     // 彈跳環：由時間直接算，倒轉、拖曳都正確
@@ -155,16 +156,38 @@ export class Effects {
     this.bursts.forEach((m, i) => { const q = hits[i]; m.visible = !!q; if (!q) return; toScene(q.contact, m.position); const u = m.material.uniforms; u.uAge.value = t - q.t; u.uK.value = 0.55 + 0.013 * (q.speed_mph || 15); u.uC.value.copy(this.colors[q.side]); });
   }
 
-  /** 整回合的軌跡與落點 */
-  overview(r, on) {
-    for (const o of this.tracers) { this.marks.remove(o); o.geometry.dispose(); }
-    this.tracers = [];
-    if (!on || !r) return;
-    r.shots.forEach((s) => {
-      const q = new Ribbon(48, { width: 0.009, order: 4 }), [p] = this.path(s.t, Math.min(this.shotEnd(s), s.landing_t || 1e9), 48);
-      q.set(p, this.colors[s.side]); q.uni.uOpacity.value = 0.34; this.marks.add(q.mesh); this.tracers.push(q.mesh);
+  /**
+   * 這一回合打過的球：球路和落點都留在原地。
+   * all：整回合都留著，不然只留最近幾拍、慢慢淡掉；k：整體濃度；unit：離鏡頭 1 公尺遠時，一個像素等於多少公尺；reveal：回合結束後過了幾秒（一條一條補回來）；focus：定格中的那一拍，其他的先退到後面
+   */
+  history(r, t, { show = true, all = false, k = 1, unit = 0.0015, reveal = 0, focus = null, camera }) {
+    if (this.kept?.r !== r) { this.forget(); this.kept = r && { r, list: r.shots.map(() => null) }; } this.marks.visible = !!r && show && k > 0.01; if (!this.marks.visible) return;
+    const now = r.shots.filter((s) => s.t <= t + 1e-3).length - 1, done = reveal > 0;
+    r.shots.forEach((s, i) => {
+      const age = now - i, fall = s.landing && s.landing_t <= t + 1e-3, past = age > 0 || (age === 0 && done); let q = this.kept.list[i]; if (!past && !(age === 0 && fall)) { if (q) q.path.mesh.visible = q.spot.visible = q.num.visible = false; return; }
+      q ??= this.kept.list[i] = this.leave(s); const faint = done ? (age < 3 ? 1 : smooth(0.1 + 0.05 * age, 0.5 + 0.05 * age, reveal)) : 0, a = Math.max(all ? 0.62 : [1, 0.85, 0.55, 0.3, 0.14][age] || 0, 0.8 * faint) * k * (focus && focus !== s ? 0.35 : 1);
+      q.path.mesh.visible = past && a > 0.01; q.path.uni.uOpacity.value = a; q.path.uni.uWidth.value = 0.012; q.path.uni.uMin.value = unit * (age < 2 ? 1.9 : 1.6);
+      const b = Math.max(fall ? Math.max(all || done ? 0.95 : [1, 1, 0.9, 0.7, 0.5][age] ?? 0.35, 0) * k * (focus && focus !== s ? 0.4 : 1) : 0, 0), out = s.landing_in === false; q.spot.visible = q.num.visible = b > 0.01; if (!q.spot.visible) return;
+      const d = this.eyes.copy(q.spot.position).applyMatrix4(camera.matrixWorldInverse).z * -1, px = unit * d, pop = 1 + 1.2 * Math.exp(-(t - s.landing_t) * 9); q.spot.scale.setScalar(2 * Math.max(0.13, px * 6) * pop); q.spot.material.uniforms.uK.value = b; q.spot.material.uniforms.uC.value.copy(out ? RED : this.colors[s.side]);
+      q.num.visible = all || done || age < 4 || !!focus; q.num.material.opacity = b; q.num.scale.setScalar(px * 17); q.num.position.set(q.spot.position.x, px * 15, q.spot.position.z);
     });
   }
+
+  /** 一拍留下來的東西：球路、落點、第幾拍 */
+  leave(s) {
+    const path = new Ribbon(48, { width: 0.012, order: 4, additive: false, edge: 0.55 }), [p] = this.path(s.t, Math.min(this.shotEnd(s), s.landing_t || 1e9), 48); path.set(p, this.colors[s.side]); path.uni.uGain.value = 1.1;
+    const spot = decal(`uniform vec3 uC; uniform float uK; void main() { float d = length(vP), w = fwidth(d) * 1.2; float ring = smoothstep(1., 1. - w, d) * smoothstep(.62 - w, .62, d), dot = smoothstep(.36, .36 - w, d), dark = smoothstep(1., .9, d) * .5;
+      float a = max(max(ring, dot), dark); gl_FragColor = vec4(mix(uC * .04, mix(uC * 1.15, vec3(1.), dot), max(ring, dot)), a * uK); }`, { uC: { value: new THREE.Color() }, uK: { value: 1 } }), l = s.landing || [0, 0]; spot.position.set((l[0] - 10) * FT, 0.008, (l[1] - 22) * FT);
+    const num = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.figure(s.n), depthTest: false, depthWrite: false, transparent: true, toneMapped: false })); num.renderOrder = 7; this.marks.add(path.mesh, spot, num); return { path, spot, num };
+  }
+
+  /** 落點上面的數字：第幾拍 */
+  figure(n) {
+    this.figures ??= new Map(); if (this.figures.has(n)) return this.figures.get(n); const c = document.createElement("canvas"); c.width = c.height = 64; const x = c.getContext("2d");
+    x.font = '700 50px "Barlow Condensed","Arial Narrow",sans-serif'; x.textAlign = "center"; x.lineWidth = 11; x.lineJoin = "round"; x.strokeStyle = "rgba(3,9,18,.92)"; x.strokeText(n, 32, 49); x.fillStyle = "#fff"; x.fillText(n, 32, 49); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; this.figures.set(n, t); return t;
+  }
+
+  forget() { for (const o of [...this.marks.children]) { this.marks.remove(o); if (!o.isSprite) o.geometry.dispose(); o.material.dispose(); } this.kept = null; }
 }
 
 /** 量測線：虛線或實線 + 兩端的小刻度，永遠面向鏡頭 */

@@ -1,7 +1,7 @@
 // 分析時的即時畫面：把程式「看到的東西」畫在影片上。
 // 上面是影片（球場線、球、球員、骨架），下面是球路時間軸（同時也是進度條）和俯視圖。所有東西都來自分析程式送來的資料。
 
-const TEAM = { near: "#ff7a66", far: "#35d3c2" }, BALL = "#e8ff3c", INK = "#eaf1f9", NUM = '"Barlow Condensed","Arial Narrow",sans-serif';
+const TEAM = { near: "#ff7a66", far: "#35d3c2" }, BALL = "#e8ff3c", NUM = '"Barlow Condensed","Arial Narrow",sans-serif';
 const BONES = [[1, 2], [1, 3], [3, 5], [2, 4], [4, 6], [1, 7], [2, 8], [7, 8], [7, 9], [9, 11], [8, 10], [10, 12]]; // 對應 pose.PREVIEW
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), lerp = (a, b, u) => a + (b - a) * u, ease = (u) => 1 - (1 - clamp(u, 0, 1)) ** 3;
 const side = (id) => (+id <= 2 ? "near" : "far");
@@ -211,7 +211,7 @@ export class Live {
 
   // ---- 時間軸：橫軸是時間，縱軸是球在畫面裡的高度。看到哪裡，就畫到哪裡
   strip(t) {
-    const g = this.g, { s } = this, n = this.n || 1, X = (f) => s.x + (s.w * f) / n, hi = this.size[1], [lo, up] = this.range(), Y = (y) => s.y + 5 + (s.h - 12) * clamp((y - lo) / (up - lo), 0, 1), m = this.mode, head = X(m === "frame" || m === "pose" ? this.g0 : m === "gap" || m === "link" || m === "decode" ? n : 0);
+    const g = this.g, { s } = this, n = this.n || 1, X = (f) => s.x + (s.w * f) / n, [lo, up] = this.range(), Y = (y) => s.y + 5 + (s.h - 12) * clamp((y - lo) / (up - lo), 0, 1), m = this.mode, head = X(m === "frame" || m === "pose" ? this.g0 : m === "gap" || m === "link" || m === "decode" ? n : 0);
     g.fillStyle = "rgba(160,200,255,.13)"; g.fillRect(s.x, s.y + s.h - 1, s.w, 1); g.fillStyle = "rgba(160,200,255,.05)"; g.fillRect(s.x, s.y, Math.max(0, head - s.x), s.h);
     if (!this.path) { g.fillStyle = BALL; for (const [f, [, , y]] of this.spot) { g.globalAlpha *= 0.75; g.fillRect(X(f) - 0.9, Y(y) - 0.9, 1.8, 1.8); g.globalAlpha /= 0.75; } }
     else { const draw = (p, a, w) => { g.strokeStyle = `rgba(232,255,60,${a})`; g.lineWidth = w; g.lineJoin = "round"; g.beginPath(); let last = -99, cam = -1; for (const [f, c, , y] of p) { f - last < 5 && c === cam ? g.lineTo(X(f), Y(y)) : g.moveTo(X(f), Y(y)); last = f; cam = c; } g.stroke(); }; draw(this.path, 0.32, 1.1); const to = m === "link" ? s.x + s.w * ease((t - this.since) / 1300) : head; draw(this.path.filter((p) => X(p[0]) <= to), 1, 1.5); }

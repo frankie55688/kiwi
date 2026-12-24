@@ -58,5 +58,8 @@ export function beat(x, { T, inn, out }) {
   const a = inn ? 0 : 0.9, b = out ? 0 : 1.2, shut = (p, q) => (out ? 1 : 1 - smooth(T - p, T - q, x));
   return { hole: Math.min(inn ? 1 : smooth(0.1, 0.75, x), shut(0.6, 0.03)), w: (inn ? 1 : smooth(0.5, 1.45, x)) * shut(1.5, 0.6), u: clamp((x - a) / (T - a - b), 0, 1), g: smooth(a + 0.1, a + 0.5, x) * (1 - smooth(T - b - 0.35, T - b, x)) };
 }
+/** 停在真實的那一格上：往擊球點推近一點，量測的線和數字畫在影片上，再退回來。各種定格停幾秒 */
+export const FLAT = { hit: 2.5, cross: 2.4, land: 2.5, net: 2 };
+export const freeze = (x, T) => ({ g: smooth(0.12, 0.5, x) * (1 - smooth(T - 0.4, T - 0.1, x)), punch: smooth(0, 0.55, x) * (1 - smooth(T - 0.5, T, x)) });
 /** 定格總長：dur 是單純 3D 定格的長度，加上打開和收回 */
 export const span = (dur, inn, out) => dur - 0.6 + (inn ? 0 : 0.9) + (out ? 0 : 1.2);

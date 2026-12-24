@@ -108,7 +108,7 @@ details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin
 </style>
 </head>
 <body>
-<header><canvas id="hero" aria-hidden="true"></canvas><div class="wrap"><h1>把比賽影片變成 3D 回放</h1><p>自動找出球場、球和球員，還原每一拍的球速、過網高度與落點。</p></div></header>
+<header><canvas id="hero" aria-hidden="true"></canvas><div class="wrap"><h1>把球路和數據畫在比賽影片上</h1><p>自動找出球場、球和球員，記下每一拍的球速和落點，還有第三拍、丁克、致勝球和失誤。</p></div></header>
 <main class="wrap">
   <div id="left"><form class="box" id="form" novalidate>
     <div id="byLink"><label class="t" for="url">影片連結</label>
@@ -227,7 +227,7 @@ const part = (r) => r && row()?.parts.find((p) => Math.abs(p.start - r.start) < 
 const picker = new Picker($("#choose"), {
   jump(t, play) { look.pause(); look.poster = still(held, t, 540); look.currentTime = t; if (play && !matchMedia("(prefers-reduced-motion:reduce)").matches) look.play().catch(() => {}); },
   about, cost: (s) => s * pace + 15,
-  verb: (r) => ({ done: part(r)?.rallies ? "觀看 3D 回放" : null, running: "正在分析這個回合", queued: "已經在排隊了" })[part(r)?.state],
+  verb: (r) => ({ done: part(r)?.rallies ? "看影片和戰術紀錄" : null, running: "正在分析這個回合", queued: "已經在排隊了" })[part(r)?.state],
   async all(on) { $("#oops").hidden = true; look.pause(); try { await api(`/api/jobs/${held.id}/${on ? "all" : "stop"}`, {}); if (on) swept.add(held.id); await refresh(); if (on) $("#now").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (x) { sorry(x); } },
   strip(from, to) {
     const run = ++cells, id = held, n = Math.max(6, Math.round($("#trim").clientWidth / 50)), c = $("#trim canvas"), k = c.width / n / c.height;
@@ -297,11 +297,11 @@ function finished(j) {
   if (j.state !== "done") { box.innerHTML = `<h2>${j.state === "canceled" ? "已取消" : "這支影片沒有分析成功"}</h2><p class="bad" style="margin-top:0">${esc(j.message)}</p><button class="go" data-do="retry" data-id="${j.id}">再試一次</button>`; return; }
   const cell = (v, u, n) => `<div><span class="n">${v}${u ? `<small>${u}</small>` : ""}</span><span>${n}</span></div>`, more = `<button class="lnk" style="display:block;margin:6px auto 0" data-do="hold" data-id="${j.parent}">`;
   if (up && swept.has(up.id) && t.ok > 1) { // 整場做完了（或停在這裡）
-    box.innerHTML = `<a class="view" style="display:block" href="/r/${up.id}/" aria-label="看整場的 3D 回放"><img class="on" alt="" src="${still(up, up.still, 540)}"><p><strong>${esc(up.title)}</strong></p></a>
+    box.innerHTML = `<a class="view" style="display:block" href="/r/${up.id}/" aria-label="看整場的影片和戰術紀錄"><img class="on" alt="" src="${still(up, up.still, 540)}"><p><strong>${esc(up.title)}</strong></p></a>
     <div class="stats">${cell(t.rallies, "", "回合")}${cell(t.shots, "", "總拍數")}${cell(t.top ? kmh(t.top) : "—", "km/h", "最快球速")}</div>${t.bad ? `<p class="note">有 ${t.bad} 個回合沒有分析成功，沒有算進去。</p>` : ""}<a class="go" href="/r/${up.id}/">看整場</a>${more}回合清單</button>`; return;
   }
-  box.innerHTML = `<a class="view" style="display:block" href="/r/${j.id}/" aria-label="觀看 3D 回放">${j.previews ? `<img class="on" alt="" src="/r/${j.id}/preview${j.previews - 1}.jpg">` : ""}<p><strong>${esc(j.title)}</strong></p></a>
-    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? kmh(r.top_mph) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}${t?.ok > 1 ? `<a class="alt" href="/r/${up.id}/">看整場<small>${t.ok} 個回合</small></a>` : ""}${up ? `${more}分析另一個回合</button>` : ""}`;
+  box.innerHTML = `<a class="view" style="display:block" href="/r/${j.id}/" aria-label="看影片和戰術紀錄">${j.previews ? `<img class="on" alt="" src="/r/${j.id}/preview${j.previews - 1}.jpg">` : ""}<p><strong>${esc(j.title)}</strong></p></a>
+    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? kmh(r.top_mph) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">看影片和戰術紀錄</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}${t?.ok > 1 ? `<a class="alt" href="/r/${up.id}/">看整場<small>${t.ok} 個回合</small></a>` : ""}${up ? `${more}分析另一個回合</button>` : ""}`;
 }
 function when(t) { const d = new Date(t * 1000), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; }
 async function refresh() {
