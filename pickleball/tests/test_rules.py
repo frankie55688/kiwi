@@ -101,10 +101,37 @@ def test_tactics_of_a_rally():
     assert t["longest_exchange"] == {"rally": 1, "from": 4, "to": 7, "count": 4} and t["players"]["1"]["third"]["drop"] == {"n": 1, "won": 0}
 
 
+def _type(speed, kd, deep, volley=False, incoming=10.0, z=2.0, apex=4.0):
+    """deep：會落在對方廚房線後幾呎（負的是廚房裡，None 是沒過網）。"""
+    return analytics.classify_shot({"role": "rally", "contact": [10.0, 30.0, z], "_speed": speed, "incoming_mph": incoming, "off_kitchen_ft": kd, "_aim_kitchen": deep is not None and deep < 1.0,
+                                    "_deep": deep, "apex_ft": apex, "volley": volley, "side": "near"}, 2.0)
+
+
+def test_shot_types_on_shots_checked_by_eye():
+    assert _type(18.5, 2.5, 1.3) == "dink" and _type(15.2, -1.9, 1.2) == "dink"  # 網前輕輕推過去，放深了一點
+    assert _type(12.0, 2.1, None) == "dink"  # 丁克打進網子
+    assert _type(18.3, 4.4, -1.3) == "dink" and _type(20.3, 5.6, 1.9) == "drop"  # 退一步放小球還是丁克；從中場放的是掉球
+    assert _type(28.0, 18.6, -1.8, apex=5.4) == "drop" and _type(26.1, 17.0, 2.2, apex=6.8) == "drop" and _type(31.7, 17.6, 12.0) == "drive"
+    assert _type(17.4, 0.7, 4.0, volley=True, incoming=18.0) == "volley"  # 把掉球推回對方腳邊
+    assert _type(36.3, 0.9, 9.0) == "speed-up" and _type(20.5, 1.0, 6.0) == "speed-up"
+    assert _type(31.6, 1.6, 10.0, volley=True, incoming=23.0) == "counter" and _type(15.7, 5.0, -4.0, volley=True, incoming=27.7) == "reset"
+    assert _type(5.8, 0.5, None, volley=True, incoming=27.5) == "block"
+
+
 def test_third_shot_drop_or_drive():
     kind = lambda k, v, zone="far_deep": analytics.third_shot({"type": k, "speed_mph": v, "landing_zone": zone})
     assert kind("drop", 26.0, "far_kitchen") == "drop" and kind("drive", 43.0) == "drive" and kind("lob", 30.0) == "lob"
     assert kind("groundstroke", 18.0) == "drop" and kind("groundstroke", 27.0) == "drive" and kind("drive", 40.0, "far_kitchen") == "drive"
+
+
+def test_a_soft_push_does_not_break_the_dinks():
+    r = _played("serve", "return", "drop", "dink", "dink", "volley", "dink", "drive", "block", mph={6: 16.0, 8: 33.0})
+    analytics.tactics([r])
+    (x,) = r["tactics"]["exchanges"]
+    assert (x["from"], x["to"], x["count"], x["broken_by"]["shot"], x["broken_by"]["type"]) == (4, 7, 4, 8, "drive")
+    r = _played("serve", "return", "drop", "dink", "dink", "volley", "volley", mph={6: 24.0})  # 同樣是截擊，打得快就是先攻擊的人
+    analytics.tactics([r])
+    assert r["tactics"]["exchanges"][0]["broken_by"]["shot"] == 6
 
 
 def test_tactics_are_honest_about_missing_starts_and_ends():

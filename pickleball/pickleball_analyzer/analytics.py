@@ -28,7 +28,12 @@ from .events import RallyTrack, player_sides
 FTPS_TO_MPH = 3600 / 5280
 FAST_MPH = 28.0  # 快攻與慢球的分界
 ATTACK_MPH = 22.0  # 在網前、目標在對方廚房區之後，超過這個速度就算主動加速
+HOT_MPH = 20.0  # 飛到拍子前還有這麼快：對方是攻擊。丁克飛到時大多不到 16，30 以上的加速球飛到時剩 22–28
+DRIVE_MPH = 24.0  # 從後場打：比這慢的是掉球；快的看落點，會落在廚房線附近的還是掉球
 KITCHEN_LINE_FT = 4.0  # 離廚房線這個距離以內算「在網前」
+DINK_FT = 5.0  # 退後一步等球彈起來再輕輕放過去，還是丁克
+SHALLOW_FT = 3.0  # 落在對方廚房線後這個距離以內：目標是廚房，只是放深了
+PUSH_MPH = 19.0  # 在網前打到更深的地方，這個速度以上就是加速
 SPEED_FLOOR = 0.4, 0.015  # 球速再怎麼準也有的誤差 (mph, 比例)：球的阻力、旋轉和模型不完全一樣
 
 SHOT_TYPES = ("serve", "return", "drop", "drive", "dink", "speed-up", "counter", "block", "reset", "volley",
@@ -63,23 +68,26 @@ def classify_shot(s: dict, vz_out: float) -> str:
     if kd is None:
         kd = kitchen_distance(s["contact"][1], s["side"])
     fast, soft_target = speed >= FAST_MPH, s["_aim_kitchen"]
+    shallow = soft_target or s["_deep"] is None or s["_deep"] < SHALLOW_FT  # None：沒過網，看不出想打多深
     if z >= 5.6 and fast and vz_out < 6:
         return "smash"
     if s["apex_ft"] >= 11 and s["apex_ft"] - z >= 5 and not soft_target:
         return "lob"
+    if s["volley"] and incoming >= HOT_MPH:  # 對方打得很快，在空中直接接：放掉力道、打回去、或只是擋住
+        return "reset" if soft_target and not fast else "counter" if speed >= ATTACK_MPH else "block"
+    if kd < DINK_FT and speed < ATTACK_MPH and (soft_target or (shallow and not s["volley"])):
+        return "dink"
     if kd < KITCHEN_LINE_FT:
-        if s["volley"] and incoming >= FAST_MPH:
-            return "counter" if fast else "reset" if soft_target else "block"
         if soft_target and not fast:
             return "dink"
-        if speed >= ATTACK_MPH:
+        if speed >= (ATTACK_MPH if shallow else PUSH_MPH):
             return "speed-up"
         return "volley" if s["volley"] else "groundstroke"
     if soft_target and speed < 34:
-        return "reset" if s["volley"] and incoming >= FAST_MPH else "drop"
-    if fast:
-        return "counter" if s["volley"] and incoming >= FAST_MPH else "drive"
-    return "volley" if s["volley"] else "groundstroke"
+        return "drop"
+    if s["volley"] and not fast:
+        return "volley"
+    return "drive" if fast or (speed >= DRIVE_MPH and not shallow) else "drop"
 
 
 def _r(v, nd=2):
@@ -131,7 +139,8 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
         clear = None if e.net_z is None or net else (e.net_z - float(net_height(e.net_x))) * 12
         clear_sd = (e.net_z_sd or 0.0) * 12
         aim_t, aim = (fly_to_ground(flight) if flight is not None else (e.t, e.pos)) if land is None else (land.t, land.pos)
-        aim_kitchen = in_kitchen(aim[0], aim[1], 1.0) and side_of(aim[1]) != e.side
+        over = side_of(aim[1]) != e.side
+        aim_kitchen = in_kitchen(aim[0], aim[1], 1.0) and over
         before = ev[hits[n - 1] + 1:i] if n else ev[:i]
         bounced = any(b.kind == "bounce" for b in before)
         volley = None if n == 0 else not bounced
@@ -168,6 +177,7 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
             "result": "in_play",
             "_speed": speed,
             "_aim_kitchen": aim_kitchen,
+            "_deep": -float(kitchen_distance(aim[1], e.side)) - 2 * NVZ_DEPTH if over else None,  # 會落在對方廚房線後多遠
         }
         s["type"] = classify_shot(s, float(e.v_out[2]) if e.v_out is not None else 0.0)
         shots.append(s)
@@ -202,7 +212,7 @@ def build_rally(rt: RallyTrack, feet: dict[int, np.ndarray], fps: float, toes: d
     }
     rally.update(judge(rally))
     for s in shots:
-        s.pop("_speed"), s.pop("_aim_kitchen")
+        s.pop("_speed"), s.pop("_aim_kitchen"), s.pop("_deep")
     return rally
 
 
@@ -380,12 +390,19 @@ def team_stats(rallies: list[dict]) -> dict:
 
 
 def third_shot(s: dict) -> str:
-    """第三拍是掉球 (drop)、抽球 (drive) 還是高吊 (lob)。主要看球速，再看有沒有落進對方的廚房。"""
+    """第三拍是掉球 (drop)、抽球 (drive) 還是高吊 (lob)。球種已經分好的就照用，其他的看球速。"""
     if s["type"] == "lob":
         return "lob"
-    mph = s["speed_mph"] if s["speed_mph"] is not None else s.get("speed_sd_mph") and 25.0
-    soft = (s.get("landing_zone") or "").endswith("kitchen") or s["type"] in ("drop", "dink", "reset")
-    return "drive" if (mph or 25.0) >= (FAST_MPH + 6 if soft else FAST_MPH - 4) else "drop"
+    if s["type"] in ("drop", "dink", "reset"):
+        return "drop"
+    if s["type"] in ("drive", "speed-up", "counter", "smash"):
+        return "drive"
+    return "drive" if (s["speed_mph"] or 0) >= DRIVE_MPH else "drop"
+
+
+def _soft(s: dict) -> bool:
+    """軟球：丁克、掉球、卸力，或是輕輕推回去的截擊。打出這種球不算打破丁克。"""
+    return s["type"] in ("dink", "drop", "reset") or (s["type"] in ("volley", "groundstroke", "block") and (s["speed_mph"] or 99) < ATTACK_MPH)
 
 
 def rally_tactics(r: dict) -> dict:
@@ -399,9 +416,9 @@ def rally_tactics(r: dict) -> dict:
         t = shots[2]
         out["third"] = {**who(t), "kind": third_shot(t), "speed_mph": t["speed_mph"], "net_clearance_in": t["net_clearance_in"], "won": None if r["winner"] is None else r["winner"] == t["side"]}
     i = 0
-    while i < len(shots):  # 丁克對打：連續兩拍以上的丁克。中間夾著落進廚房的掉球、卸力也算還在對打
+    while i < len(shots):  # 丁克對打：從第一拍丁克開始，到有人不再打軟球為止，中間至少兩拍丁克
         j = i
-        while j < len(shots) and (shots[j]["type"] == "dink" or (j > i and shots[j]["type"] in ("drop", "reset"))):
+        while j < len(shots) and (_soft(shots[j]) if j > i else shots[j]["type"] == "dink"):
             j += 1
         if sum(s["type"] == "dink" for s in shots[i:j]) >= 2:
             run = {"from": i + 1, "to": j, "count": j - i, "broken_by": None}
@@ -414,7 +431,7 @@ def rally_tactics(r: dict) -> dict:
         s = shots[r["decided_by"] - 1]
         won = r["reason"] in ("winner", "ace")
         before = shots[s["n"] - 2]["type"] if s["n"] > 1 else None  # 受迫：對手上一拍是攻擊，或球來得太快、時間太短
-        hurried = before is not None and (before in ("speed-up", "counter", "drive", "smash") or (s.get("incoming_mph") or 0) >= FAST_MPH or (s.get("reaction_s") or 9) < 0.55)
+        hurried = before is not None and (before in ("speed-up", "counter", "drive", "smash") or (s.get("incoming_mph") or 0) >= HOT_MPH or (s.get("reaction_s") or 9) < 0.55)
         out["end"] = {**who(s), "kind": "winner" if won else "error", "how": r["reason"], "type": s["type"], "forced": None if won else bool(hurried)}
     return out
 
