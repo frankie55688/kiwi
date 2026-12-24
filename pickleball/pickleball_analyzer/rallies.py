@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import threading
 
 import numpy as np
 
@@ -21,10 +22,11 @@ RHYTHM, FAST, SLOW = 0.95, 0.7, 0.45  # 兩拍之間通常隔幾秒；比它快�
 LONGEST = 4.2  # 隔這麼久就不會是同一個來回
 LEAD, TAIL = 3.5, 3.5  # 建議的範圍往前、往後多留幾秒：頭尾各可能有一兩拍沒聽到
 SAME = 0.88  # 兩張小圖的相關係數高於這個，就是同一個鏡位
+LONG = 45  # 影片比這個長（秒），就值得先找回合再分析
 
 
-def energy(path: str) -> np.ndarray | None:
-    """影片裡的聲音 → 每一毫秒的能量。沒有聲音，或這台電腦沒有 ffmpeg：None。"""
+def energy(path: str, tell=None) -> np.ndarray | None:
+    """影片裡的聲音 → 每一毫秒的能量。沒有聲音，或這台電腦沒有 ffmpeg：None。tell(秒)：聽到哪裡了。"""
     tool = shutil.which("ffmpeg")
     if tool is None:
         return None
@@ -36,22 +38,36 @@ def energy(path: str) -> np.ndarray | None:
             n = len(data) // (4 * step) * 4 * step
             rest = data[n:]
             out.append((np.frombuffer(data[:n], np.float32).reshape(-1, step) ** 2).mean(1))
+            if tell:
+                tell(sum(map(len, out)) / 1000)
     e = np.concatenate(out) if out else np.zeros(0, np.float32)
     return e if len(e) >= 1000 else None
 
 
-def shots(path: str) -> tuple[np.ndarray, np.ndarray] | None:
-    """關鍵幀的（秒數, 灰階小圖）。關鍵幀不必解其他畫面，很快；壓縮時遇到切鏡頭也會剛好放一張。"""
+def shots(path: str, tell=None) -> tuple[np.ndarray, np.ndarray] | None:
+    """關鍵幀的（秒數, 灰階小圖）。關鍵幀不必解其他畫面，很快；壓縮時遇到切鏡頭也會剛好放一張。tell(秒)：看到哪裡了。"""
     tool = shutil.which("ffmpeg")
     if tool is None:
         return None
     w, h = SHOT
     cmd = [tool, "-v", "info", "-nostdin", "-nostats", "-skip_frame", "nokey", "-i", path, "-an", "-vf", f"scale={w}:{h}:flags=area,format=gray,showinfo", "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
-    p = subprocess.run(cmd, capture_output=True)
-    t = np.array([float(x) for x in re.findall(rb"pts_time:\s*([-\d.]+)", p.stderr)])
-    x = np.frombuffer(p.stdout[: len(p.stdout) // (w * h) * w * h], np.uint8).reshape(-1, h, w)
-    n = min(len(t), len(x))
-    return (t[:n], x[:n]) if n else None
+    at: list[float] = []
+
+    def times(stream):
+        for line in stream:
+            if m := re.search(rb"pts_time:\s*([-\d.]+)", line):
+                at.append(float(m[1]))
+                if tell:
+                    tell(at[-1])
+
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        side = threading.Thread(target=times, args=(p.stderr,))
+        side.start()
+        raw = p.stdout.read()
+        side.join()
+    x = np.frombuffer(raw[: len(raw) // (w * h) * w * h], np.uint8).reshape(-1, h, w)
+    n = min(len(at), len(x))
+    return (np.array(at[:n]), x[:n]) if n else None
 
 
 def _clicks(e: np.ndarray, floor: float) -> np.ndarray:
@@ -205,3 +221,23 @@ def find(e: np.ndarray, frames: tuple[np.ndarray, np.ndarray] | None = None, blo
     if frames is not None:
         ear.see(*frames)
     return ear.rallies()
+
+
+def scan(path: str, length: float, progress=None) -> list[dict] | None:
+    """影片檔 → 回合，見 Ear.rallies()。聽不到聲音（影片沒有聲音，或這台電腦沒有 ffmpeg）：None。length：影片有幾秒，只用來算進度。"""
+    at, lock = {"e": 0.0, "f": 0.0}, threading.Lock()
+
+    def tell(k):
+        def f(t):
+            with lock:
+                at[k] = min(1.0, t / max(length, 1.0))
+                if progress:
+                    progress((at["e"] + at["f"]) / 2)
+        return f
+
+    got: dict = {}
+    see = threading.Thread(target=lambda: got.update(f=shots(path, tell("f"))))  # 聲音和畫面同時讀
+    see.start()
+    e = energy(path, tell("e"))
+    see.join()
+    return None if e is None else find(e, got.get("f"))

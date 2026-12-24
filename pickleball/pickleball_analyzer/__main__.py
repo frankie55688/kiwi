@@ -2,6 +2,8 @@
   python -m pickleball_analyzer serve --lan                               # 打開網頁：貼連結或上傳影片（手機也能用）
   python -m pickleball_analyzer analyze VIDEO -o out/                     # 影片檔，球場自動校正
   python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
+  python -m pickleball_analyzer rallies VIDEO                             # 長影片：聽擊球聲，列出每個回合在哪裡
+  python -m pickleball_analyzer analyze VIDEO --rally 3 -o out/           # 只分析第 3 個回合（longest = 最長的）
   python -m pickleball_analyzer synth out.mp4 --gt out.json
   python -m pickleball_analyzer evaluate            # 合成影片 → 分析 → 與標準答案比對
   python -m pickleball_analyzer evaluate --matches 24   # 只評估 3D 重建，一次很多場
@@ -33,51 +35,94 @@ def _print_summary(res: dict):
 
 def cmd_analyze(a):
     from .court import Court
-    from .fetch import FetchError, fetch, is_link, parse_time
+    from .fetch import Clip, FetchError, parse_time
+    from .intake import survey, take
     from .pipeline import analyze
 
     court = Court.from_string(a.corners) if a.corners else None
     names = a.names.split(",") if a.names else None
-    start, end, video, title = parse_time(a.start), parse_time(a.end), a.video, a.title
-    if is_link(video):
-        print("下載影片中…")
-        try:
-            clip = fetch(video, os.path.join(a.out, "video"), start, end, cookies=a.cookies)
-        except FetchError as e:
-            sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail else str(e))
-        video, title, start, end = clip.path, title or clip.title, clip.start, clip.end
-    tell = _teller(a.out) if a.progress else {}
+    start, end, clip, found = parse_time(a.start), parse_time(a.end), None, None
+    tell, note = _teller(a.out) if a.progress else ({}, lambda _: None)
+    get = {"cookies": a.cookies, "progress": tell.get("progress")}
     try:
-        res = analyze(video, court=court, out_dir=a.out, detector=a.detector, names=names, start=start or 0.0, end=end,
-                      title=title or "匹克球回放", annotate=a.annotate, focal=a.focal, fps=a.fps,
+        if a.rally or (a.ask and end is None):
+            if not a.progress:
+                print("找回合中…")
+            clip, found = survey(a.video, a.out, start, **get, always=bool(a.rally), know=lambda title, n: note({"long": n, "title": title}))
+        if found and not a.rally:  # 給網頁服務：太長了，先問要哪一段
+            return note({"choose": {"file": clip.path, "full": clip.full, "length": found.length, "rallies": found.rallies, "deaf": found.deaf, "at": found.at}})
+        if found:
+            r = found.pick(a.rally)
+            start, end = r["start"], r["end"]
+            print(f"第 {found.rallies.index(r) + 1} 個回合：{_clock(start)} 到 {_clock(end)}，約 {r['hits']} 拍")
+        if clip and clip.full:  # 手上的檔案就能分析
+            clip = Clip(clip.path, clip.title, clip.url, 0.0, start or 0.0, end)
+        else:
+            if not a.progress and a.video.startswith("http"):
+                print("下載影片中…")
+            clip = take(a.video, a.out, start, end, **get)
+        note({"file": clip.path, "title": clip.title, "cut": [clip.start, clip.end]})
+        res = analyze(clip.path, court=court, out_dir=a.out, detector=a.detector, names=names, start=clip.start, end=clip.end,
+                      title=a.title or clip.title or "匹克球回放", annotate=a.annotate, focal=a.focal, fps=a.fps,
                       track_cache=a.track_cache, rally_scoring=a.rally_scoring, **tell)
-    except RuntimeError as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
+    except FetchError as e:
+        sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail and not a.progress else str(e))
+    except (RuntimeError, ValueError) as e:  # 讀不到影片、找不到球場：訊息本身就是給人看的
         sys.exit(str(e))
     _print_summary(res)
 
 
-def _teller(folder: str) -> dict:
-    """給網頁服務看的進度：每行一個 JSON，預覽圖存成 preview0.jpg、preview1.jpg……"""
+def _clock(s: float) -> str:
+    return f"{int(s) // 60}:{int(s) % 60:02d}"
+
+
+def cmd_rallies(a):
+    import tempfile
+
+    from .fetch import FetchError
+    from .intake import survey
+
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            _, found = survey(a.video, a.out or tmp, cookies=a.cookies, always=True)
+        except (FetchError, RuntimeError) as e:
+            sys.exit(str(e))
+    if a.json:
+        return print(json.dumps({"length": found.length, "deaf": found.deaf, "rallies": found.rallies}, ensure_ascii=False))
+    if found.deaf:
+        sys.exit("這台電腦沒有 ffmpeg，所以聽不到聲音。請先安裝 ffmpeg。" if found.deaf == "ffmpeg" else "這支影片沒有聲音，沒辦法用擊球聲找回合。")
+    print(f"影片 {_clock(found.length)}，找到 {len(found.rallies)} 個回合（拍數是聽聲音估的）：")
+    for i, r in enumerate(found.rallies, 1):
+        print(f"  {i:3d}   {_clock(r['first']):>6} – {_clock(r['last'])}   約 {r['hits']} 拍")
+    if found.rallies:
+        print(f"\n分析其中一個：python -m pickleball_analyzer analyze {a.video if ' ' not in a.video else repr(a.video)} --rally 1 -o out/")
+
+
+def _teller(folder: str) -> tuple[dict, object]:
+    """給網頁服務看的進度：每行一個 JSON，預覽圖存成 preview0.jpg、preview1.jpg……。回傳 (給 analyze 的回報函式, 說一件事)。"""
     import cv2
 
     from .serve import MARK
 
     last, count = {}, [0]
 
+    def note(d):
+        print(MARK + json.dumps(d), flush=True)
+
     def progress(stage, f):
         if stage != last.get("stage") or f - last["f"] >= 0.01:
             last.update(stage=stage, f=f)
-            print(MARK + json.dumps({"stage": stage, "f": round(float(f), 3)}), flush=True)
+            note({"stage": stage, "f": round(float(f), 3)})
 
     def preview(image):
         k = min(1.0, 1280 / image.shape[1])
         path = os.path.join(folder, f"preview{count[0]}.jpg")
         cv2.imwrite(path, cv2.resize(image, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else image, [cv2.IMWRITE_JPEG_QUALITY, 82])
         count[0] += 1
-        print(MARK + json.dumps({"preview": count[0]}), flush=True)
+        note({"preview": count[0]})
 
     os.makedirs(folder, exist_ok=True)
-    return {"progress": progress, "preview": preview}
+    return {"progress": progress, "preview": preview}, note
 
 
 def cmd_serve(a):
@@ -137,6 +182,7 @@ def main(argv=None):
     s.add_argument("video", help="影片檔或影片連結")
     s.add_argument("--start", help="只分析一段：起點（例 1:20）")
     s.add_argument("--end", help="終點（例 1:50）")
+    s.add_argument("--rally", metavar="N", help="長影片：先聽擊球聲找出每個回合，只分析第 N 個；longest = 最長的那個")
     s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
     s.add_argument("--corners", help="球場四角影像座標：遠左;遠右;近右;近左，例如 \"493,265;787,265;1018,681;262,681\"；預設自動找")
     s.add_argument("-o", "--out", default="out")
@@ -150,7 +196,14 @@ def main(argv=None):
     s.add_argument("--fps", type=float, help="強制指定幀率（預設由時間戳推算）")
     s.add_argument("--track-cache", help="偵測/追蹤結果快取檔（.pkl）：存在就直接讀取，方便調整後續參數")
     s.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)  # 太長又沒說要哪一段：只列出回合，不分析
     s.set_defaults(fn=cmd_analyze)
+    s = sub.add_parser("rallies", help="長影片：聽擊球聲，列出每個回合在哪裡（需要 ffmpeg）")
+    s.add_argument("video", help="影片檔或影片連結")
+    s.add_argument("-o", "--out", help="連結：找回合用的小檔要留在哪個資料夾（預設用完就刪）")
+    s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
+    s.add_argument("--json", action="store_true", help="輸出 JSON")
+    s.set_defaults(fn=cmd_rallies)
     s = sub.add_parser("serve", help="打開網頁：貼連結或上傳影片就能分析")
     s.add_argument("--lan", action="store_true", help="讓同一個 Wi-Fi 的手機也能開（會顯示 QR code）")
     s.add_argument("--port", type=int, default=8000)

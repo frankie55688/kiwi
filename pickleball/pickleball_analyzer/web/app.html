@@ -27,7 +27,7 @@ header:after{content:"";position:absolute;inset:auto 0 0;height:60%;background:l
 header .wrap{position:absolute;inset:auto 0 18px;z-index:1}
 h1{font-size:clamp(29px,7.6vw,46px);line-height:1.22;font-weight:700;letter-spacing:.01em;text-wrap:balance}
 header p{color:#bccbdc;margin-top:6px;max-width:34em;text-wrap:pretty}
-main,main>div{display:grid;gap:18px;align-items:start}main>*{min-width:0}
+main,main>div{display:grid;gap:18px;align-items:start}main>*,main>div>*{min-width:0}
 .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
 label.t{display:block;font-size:14px;color:var(--mute);margin-bottom:6px}
 .in{display:flex;background:#071120;border:1px solid var(--line);border-radius:9px;transition:border-color .15s}
@@ -50,7 +50,22 @@ input::placeholder{color:#64798f}
 .trim .h{position:absolute;top:0;bottom:0;width:44px;margin-left:-22px;cursor:ew-resize;display:grid;place-items:center}
 .trim .h:before{content:"";width:14px;height:100%;background:var(--ball);border-radius:4px}
 .trim .h:after{content:"";position:absolute;width:2px;height:18px;background:#1c2500}
-.trim .now{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
+.trim .at{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
+.trim .sel{cursor:grab}.trim .sel:active{cursor:grabbing}#trim0 .sel{pointer-events:none}
+#choose h2{margin:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+#choose .x{flex:none;width:44px;height:44px;margin:-8px -8px 0 0;color:var(--mute)}#choose .x:hover{color:var(--ink)}#choose .x svg{width:20px;height:20px;stroke:currentColor;stroke-width:2;stroke-linecap:round;fill:none}
+#look{display:block;width:100%;aspect-ratio:16/9;max-height:46vh;margin-top:8px;border-radius:9px;background:#000}
+#tally{color:#c6d4e4;font-size:15px}#tally b{font:600 21px/1 var(--num);color:var(--ink);margin:0 1px}#hunt .row{min-height:44px}
+#order{flex:none;height:44px;padding:0 2px 0 10px;color:var(--mute);font-size:14.5px}#order:after{content:"";display:inline-block;width:9px;height:12px;margin-left:7px;vertical-align:-1px;background:currentColor;clip-path:polygon(50% 0,100% 38%,0 38%,0 62%,100% 62%,50% 100%,0 62%,0 38%)}#order:hover{color:var(--ink)}
+#picks{position:relative;display:flex;gap:7px;overflow-x:auto;margin:0 -16px;padding:2px 16px 10px;scrollbar-width:none;overscroll-behavior-x:contain}#picks::-webkit-scrollbar{display:none}#picks:empty{display:none}
+#picks button{flex:none;display:grid;grid-template-columns:auto auto;justify-content:center;align-items:baseline;column-gap:3px;min-width:66px;height:58px;padding:6px 10px 5px;border-radius:9px;background:var(--raise);transition:background .15s,color .15s}
+#picks b{font:700 26px/1 var(--num)}#picks i{font-style:normal;font-size:13px;color:var(--mute)}#picks span{grid-column:1/-1;font:600 15px/1 var(--num);color:var(--mute)}
+#picks [aria-selected=true]{background:var(--ball);color:#141b00}#picks [aria-selected=true] :is(i,span){color:#3d4a00}#picks .past:not([aria-selected=true]) b{color:var(--far)}
+#picks .busy b{animation:busy 1.6s ease-in-out infinite alternate}#picks .busy:not([aria-selected=true]) b{color:var(--far)}@keyframes busy{from{opacity:1}to{opacity:.35}}
+#map{position:relative;height:44px;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:4px;background:#0a1526}#map canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:4px}
+#map .win{position:absolute;top:-2px;bottom:-2px;min-width:7px;border:2px solid #fff;border-radius:4px;pointer-events:none}
+#ends{display:flex;justify-content:space-between;font:600 14px/1.3 var(--num);color:var(--dim);padding-top:3px}
+.note{color:var(--mute);font-size:14px;margin-top:6px;text-wrap:pretty}
 .said{display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:14px;padding:4px 2px 0}.said b{color:var(--ink);font-weight:600}
 .span{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
 .span .in input{height:46px}
@@ -72,7 +87,7 @@ a.view{color:inherit;text-decoration:none}.view p{position:absolute;left:0;right
 .item{position:relative;display:flex;gap:14px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
 .item:first-of-type{border-top:0}
 .item .im{flex:none;width:104px;aspect-ratio:16/9;border-radius:6px;background:#0a1830 center/cover;position:relative;overflow:hidden}
-.item a.main{color:inherit;text-decoration:none;flex:1;min-width:0}.item a.main:before{content:"";position:absolute;inset:0}
+.item .main{color:inherit;text-decoration:none;flex:1;min-width:0;text-align:left}.item :is(a,button).main:before{content:"";position:absolute;inset:0}
 .item strong{display:block;font-weight:600;line-height:1.35;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .item small{display:block;color:var(--mute);font-size:14px;line-height:1.5}.item small .n{color:var(--ink);font-size:17px}
 .item.er small{color:#ffb3a6}
@@ -83,36 +98,53 @@ a.go{display:grid;place-items:center;text-decoration:none}
 details summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:#bccbdc;list-style:none}details summary::-webkit-details-marker{display:none}details summary:before{content:"";width:8px;height:8px;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(-45deg);margin:0 12px 0 3px;transition:transform .2s}details[open] summary:before{transform:rotate(45deg)}
 details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin:5px 0}
 .foot{color:var(--dim);font-size:13px;margin-top:22px;text-align:center;text-wrap:balance}
-@media(min-width:900px){header{height:410px}header .wrap{inset:auto 0 26px}main{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px}.box{padding:20px}}
+@media(min-width:900px){#picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));max-height:min(34vh,330px);overflow:hidden auto;margin:0 0 12px;padding:2px;scrollbar-width:thin;scrollbar-color:var(--dim) transparent}header{height:410px}header .wrap{inset:auto 0 26px}main{grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px}.box{padding:20px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <header><canvas id="hero" aria-hidden="true"></canvas><div class="wrap"><h1>把比賽影片變成 3D 回放</h1><p>自動找出球場、球和球員，還原每一拍的球速、過網高度與落點。</p></div></header>
 <main class="wrap">
-  <form class="box" id="form" novalidate>
+  <div id="left"><form class="box" id="form" novalidate>
     <div id="byLink"><label class="t" for="url">影片連結</label>
       <div class="in"><input id="url" type="url" inputmode="url" placeholder="貼上 YouTube、Instagram… 連結" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" id="paste" hidden>貼上</button></div>
       <div class="or">或</div></div>
     <label class="pick" id="pick"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6.500" width="26" height="19" rx="3.500"/><path d="M13.500 12v8l6.500-4z"/></svg><span><strong>選擇影片檔</strong><small>手機錄影、螢幕錄影都可以</small></span><input id="file" type="file" accept="video/*,.mov,.mkv"></label>
     <div id="clip" hidden><video id="vid" playsinline muted controls preload="metadata"></video>
-      <div class="trim" id="trim"><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="now"></div>
+      <div class="trim" id="trim0"><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="at"></div>
         <div class="h" data-h="a" role="slider" tabindex="0" aria-label="起點"></div><div class="h" data-h="b" role="slider" tabindex="0" aria-label="終點"></div></div>
-      <div class="said"><span id="len"></span><span id="eta"></span></div>
+      <div class="said"><span id="len0"></span><span id="eta0"></span></div>
       <button type="button" class="lnk" id="other">換一支影片</button></div>
     <details id="part"><summary>只分析其中一段</summary><div class="span" style="margin-top:4px"><div><label class="t" for="a">從</label><div class="in"><input id="a" inputmode="numeric" placeholder="1:20" autocomplete="off"></div></div><div><label class="t" for="b">到</label><div class="in"><input id="b" inputmode="numeric" placeholder="1:50" autocomplete="off"></div></div></div></details>
     <p class="bad" id="err" role="alert" hidden></p>
     <button class="go" id="go">開始分析</button>
-  </form>
-  <div>
+  </form></div>
+  <div id="right">
     <section class="box" id="now" aria-live="polite" hidden></section>
+    <section class="box" id="choose" aria-label="選一個回合" hidden>
+      <div class="row" style="align-items:start"><h2 id="whose"></h2><button class="x" id="shut" aria-label="關閉"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16"/></svg></button></div>
+      <video id="look" playsinline controls preload="metadata"></video>
+      <section id="hunt" aria-label="找到的回合" hidden>
+        <div class="row"><p id="tally" role="status"></p><button id="order" hidden></button></div>
+        <div id="picks" role="listbox" aria-label="回合"></div>
+        <div id="map" role="slider" tabindex="0" aria-label="整支影片" aria-valuemin="0"><canvas></canvas><i class="win"></i></div>
+        <div id="ends" aria-hidden="true"><span>0:00</span><span></span></div>
+      </section>
+      <div class="trim" id="trim"><canvas></canvas><div class="out" data-o="a"></div><div class="out" data-o="b"></div><div class="sel"></div><div class="at"></div>
+        <div class="h" data-h="a" role="slider" tabindex="0" aria-label="起點"></div><div class="h" data-h="b" role="slider" tabindex="0" aria-label="終點"></div></div>
+      <div class="said"><span id="len"></span><span id="eta"></span></div>
+      <p class="note" id="hint"></p>
+      <p class="bad" id="oops" role="alert" hidden></p>
+      <button class="go" id="begin">分析這個回合</button>
+    </section>
     <section class="box" id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
-    <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>一次一兩個回合最快：每 10 秒的影片大約要算 1 分鐘。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>
+    <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：先聽擊球聲列出每個回合，點一個就能分析。</li><li>每 10 秒的影片大約要算 1 分鐘。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>
   </div>
 </main>
 <p class="foot wrap">影片和結果只存在這台電腦裡。請只分析你有權使用的影片。</p>
-<script>
-"use strict";
+<script type="module">
+import { Picker } from "/static/picker.js";
+const LONG = 45; // 比這個長（秒）的影片：伺服器會先找回合
 const $ = (s, e = document) => e.querySelector(s), esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const about = (s) => (s < 50 ? `${Math.max(5, Math.ceil(s / 5) * 5)} 秒` : s < 3000 ? `${Math.max(1, Math.round(s / 60))} 分鐘` : `${(s / 3600).toFixed(1)} 小時`);
@@ -130,27 +162,32 @@ for (const k of ["dragenter", "dragover"]) document.addEventListener(k, (e) => {
 for (const k of ["dragleave", "drop"]) document.addEventListener(k, (e) => { e.preventDefault(); pick.classList.remove("over"); });
 document.addEventListener("drop", (e) => { const f = [...e.dataTransfer.files].find((q) => q.type.startsWith("video/") || /\.(mov|mp4|mkv|webm|avi|m4v)$/i.test(q.name)); if (f) choose(f); });
 
-function drop() { if (file) URL.revokeObjectURL($("#vid").src); file = null; trim = null; $("#vid").removeAttribute("src"); $("#clip").hidden = true; $("#byLink").hidden = pick.hidden = $("#part").hidden = false; $("#file").value = ""; }
+const label = () => { $("#go").textContent = file && $("#vid").duration > LONG ? "找出每個回合" : "開始分析"; };
+function drop() { if (file) URL.revokeObjectURL($("#vid").src); file = null; trim = null; $("#vid").removeAttribute("src"); $("#clip").hidden = true; $("#byLink").hidden = pick.hidden = $("#part").hidden = false; $("#file").value = ""; label(); }
 function choose(f) {
-  fail(); file = f; const v = $("#vid"); v.src = URL.createObjectURL(f); $("#clip").hidden = false; $("#byLink").hidden = pick.hidden = $("#part").hidden = true; $("#trim").hidden = true; $("#len").textContent = f.name; $("#eta").textContent = "";
-  v.onloadedmetadata = () => { if (!Number.isFinite(v.duration) || v.duration < 2) return; trim = { a: 0, b: v.duration, n: v.duration }; $("#trim").hidden = false; v.currentTime = Math.min(0.1, v.duration / 2); paint(); strip(v.src, v.duration, v.videoWidth / v.videoHeight); };
+  fail(); file = f; const v = $("#vid"); v.src = URL.createObjectURL(f); $("#clip").hidden = false; $("#byLink").hidden = pick.hidden = $("#part").hidden = true; $("#trim0").hidden = true; $("#len0").textContent = f.name; $("#eta0").textContent = ""; label();
+  v.onloadedmetadata = () => {
+    label(); if (!Number.isFinite(v.duration) || v.duration < 2) return; v.currentTime = Math.min(0.1, v.duration / 2);
+    if (v.duration > LONG) return void ($("#len0").innerHTML = `<b>${mmss(v.duration)}</b> 的長影片`, $("#eta0").textContent = "先找出每個回合，再選一個來分析");
+    trim = { a: 0, b: v.duration, n: v.duration }; $("#trim0").hidden = false; v.currentTime = Math.min(0.1, v.duration / 2); paint(); strip(v.src, v.duration, v.videoWidth / v.videoHeight);
+  };
 }
 function paint() {
-  if (!trim) return; const P = (x) => `${(100 * x) / trim.n}%`, q = (s) => $(s, $("#trim"));
+  if (!trim) return; const P = (x) => `${(100 * x) / trim.n}%`, q = (s) => $(s, $("#trim0"));
   q("[data-h=a]").style.left = P(trim.a); q("[data-h=b]").style.left = P(trim.b); q("[data-o=a]").style.cssText = `left:0;width:${P(trim.a)}`; q("[data-o=b]").style.cssText = `right:0;width:${P(trim.n - trim.b)}`; q(".sel").style.cssText = `left:${P(trim.a)};width:${P(trim.b - trim.a)}`;
   for (const k of ["a", "b"]) { const h = q(`[data-h=${k}]`); h.setAttribute("aria-valuemin", 0); h.setAttribute("aria-valuemax", Math.round(trim.n)); h.setAttribute("aria-valuenow", Math.round(trim[k])); h.setAttribute("aria-valuetext", mmss(trim[k])); }
-  const s = trim.b - trim.a; $("#len").innerHTML = `${mmss(trim.a)} – ${mmss(trim.b)}，<b>${s < 60 ? `${s.toFixed(0)} 秒` : mmss(s)}</b>`; $("#eta").textContent = `約需 ${about(s * pace + 15)}`;
+  const s = trim.b - trim.a; $("#len0").innerHTML = `${mmss(trim.a)} – ${mmss(trim.b)}，<b>${s < 60 ? `${s.toFixed(0)} 秒` : mmss(s)}</b>`; $("#eta0").textContent = `約需 ${about(s * pace + 15)}`;
 }
 function move(k, t) { const gap = Math.min(2, trim.n / 2); trim[k] = k === "a" ? clamp(t, 0, trim.b - gap) : clamp(t, trim.a + gap, trim.n); const v = $("#vid"); v.pause(); v.currentTime = trim[k]; paint(); }
-for (const h of document.querySelectorAll(".trim .h")) {
+for (const h of document.querySelectorAll("#trim0 .h")) {
   const k = h.dataset.h; h.onpointerdown = (e) => { e.preventDefault(); h.setPointerCapture(e.pointerId); h.focus({ preventScroll: true }); };
-  h.onpointermove = (e) => { if (!h.hasPointerCapture(e.pointerId) || !trim) return; const r = $("#trim").getBoundingClientRect(); move(k, (trim.n * (e.clientX - r.left)) / r.width); };
+  h.onpointermove = (e) => { if (!h.hasPointerCapture(e.pointerId) || !trim) return; const r = $("#trim0").getBoundingClientRect(); move(k, (trim.n * (e.clientX - r.left)) / r.width); };
   h.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1, PageDown: -10, PageUp: 10 }[e.key]; if (d && trim) { e.preventDefault(); move(k, trim[k] + d); } };
 }
-$("#vid").ontimeupdate = () => { const v = $("#vid"); if (trim) { $(".trim .now").style.left = `${(100 * v.currentTime) / trim.n}%`; if (!v.paused && v.currentTime > trim.b) v.pause(); } };
+$("#vid").ontimeupdate = () => { const v = $("#vid"); if (trim) { $("#trim0 .at").style.left = `${(100 * v.currentTime) / trim.n}%`; if (!v.paused && v.currentTime > trim.b) v.pause(); } };
 /** 時間軸上的縮圖 */
 async function strip(src, dur, ratio) {
-  const c = $(".trim canvas"), w = (c.width = c.clientWidth * 2), h = (c.height = 104), g = c.getContext("2d"), v = document.createElement("video"), step = Math.max(40, h * (ratio || 1.8)), n = Math.min(12, Math.ceil(w / step)); v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = src;
+  const c = $("#trim0 canvas"), w = (c.width = c.clientWidth * 2), h = (c.height = 104), g = c.getContext("2d"), v = document.createElement("video"), step = Math.max(40, h * (ratio || 1.8)), n = Math.min(12, Math.ceil(w / step)); v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = src;
   for (let i = 0; i < n && file; i++) {
     const ok = await new Promise((r) => { const t = setTimeout(() => r(false), 2500); v.onseeked = () => { clearTimeout(t); r(true); }; v.onerror = () => { clearTimeout(t); r(false); }; v.currentTime = Math.min(dur - 0.05, ((i + 0.5) * dur) / n); });
     if (!ok) return; try { const sw = Math.min(v.videoWidth, (v.videoHeight * (w / n)) / h); g.drawImage(v, (v.videoWidth - sw) / 2, 0, sw, v.videoHeight, (i * w) / n, 0, w / n + 1, h); } catch { return; }
@@ -163,7 +200,7 @@ $("#form").onsubmit = async (e) => {
     if (file) await upload(go); else { if (!$("#url").value.trim()) { $("#url").focus(); throw new Error("先貼上影片連結，或選一支影片。"); } go.textContent = "加入中…"; await api("/api/jobs", { url: $("#url").value, start: $("#a").value, end: $("#b").value }); $("#url").value = ""; }
     drop(); $("#a").value = $("#b").value = ""; await refresh(); $("#now").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (x) { fail(x); }
-  busy = go.disabled = false; go.textContent = "開始分析";
+  busy = go.disabled = false; label();
 };
 function upload(go) {
   return new Promise((res, rej) => {
@@ -174,18 +211,59 @@ function upload(go) {
   });
 }
 
+// ---- 長影片：選一個回合
+let jobs = [], held = null, cells = 0; const seen = new Set(), still = (j, t, h) => `/r/${j.id}/at-${Math.round(1000 * Math.max(0, t))}.jpg?h=${h}`, look = $("#look");
+/** 這個回合分析過了嗎 */
+const part = (r) => r && held && jobs.find((j) => j.parent === held.id && Math.abs(j.start - r.start) < 0.6 && !["error", "canceled"].includes(j.state));
+const picker = new Picker($("#choose"), {
+  jump(t, play) { look.pause(); look.poster = still(held, t, 540); look.currentTime = t; if (play && !matchMedia("(prefers-reduced-motion:reduce)").matches) look.play().catch(() => {}); },
+  eta: (s) => about(s * pace + 15),
+  verb: (r) => ({ done: "觀看 3D 回放", running: "正在分析這個回合", queued: "已經在排隊了" })[part(r)?.state],
+  strip(from, to) {
+    const run = ++cells, id = held, n = Math.max(6, Math.round($("#trim").clientWidth / 50)), c = $("#trim canvas"), k = c.width / n / c.height;
+    for (let i = 0; i < n; i++) { const im = new Image(); im.onload = async () => { const w = Math.min(im.width, im.height * k), b = await createImageBitmap(im, (im.width - w) / 2, 0, w, im.height); if (run === cells) this.thumb(i, n, b); }; im.src = still(id, from + ((i + 0.5) * (to - from)) / n, 120); }
+  },
+});
+look.ontimeupdate = () => { picker.tick(look.currentTime); if (!look.paused && look.currentTime > picker.b && look.currentTime < picker.b + 1) look.pause(); };
+/** 打開（或回到）一支長影片的回合清單 */
+async function hold(id, calm) {
+  if (held?.id !== id) {
+    let j; try { j = await api(`/api/jobs/${id}`); } catch (e) { return calm || fail(e); } if (j.state !== "choose") return;
+    held = j; seen.add(id); $("#choose").hidden = false; place(); $("#whose").textContent = j.title; $("#oops").hidden = true; look.src = `/r/${id}/video`; cells++;
+    picker.open(j.length); picker.heard({ at: 1, list: j.rallies, deaf: j.deaf }); if (!j.rallies.length) picker.jump(picker.a);
+    if (j.at) { const i = j.rallies.findIndex((r) => r.last > j.at); if (i >= 0) picker.choose(i); }
+    history.replaceState(null, "", `#${id}`); marks(); refresh();
+  }
+  $("#choose").scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+}
+function release() { held = null; look.pause(); look.removeAttribute("src"); look.load(); picker.close(); $("#choose").hidden = true; history.replaceState(null, "", location.pathname + location.search); place(); }
+$("#shut").onclick = () => { release(); refresh(); };
+/** 每個回合的狀態：分析過、分析中 */
+function marks() { if (!held) return; picker.marks(jobs.filter((j) => j.parent === held.id && !["error", "canceled"].includes(j.state)).map((j) => ({ start: j.start, busy: j.state !== "done", hits: j.result?.rallies === 1 && j.result.shots }))); picker.paint(); $("#begin").disabled = ["running", "queued"].includes(part(picker.list[picker.now])?.state); }
+$("#choose").addEventListener("click", () => setTimeout(marks)); $("#choose").addEventListener("keyup", marks); $("#choose").addEventListener("pointerup", () => setTimeout(marks));
+$("#begin").onclick = async () => {
+  const p = part(picker.list[picker.now]); if (p?.state === "done") return void (location.href = `/r/${p.id}/`);
+  $("#oops").hidden = true; look.pause();
+  try { const j = await api(`/api/jobs/${held.id}/pick`, { start: +picker.a.toFixed(2), end: +picker.b.toFixed(2) }); watching.add(j.id); await refresh(); if (picker.now >= 0) picker.again(); marks(); $("#now").scrollIntoView({ behavior: "smooth", block: "start" }); }
+  catch (x) { $("#oops").hidden = false; $("#oops").textContent = x.message; }
+};
+/** 右邊有東西在忙的時候，紀錄和說明移到表單下面 */
+const wide = matchMedia("(min-width:900px)"); function place() { const to = wide.matches && !($("#now").hidden && $("#choose").hidden) ? $("#left") : $("#right"); if ($("#past").parentNode !== to) to.append($("#past"), $("#tips")); }
+wide.addEventListener("change", place);
+
 // ---- 進度與紀錄
-const STEPS = [["download", "下載"], ["track", "球與球員"], ["pose", "動作骨架"], ["decode", "還原球路"], ["done", "完成"]], SAY = { done: "正在整理結果", download: "正在下載影片", track: "正在找出球場線、球和球員", pose: "正在重建每位球員的動作", decode: "正在用物理和規則解出 3D 球路" };
+const LISTEN = [["download", "下載小檔"], ["listen", "聽擊球聲"], ["choose", "選回合"]];
+const STEPS = [["download", "下載"], ["track", "球與球員"], ["pose", "動作骨架"], ["decode", "還原球路"], ["done", "完成"]], SAY = { listen: "正在聽擊球聲，找出每個回合", done: "正在整理結果", download: "正在下載影片", track: "正在找出球場線、球和球員", pose: "正在重建每位球員的動作", decode: "正在用物理和規則解出 3D 球路" };
 let shown = null, flip = 0, timer = 0, watching = new Set(), keep = "";
-const DONE = (j) => { const r = j.result || {}, c = []; if (r.rallies === 0) return "沒有找到完整的來回"; c.push(`<span class="n">${r.rallies}</span> 回合`, `<span class="n">${r.shots}</span> 拍`); if (r.top_mph) c.push(`最快 <span class="n">${Math.round(r.top_mph * 1.609)}</span> km/h`); return c.join("　"); };
+const DONE = (j) => { const r = j.result || {}, c = []; if (r.rallies === 0) return "沒有找到完整的來回"; if (r.rallies > 1 || !j.parent) c.push(`<span class="n">${r.rallies}</span> 回合`); c.push(`<span class="n">${r.shots}</span> 拍`); if (r.top_mph) c.push(`最快 <span class="n">${Math.round(r.top_mph * 1.609)}</span> km/h`); return c.join("　"); };
 
 function running(j) {
-  const box = $("#now"), steps = STEPS.filter(([k]) => k !== "download" || j.source === "link"), at = steps.findIndex(([k]) => k === j.stage);
-  if (shown !== j.id || box.dataset.s !== "run") {
-    shown = j.id; box.dataset.s = "run"; flip = 0; box.hidden = false;
+  const box = $("#now"), long = j.length > 0, steps = (long ? LISTEN : STEPS).filter(([k]) => k !== "download" || j.source === "link" && (j.stage === "download" || !j.file)), at = steps.findIndex(([k]) => k === j.stage), mode = `run${steps.length}`;
+  if (shown !== j.id || box.dataset.s !== mode) {
+    shown = j.id; box.dataset.s = mode; flip = 0; box.hidden = false;
     box.innerHTML = `<div class="view"><img alt=""><img alt=""><div class="scan"></div><p></p></div><div class="pb"><i style="width:0"></i></div><div class="row"><div class="pr"><span class="n"></span><span></span></div><button class="lnk" data-do="cancel" data-id="${j.id}">取消</button></div><ol class="steps">${steps.map(([, n]) => `<li>${n}</li>`).join("")}</ol>`;
   }
-  $(".view p", box).textContent = j.state === "queued" ? "排隊中，等前一支影片分析完" : SAY[j.stage] || "準備中"; $(".pb i", box).style.width = `${100 * j.progress}%`; $(".pr .n", box).textContent = `${Math.round(100 * j.progress)}%`;
+  $(".view p", box).textContent = j.state === "queued" ? "排隊中，等前一支影片分析完" : long && j.stage === "download" ? `${j.length > 1 ? `${mmss(j.length)} 的長影片，` : ""}先下載一份小的來找回合` : SAY[j.stage] || (j.source === "link" ? "正在讀取影片資料" : "準備中"); $(".pb i", box).style.width = `${100 * j.progress}%`; $(".pr .n", box).textContent = `${Math.round(100 * j.progress)}%`;
   const rest = j.progress > 0.06 && j.elapsed > 6 ? (j.elapsed / j.progress) * (1 - j.progress) : 0; $(".pr span:last-child", box).textContent = rest ? `大約還要 ${about(rest)}` : esc(j.title || "");
   $(".steps", box).childNodes.forEach((li, i) => { li.className = i < at ? "ok" : i === at ? "on" : ""; }); document.title = `${Math.round(100 * j.progress)}% 分析中`;
   if (j.previews) { // 輪流播放已經有的預覽圖
@@ -198,28 +276,29 @@ function finished(j) {
   if (j.state !== "done") { box.innerHTML = `<h2>${j.state === "canceled" ? "已取消" : "這支影片沒有分析成功"}</h2><p class="bad" style="margin-top:0">${esc(j.message)}</p><button class="go" data-do="retry" data-id="${j.id}">再試一次</button>`; return; }
   const cell = (v, u, n) => `<div><span class="n">${v}${u ? `<small>${u}</small>` : ""}</span><span>${n}</span></div>`;
   box.innerHTML = `<a class="view" style="display:block" href="/r/${j.id}/" aria-label="觀看 3D 回放">${j.previews ? `<img class="on" alt="" src="/r/${j.id}/preview${j.previews - 1}.jpg">` : ""}<p><strong>${esc(j.title)}</strong></p></a>
-    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? Math.round(r.top_mph * 1.609) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}`;
+    ${r.rallies ? `<div class="stats">${cell(r.rallies, "", "回合")}${cell(r.shots, "", "總拍數")}${cell(r.top_mph ? Math.round(r.top_mph * 1.609) : "—", "km/h", "最快球速")}</div><a class="go" href="/r/${j.id}/">觀看 3D 回放</a>` : `<p class="bad">影片裡沒有找到完整的來回。請確認看得到整個球場，而且這一段有在打球。</p>`}${j.parent && jobs.some((q) => q.id === j.parent) ? `<button class="lnk" style="display:block;margin:6px auto 0" data-do="hold" data-id="${j.parent}">分析另一個回合</button>` : ""}`;
 }
 function when(t) { const d = new Date(t * 1000), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; }
 async function refresh() {
-  clearTimeout(timer); let jobs; try { ({ jobs } = await api("/api/jobs")); } catch (e) { timer = setTimeout(refresh, 4000); if (shown) $(".pr span:last-child", $("#now")) && ($(".pr span:last-child", $("#now")).textContent = "連線中斷，重新連線中…"); return; }
+  clearTimeout(timer); try { ({ jobs } = await api("/api/jobs")); } catch (e) { timer = setTimeout(refresh, 4000); if (shown) $(".pr span:last-child", $("#now")) && ($(".pr span:last-child", $("#now")).textContent = "連線中斷，重新連線中…"); return; }
   const live = jobs.filter((j) => j.state === "running" || j.state === "queued").sort((a, b) => a.created - b.created); live.forEach((j) => watching.add(j.id));
   const paced = jobs.filter((j) => j.result && j.result.clip_s > 3); if (paced.length) { pace = paced.slice(0, 5).reduce((s, j) => s + j.result.processing_s / j.result.clip_s, 0) / Math.min(5, paced.length); }
-  const top = live.find((j) => j.state === "running") || live[0], last = !top && jobs.find((j) => watching.has(j.id));
-  if (top) running(top); else if (last) finished(last); else { $("#now").hidden = true; shown = null; }
-  const rest = jobs.filter((j) => j !== top && j !== last), html = rest.map((j) => {
-    const ok = j.state === "done", wait = j.state === "queued" || j.state === "running";
-    return `<div class="item ${ok || wait ? "" : "er"}"><div class="im" ${j.previews ? `style="background-image:url(/r/${j.id}/preview${j.previews - 1}.jpg)"` : ""}></div><${ok ? `a class="main" href="/r/${j.id}/"` : 'div class="main" style="flex:1;min-width:0"'}><strong>${esc(j.title || j.url)}</strong><small>${ok ? DONE(j) : wait ? "排隊中" : esc(j.message)}</small><small>${when(j.created)}</small></${ok ? "a" : "div"}><button class="x" data-do="delete" data-id="${j.id}" aria-label="刪除"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></button></div>`;
+  const top = live.find((j) => j.state === "running") || live[0], last = !top && jobs.find((j) => watching.has(j.id) && j.state !== "choose");
+  if (top) running(top); else if (last) finished(last); else { $("#now").hidden = true; $("#now").dataset.s = ""; shown = null; }
+  if (held && !jobs.some((j) => j.id === held.id)) release(); const due = jobs.find((j) => j.state === "choose" && watching.has(j.id) && !seen.has(j.id)); if (due) document.title = "選一個回合", hold(due.id); marks(); place();
+  const rest = jobs.filter((j) => j !== top && j !== last && j.id !== held?.id), html = rest.map((j) => {
+    const ok = j.state === "done", wait = j.state === "queued" || j.state === "running", ask = j.state === "choose", tag = ok ? "a" : ask ? "button" : "div";
+    return `<div class="item ${ok || wait || ask ? "" : "er"}"><div class="im" ${ask ? `style="background-image:url('${still(j, j.still, 160)}')"` : j.previews ? `style="background-image:url(/r/${j.id}/preview${j.previews - 1}.jpg)"` : ""}></div><${tag} class="main" ${ok ? `href="/r/${j.id}/"` : ask ? `data-do="hold" data-id="${j.id}"` : ""}><strong>${esc(j.title || j.url)}</strong><small>${ok ? DONE(j) : ask ? (j.rallies ? `長影片，<span class="n">${j.rallies}</span> 個回合可以選` : "長影片，還沒選要分析哪一段") : wait ? "排隊中" : esc(j.message)}</small><small>${j.parent ? `影片 ${mmss(j.start)}，` : ""}${when(j.created)}</small></${tag}><button class="x" data-do="delete" data-id="${j.id}" aria-label="刪除"><svg viewBox="0 0 20 20"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></button></div>`;
   }).join(""); if (html !== keep) { keep = html; $("#list").innerHTML = html; } $("#past").hidden = !rest.length; $("#tips").hidden = rest.length > 2;
   timer = setTimeout(refresh, document.hidden ? 5000 : live.length ? 1200 : 8000);
 }
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-do]"); if (!b) return; const { do: act, id } = b.dataset;
+  const b = e.target.closest("[data-do]"); if (!b) return; const { do: act, id } = b.dataset; if (act === "hold") return void hold(id);
   if (act === "delete" && !b.dataset.sure) { b.dataset.sure = 1; const was = b.innerHTML; b.textContent = "刪除？"; b.style.color = "#ffb3a6"; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.innerHTML = was; b.style.color = ""; } }, 3000); return; }
-  if (act === "delete") watching.delete(id); b.disabled = true; try { await api(`/api/jobs/${id}/${act}`, {}); } catch (x) { fail(x); } keep = ""; $("#now").dataset.s = ""; refresh();
+  if (act === "delete") watching.delete(id), held?.id === id && release(); b.disabled = true; try { await api(`/api/jobs/${id}/${act}`, {}); } catch (x) { fail(x); } keep = ""; $("#now").dataset.s = ""; refresh();
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-refresh();
+await refresh(); if (/^#[\w-]+$/.test(location.hash)) hold(location.hash.slice(1), true); // 從回放頁按「返回」
 
 // ---- 首頁動畫：一段真的由影片還原出來的來回
 (() => {

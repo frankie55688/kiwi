@@ -58,8 +58,8 @@ fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT, { recursive:
 const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy = (from, to = path.basename(from)) => fs.copyFileSync(from, path.join(OUT, to));
 
 // 1. 我們自己的程式
-for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "picker.js", "store.js", "coach.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
-for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2"]) copy(path.join(APP, "web", f));
+for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "store.js", "coach.js", "engine.js", "film.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
+for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2", "picker.js"]) copy(path.join(APP, "web", f)); // 和電腦版的網頁共用
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
 if (arg("demo")) { const d = JSON.parse(fs.readFileSync(arg("demo"))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段
 for (const f of ["cvlite.mjs", "cvlite.wasm"]) copy(path.join(CV, f));
@@ -78,7 +78,7 @@ for (const name of ["person", "pose"]) {
 
 // 3. Python：實際跑一次分析，看用到哪些模組
 const wheel = unzip(await source("numpy")), std = unzip(path.join(pyodide, "python_stdlib.zip")), files = { "browser.py": fs.readFileSync(path.join(HERE, "browser.py")), "cv2.py": fs.readFileSync(path.join(HERE, "cv2.py")), "fast.py": fs.readFileSync(path.join(HERE, "fast.py")) };
-for (const f of fs.readdirSync(APP).filter((f) => f.endsWith(".py") && !["__main__.py", "serve.py", "fetch.py", "viewer.py"].includes(f))) files["pickleball_analyzer/" + f] = fs.readFileSync(path.join(APP, f));
+for (const f of fs.readdirSync(APP).filter((f) => f.endsWith(".py") && !["__main__.py", "serve.py", "fetch.py", "intake.py", "viewer.py"].includes(f))) files["pickleball_analyzer/" + f] = fs.readFileSync(path.join(APP, f));
 const { loadPyodide } = await import(path.join(pyodide, "pyodide.mjs"));
 const py = await loadPyodide();
 const write = (root, all) => { for (const [f, b] of Object.entries(all)) { py.FS.mkdirTree(path.posix.dirname(root + f)); py.FS.writeFile(root + f, new Uint8Array(b)); } };

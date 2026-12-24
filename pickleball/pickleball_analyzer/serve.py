@@ -3,6 +3,8 @@
   python -m pickleball_analyzer serve          # 只有這台電腦能開
   python -m pickleball_analyzer serve --lan    # 同一個 Wi-Fi 的手機也能開（掃終端機裡的 QR code）
 
+長影片（整場比賽）先聽擊球聲列出每個回合，在網頁上點一個，才分析（貼連結的話也才下載）那一段。
+
 只用標準函式庫。每支影片在獨立的行程裡分析：可以隨時取消，出錯也不會影響網頁。結果都留在自己的電腦上。
 """
 from __future__ import annotations
@@ -26,11 +28,13 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .fetch import FetchError, fetch, is_link, parse_time
+from .fetch import is_link, parse_time
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
 VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpg", ".mpeg", ".ts", ".3gp")
 SPAN = {"download": (0.0, 0.12), "track": (0.12, 0.5), "pose": (0.5, 0.84), "decode": (0.84, 0.99), "done": (1.0, 1.0)}  # 各階段佔整體進度
+SPAN_LONG = {"download": (0.0, 0.7), "listen": (0.7, 1.0)}  # 長影片：先找回合
+STILLS = threading.Semaphore(4)  # 同時最多從影片抓幾張圖
 MARK = "@@progress "  # 分析行程印出進度時的行首
 
 
@@ -44,7 +48,7 @@ class Job:
     start: float | None = None  # 要分析原影片的哪一段（秒）
     end: float | None = None
     cut: list | None = None  # 從連結下載回來的檔案裡，要分析的是哪一段
-    state: str = "queued"  # queued | running | done | error | canceled
+    state: str = "queued"  # queued | running | choose（長影片：等人選要分析哪一段）| done | error | canceled
     stage: str = ""
     progress: float = 0.0
     message: str = ""
@@ -53,6 +57,12 @@ class Job:
     ended: float | None = None
     result: dict | None = None
     previews: int = 0
+    parent: str = ""  # 這是從哪一支長影片裡選出來的
+    length: float = 0.0  # 長影片有幾秒；0 = 不必先找回合
+    rallies: list | None = None  # 長影片裡找到的回合，見 rallies.Ear.rallies()
+    deaf: str = ""  # 為什麼聽不到："silent" | "ffmpeg"
+    at: float | None = None  # 連結指定從第幾秒開始
+    full: bool = True  # file 就是最好的畫質；False：只是找回合用的小檔
 
 
 class Jobs:
@@ -102,6 +112,23 @@ class Jobs:
         self.set(job, state="queued", stage="", progress=0.0, message="", result=None, began=None, ended=None, previews=0)
         self.todo.put(job.id)
 
+    def pick(self, job: Job, start: float, end: float) -> Job:
+        """分析長影片裡的一段。同一段已經有了，就不再算一次。"""
+        with self.lock:
+            for j in self.jobs.values():
+                if j.parent == job.id and abs(j.start - start) < 0.5 and abs(j.end - end) < 0.5 and j.state not in ("error", "canceled"):
+                    return j
+        part = self.new(title=job.title, source=job.source, url=job.url, start=start, end=end, parent=job.id)
+        if job.full and job.file:  # 手上的檔案就能分析：共用同一個檔案，不佔兩倍空間
+            here, name = self.path(job.id, job.file), "video" + os.path.splitext(job.file)[1]
+            try:
+                os.link(here, self.path(part.id, name))
+            except OSError:  # 有些檔案系統不支援
+                shutil.copy2(here, self.path(part.id, name))
+            self.set(part, file=name)
+        self.start(part)
+        return part
+
     def view(self, job: Job) -> dict:
         with self.lock:
             d = asdict(job)
@@ -112,7 +139,12 @@ class Jobs:
     def listing(self) -> list[dict]:
         with self.lock:
             jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
-        return [self.view(j) for j in jobs[:60]]
+        out = [self.view(j) for j in jobs[:100]]
+        for d in out:  # 清單會一直重新整理：回合只說有幾個，要看再問那一筆
+            long = max(d["rallies"] or [], key=lambda r: r["hits"], default=None)
+            d["still"] = (long["first"] + long["last"]) / 2 if long else d["length"] / 2  # 代表圖用第幾秒的畫面
+            d["rallies"] = None if d["rallies"] is None else len(d["rallies"])
+        return out
 
     def cancel(self, job: Job):
         with self.lock:
@@ -135,11 +167,9 @@ class Jobs:
             job = self.jobs.get(self.todo.get())
             if job is None or job.state != "queued":
                 continue
-            self.set(job, state="running", began=time.time(), stage="download" if job.source == "link" else "track")
+            self.set(job, state="running", began=time.time(), stage="")
             try:
                 self._run(job)
-            except FetchError as e:
-                self._fail(job, str(e))
             except Exception as e:  # noqa: BLE001 — 背景執行緒不能死掉
                 self._fail(job, f"分析失敗：{e}")
 
@@ -149,33 +179,32 @@ class Jobs:
 
     def _run(self, job: Job):
         folder = self.path(job.id)
-        if job.source == "link" and not job.file:
-            def tell(f):
-                if job.state == "canceled":
-                    raise FetchError("已取消")
-                self._progress(job, "download", f)
-
-            clip = fetch(job.url, os.path.join(folder, "video"), job.start, job.end, cookies=self.cookies, progress=tell)
-            self.set(job, title=job.title or clip.title, file=os.path.relpath(clip.path, folder), cut=[clip.start, clip.end])
-        if job.state == "canceled":
-            return
-        start, end = job.cut or (job.start or 0.0, job.end)
-        cmd = [sys.executable, "-m", "pickleball_analyzer", "analyze", os.path.join(folder, job.file), "-o", folder, "--title", job.title or "匹克球回放",
-               "--progress", "--start", str(start)] + (["--end", str(end)] if end is not None else [])
+        start, end = job.cut or (job.start, job.end)
+        cmd = [sys.executable, "-m", "pickleball_analyzer", "analyze", os.path.join(folder, job.file) if job.file else job.url, "-o", folder, "--progress"]
+        cmd += [f"--title={job.title}"] if job.title else []
+        cmd += [f"--start={start}"] if start is not None else []
+        cmd += [f"--end={end}"] if end is not None else ["--ask"]  # 沒說到哪裡為止：太長的話先列出回合來問
+        cmd += ["--cookies", self.cookies] if self.cookies and not job.file else []
         flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join([os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.environ.get("PYTHONPATH", "")])}
         with self.lock:
-            if job.state == "canceled":
+            if job.state != "running":
                 return
             p = self.process[job.id] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", env=env, **flags)
-        tail = []
+        tail, ask = [], None
         for line in p.stdout:
             if line.startswith(MARK):
                 d = json.loads(line[len(MARK):])
                 if "preview" in d:
                     self.set(job, previews=int(d["preview"]))
-                else:
+                elif "stage" in d:
                     self._progress(job, d["stage"], d["f"])
+                elif "long" in d:
+                    self.set(job, title=job.title or d["title"], length=d["long"] or 1.0)
+                elif "file" in d:
+                    self.set(job, title=job.title or d["title"], file=os.path.relpath(d["file"], folder), cut=d["cut"], length=0.0)
+                else:
+                    ask = d["choose"]
             else:
                 tail = (tail + [line.rstrip()])[-60:]
         code = p.wait()
@@ -187,11 +216,15 @@ class Jobs:
             return
         if code:
             return self._fail(job, _reason(tail))
+        if ask:
+            return self.set(job, state="choose", progress=1.0, stage="", ended=time.time(), file=os.path.relpath(ask["file"], folder), **{k: ask[k] for k in ("full", "length", "rallies", "deaf", "at")})
         with open(os.path.join(folder, "replay.json"), encoding="utf-8") as f:
             self.set(job, state="done", progress=1.0, stage="done", ended=time.time(), result=brief(json.load(f)))
 
     def _progress(self, job: Job, stage: str, f: float):
-        a, b = SPAN.get(stage, (0.0, 0.0))
+        a, b = (SPAN_LONG if job.length else SPAN).get(stage, (0.0, 0.0))
+        if stage == "listen" and job.source == "file":
+            a = 0.0
         if job.state == "running":
             self.set(job, save=stage != job.stage, stage=stage, progress=round(a + (b - a) * min(max(f, 0.0), 1.0), 4))
 
@@ -282,7 +315,8 @@ class Handler(BaseHTTPRequestHandler):
                 code = 206
             kind = mimetypes.guess_type(path)[0] or "application/octet-stream"
             self.send_response(code)
-            self.send_header("Content-Type", {"text/html": "text/html; charset=utf-8", "text/csv": "text/csv; charset=utf-8", "video/quicktime": "video/mp4"}.get(kind, kind))
+            kind = "text/javascript" if path.endswith(".js") else kind  # Windows 常把 .js 登記成別的類型
+            self.send_header("Content-Type", {"text/html": "text/html; charset=utf-8", "text/javascript": "text/javascript; charset=utf-8", "text/csv": "text/csv; charset=utf-8", "video/quicktime": "video/mp4"}.get(kind, kind))
             self.send_header("Content-Length", str(b - a + 1))
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -334,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(url.path)
         if path == "/":
             return self._file(os.path.join(WEB, "app.html"))
+        if path == "/static/picker.js":
+            return self._file(os.path.join(WEB, "picker.js"))
         if m := re.fullmatch(r"/static/([\w.-]+)", path):
             return self._file(os.path.join(WEB, m[1]), cache=True) if m[1] in ("icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2") else self._error(404, "找不到")
         if path == "/api/jobs":
@@ -351,6 +387,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._replay(job)
             if name == "video":
                 return self._file(self.jobs.path(job.id, job.file)) if job.file else self._error(404, "沒有影片")
+            if m := re.fullmatch(r"at-(\d+)\.jpg", name):
+                return self._still(job, int(m[1]) / 1000, parse_qs(url.query).get("h", ["160"])[0])
             if name in ("replay.json", "shots.csv"):
                 return self._file(self.jobs.path(job.id, name), download=f"{job.id}-{name}")
             if re.fullmatch(r"preview\d+\.jpg", name):
@@ -358,6 +396,17 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "找不到這個頁面")
 
     do_HEAD = do_GET
+
+    def _still(self, job: Job, t: float, height: str):
+        """影片第 t 秒的畫面。用 ffmpeg 抓，瀏覽器播不了的格式也看得到。"""
+        tool = shutil.which("ffmpeg")
+        if not tool or not job.file:
+            return self._error(404, "沒有圖片")
+        h = min(max(int(height) if height.isdigit() else 160, 60), 720)
+        with STILLS:
+            got = subprocess.run([tool, "-v", "error", "-nostdin", "-ss", f"{t:.3f}", "-i", self.jobs.path(job.id, job.file), "-frames:v", "1", "-vf", f"scale=-2:{h // 2 * 2}", "-q:v", "4", "-f", "mjpeg", "-"],
+                                 capture_output=True, check=False).stdout
+        return self._send(200, got, "image/jpeg", Cache_Control="max-age=86400") if got else self._error(404, "沒有圖片")
 
     def _replay(self, job: Job):
         from .viewer import render_viewer
@@ -367,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = json.load(f)
         except OSError:
             return self._error(404, "這支影片還沒有分析完")
-        self._send(200, render_viewer(result, video="video" if job.file else None, back="/").encode(), "text/html; charset=utf-8")
+        self._send(200, render_viewer(result, video="video" if job.file else None, back=f"/#{job.parent}" if job.parent in self.jobs.jobs else "/").encode(), "text/html; charset=utf-8")
 
     def do_POST(self):
         url = urlparse(self.path)
@@ -397,10 +446,18 @@ class Handler(BaseHTTPRequestHandler):
             job = self.jobs.new(title="", source="link", url=link, start=start, end=end)
             self.jobs.start(job)
             return self._json(self.jobs.view(job), 201)
-        if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry)", path):
+        if m := re.fullmatch(r"/api/jobs/([\w-]+)/(cancel|delete|retry|pick)", path):
             job = self.jobs.jobs.get(m[1])
             if job is None:
                 return self._error(404, "這筆紀錄已經不在了")
+            if m[2] == "pick":
+                try:
+                    start, end = _span(data.get("start"), data.get("end"))
+                except ValueError as e:
+                    return self._error(400, str(e))
+                if job.state != "choose" or start is None or end is None or start >= job.length:
+                    return self._error(400, "請先選一段要分析的範圍")
+                return self._json(self.jobs.view(self.jobs.pick(job, start, min(end, job.length))), 201)
             if m[2] == "retry" and job.state in ("error", "canceled"):
                 self.jobs.start(job)
             elif m[2] != "retry":
@@ -483,19 +540,27 @@ def access_key(folder: str) -> str:
     return key
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """瀏覽器中途不要了（換頁、換一張圖）很平常，不必印出來。"""
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            super().handle_error(request, client_address)
+
+
 def serve(folder: str = "replays", port: int = 8000, lan: bool = False, cookies: str | None = None, open_browser: bool = True):
     jobs = Jobs(folder, cookies)
     handler = type("BoundHandler", (Handler,), {"jobs": jobs, "key": access_key(jobs.root) if lan else None})
     server = None
     for p in range(port, port + 20):
         try:
-            server = ThreadingHTTPServer(("0.0.0.0" if lan else "127.0.0.1", p), handler)
+            server = Server(("0.0.0.0" if lan else "127.0.0.1", p), handler)
             break
         except OSError:
             continue
     if server is None:
         sys.exit(f"{port}–{port + 19} 的連接埠都被佔用了，請用 --port 換一個。")
-    server.daemon_threads = True
     port, query = server.server_address[1], f"/?k={handler.key}" if lan else "/"
     here = f"http://127.0.0.1:{port}{query}"
     print(f"\n  匹克球分析已啟動：{here}\n  結果存放在：{os.path.abspath(folder)}")

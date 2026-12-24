@@ -1,6 +1,6 @@
 """從影片連結下載要分析的片段：YouTube、Instagram、TikTok、X、Google Drive、直接的 .mp4 連結……（透過 yt-dlp）。
 
-只抓畫面、不抓聲音；可以只抓其中一段（整場比賽常常超過一小時，分析一兩個回合不需要全部下載）。
+可以只抓其中一段（整場比賽常常超過一小時，分析一兩個回合不需要全部下載）；還不知道要哪一段時，先抓一份小的來找回合。
 請只分析你有權使用的影片。
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socket
+import threading
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
@@ -43,6 +44,7 @@ class Clip:
     offset: float  # 檔案的第 0 秒是原影片的第幾秒
     start: float = 0.0  # 要分析檔案裡的哪一段（秒）
     end: float | None = None
+    full: bool = True  # 這就是最好的畫質；False：只夠用來找回合
 
 
 def is_link(text: str) -> bool:
@@ -112,72 +114,137 @@ def explain(error: Exception | str) -> str:
     return "下載失敗：" + re.sub(r"\s+", " ", re.sub(r"\x1b\[[0-9;]*m|ERROR:\s*", "", text))[:200]
 
 
+class _Site:
+    """一個連結：先問資料，再下載。錯誤統一變成 FetchError。"""
+
+    PICTURE = "bv*[vcodec!^=av01]/b[vcodec!^=av01]/bv*/b"  # AV1 很多環境解不開，盡量避開
+    WITH_SOUND = "bv*[vcodec!^=av01]+ba/bv*[vcodec!^=av01]/bv*+ba/bv*/b"  # 畫面和聲音常常是分開的兩個檔案，要有 ffmpeg 才能合起來
+
+    def __init__(self, url: str, cookies: str | None = None):
+        try:
+            import yt_dlp
+        except ImportError as e:
+            raise FetchError('貼連結需要 yt-dlp：pip install "yt-dlp[default]"', str(e)) from e
+        self.lib, self.url, self.info = yt_dlp, url.strip(), None
+        if not is_link(self.url) or not _public(self.url):
+            raise FetchError("這不是可以下載的影片連結。")
+        self.tool = shutil.which("ffmpeg")
+        self.opts = {
+            "format": self.WITH_SOUND if self.tool else self.PICTURE, "merge_output_format": "mp4/mkv", "outtmpl": "%(id).80s.%(ext)s",
+            "restrictfilenames": True, "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True, "logger": _Quiet(),
+            "retries": 3, "socket_timeout": 20, "cachedir": False, "js_runtimes": {"deno": {}, "node": {}}, **({"cookiefile": cookies} if cookies else {}),
+        }
+
+    def ask(self, sort: list[str], download: bool = False, folder: str = "", **more) -> dict:
+        try:
+            with self.lib.YoutubeDL({**self.opts, "format_sort": sort, **({"outtmpl": os.path.join(folder, self.opts["outtmpl"])} if folder else {}), **more}) as ydl:
+                info = ydl.extract_info(self.url, download=download)
+        except FetchError:
+            raise
+        except Exception as e:  # yt-dlp 的錯誤種類很多，統一翻成看得懂的說明
+            raise FetchError(explain(e), str(e)) from e
+        return next(iter(info["entries"])) if info.get("entries") else info
+
+    def about(self) -> dict:
+        self.info = self.info or self.ask(best(1080))
+        return self.info
+
+    def save(self, folder: str, sort: list[str], span: tuple[float, float | None] | None, progress=None) -> tuple[str, dict]:
+        """下載（或只下載 span 那一段）到 folder。"""
+        os.makedirs(folder, exist_ok=True)
+        before, more = set(glob.glob(os.path.join(folder, "*"))), {}
+        if span:
+            from yt_dlp.utils import download_range_func
+
+            more["download_ranges"] = download_range_func(None, [(span[0], span[1] if span[1] is not None else float("inf"))])
+        with _Meter(self, folder, before, sort, span, progress) as meter:
+            done = self.ask(sort, True, folder, progress_hooks=[meter.hook], **more)
+        got = [d.get("filepath") for d in done.get("requested_downloads") or [] if d.get("filepath")]
+        got = got or [p for p in glob.glob(os.path.join(folder, "*")) if p not in before]
+        if not got or not os.path.getsize(got[0]):
+            raise FetchError("下載完成但沒有拿到影片檔。")
+        if progress:
+            progress(1.0)
+        return got[0], done
+
+
+class _Meter:
+    """下載到哪裡了。畫面和聲音是兩個檔案；只抓一段時由 ffmpeg 直接存檔，問不到進度。所以一律看檔案長多大了。"""
+
+    def __init__(self, site: _Site, folder: str, before: set, sort: list[str], span, progress):
+        self.folder, self.before, self.tell, self.total, self.stop, self.top = folder, before, progress, 0.0, threading.Event(), 0.0
+        self.side = threading.Thread(target=self._watch, daemon=True)
+        if progress:
+            info = site.ask(sort)
+            length = info.get("duration") or 0
+            size = [f.get("filesize") or f.get("filesize_approx") or 125 * (f.get("tbr") or 0) * length for f in info.get("requested_formats") or [info]]
+            part = ((span[1] if span[1] is not None else length) - span[0]) / length if span and length else 1.0
+            self.total = sum(size) * part if all(size) else 0.0
+            self.side.start()
+
+    def hook(self, d: dict):
+        if not self.total and d.get("status") == "downloading":  # 事先問不到大小的：下載時才知道
+            self.total = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+
+    def _watch(self):
+        while not self.stop.wait(0.4):
+            size = 0
+            for p in glob.glob(os.path.join(self.folder, "*")):
+                try:
+                    size += 0 if p in self.before else os.path.getsize(p)
+                except OSError:  # 剛好被改名
+                    pass
+            if self.total and (f := min(0.99, size / self.total)) > self.top:
+                self.top = f
+                self.tell(f)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        if self.side.is_alive():
+            self.side.join()
+
+
+def best(height: int) -> list[str]:
+    """畫質優先、幀率其次：球很小又很快。"""
+    return [f"res:{height}", "fps", "vcodec:h264", "acodec:aac", "br"]
+
+
+def about(url: str, cookies: str | None = None) -> dict:
+    """先不下載，只問影片的標題、長度（秒；有些網站不說）。"""
+    info = _Site(url, cookies).about()
+    return {"title": str(info.get("title") or ""), "length": info.get("duration")}
+
+
+def sketch(url: str, out_dir: str, cookies: str | None = None, progress=None) -> Clip:
+    """整支影片的小檔：360p 的畫面加聲音，用來找出每個回合在哪裡。網站只有一種畫質時，就是那一份。"""
+    site = _Site(url, cookies)
+    path, done = site.save(out_dir, ["res:360", "vcodec:h264", "acodec:aac"], None, progress)
+    tall = lambda info: max([f.get("height") or 0 for f in info.get("requested_formats") or [info]])
+    return Clip(path, str(done.get("title") or os.path.basename(path)), site.url, 0.0, full=tall(done) >= tall(site.about()))
+
+
 def fetch(url: str, out_dir: str, start: float | None = None, end: float | None = None, max_seconds: float | None = None,
           max_height: int = 1080, cookies: str | None = None, progress=None) -> Clip:
     """下載影片（或其中 start..end 秒）。max_seconds：太長時只取開頭這麼多秒。"""
-    try:
-        import yt_dlp
-        from yt_dlp.utils import download_range_func
-    except ImportError as e:
-        raise FetchError('貼連結需要 yt-dlp：pip install "yt-dlp[default]"', str(e)) from e
-    url = url.strip()
-    if not is_link(url) or not _public(url):
-        raise FetchError("這不是可以下載的影片連結。")
-    start = link_start(url) if start is None else start
-    os.makedirs(out_dir, exist_ok=True)
-    before = set(glob.glob(os.path.join(out_dir, "*")))
-
-    def hook(d):
-        if progress and d.get("status") == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate")
-            progress(min(0.99, d.get("downloaded_bytes", 0) / total) if total else 0.0)
-
-    opts = {
-        # 畫質優先、幀率其次：球很小又很快。AV1 很多環境解不開，盡量避開
-        "format": "bv*[vcodec!^=av01]/b[vcodec!^=av01]/bv*/b",
-        "format_sort": [f"res:{max_height}", "fps", "vcodec:h264", "br"],
-        "outtmpl": os.path.join(out_dir, "%(id).80s.%(ext)s"),
-        "restrictfilenames": True, "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True, "logger": _Quiet(),
-        "progress_hooks": [hook], "retries": 3, "socket_timeout": 20, "cachedir": False,
-        "js_runtimes": {"deno": {}, "node": {}},
-    }
-    if cookies:
-        opts["cookiefile"] = cookies
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        if info.get("entries"):
-            info = next(iter(info["entries"]))
-        length = info.get("duration")
-        if length and start >= length:
-            raise FetchError(f"起點超過影片長度（影片只有 {length:.0f} 秒）。")
-        stop = end if end is not None else length
-        if max_seconds and (stop is None or stop - start > max_seconds):
-            stop = start + max_seconds
-        cut = start > 0 or (stop is not None and (not length or stop < length - 1))
-        done = None
-        if cut and shutil.which("ffmpeg"):  # 只抓需要的那一段；從前一個關鍵幀開始，所以檔案會稍微早一點開始
-            part = dict(opts, download_ranges=download_range_func(None, [(start, stop if stop is not None else float("inf"))]))
-            try:
-                with yt_dlp.YoutubeDL(part) as ydl:
-                    done, cut = ydl.extract_info(url, download=True), False
-            except yt_dlp.utils.DownloadError as e:
-                if "ffmpeg" not in str(e):
-                    raise
-        if done is None:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                done = ydl.extract_info(url, download=True)
-        if done.get("entries"):
-            done = next(iter(done["entries"]))
-    except FetchError:
-        raise
-    except Exception as e:  # yt-dlp 的錯誤種類很多，統一翻成看得懂的說明
-        raise FetchError(explain(e), str(e)) from e
-    got = [d.get("filepath") for d in done.get("requested_downloads") or [] if d.get("filepath")]
-    got = got or [p for p in glob.glob(os.path.join(out_dir, "*")) if p not in before]
-    if not got or not os.path.getsize(got[0]):
-        raise FetchError("下載完成但沒有拿到影片檔。")
-    if progress:
-        progress(1.0)
-    title = str(done.get("title") or os.path.basename(got[0]))
-    return Clip(got[0], title, url, 0.0, start, stop) if cut else Clip(got[0], title, url, start)
+    site = _Site(url, cookies)
+    start = link_start(site.url) if start is None else start
+    length = site.about().get("duration")
+    if length and start >= length:
+        raise FetchError(f"起點超過影片長度（影片只有 {length:.0f} 秒）。")
+    stop = end if end is not None else length
+    if max_seconds and (stop is None or stop - start > max_seconds):
+        stop = start + max_seconds
+    cut = start > 0 or (stop is not None and (not length or stop < length - 1))
+    if cut and site.tool:  # 只抓需要的那一段；從前一個關鍵幀開始，所以檔案會稍微早一點開始
+        try:
+            path, done = site.save(out_dir, best(max_height), (start, stop), progress)
+            return Clip(path, str(done.get("title") or os.path.basename(path)), site.url, start)
+        except FetchError as e:
+            if "ffmpeg" not in e.detail:
+                raise
+    path, done = site.save(out_dir, best(max_height), None, progress)
+    title = str(done.get("title") or os.path.basename(path))
+    return Clip(path, title, site.url, 0.0, start, stop) if cut else Clip(path, title, site.url, start)
