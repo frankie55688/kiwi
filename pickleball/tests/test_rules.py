@@ -1,6 +1,7 @@
 """規則：發球、雙彈跳、廚房截擊、界外、掛網、比分。"""
 import pytest
 
+from pickleball_analyzer import analytics
 from pickleball_analyzer.analytics import judge, score_match
 
 
