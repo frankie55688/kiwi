@@ -116,7 +116,8 @@ def _vote(cost: np.ndarray, n: int, usual: float = 0.75) -> np.ndarray:
 def same_end(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma: np.ndarray, reach: float = 0.3) -> dict[tuple[int, int], float]:
     """球的飛行支不支持各機位現在的方向？{(i, j): 對數勝算}，正 = 現在這樣就對，負 = 其中一台要轉 180 度。
 
-    每次切換都用兩種方向、各種延遲去試，比較最合理的那一個。"""
+    每次切換都用兩種方向、各種延遲去試，比較最合理的那一個。切換的瞬間剛好落地或擊球時，放反的方向也可能碰巧說得通
+    （模擬的比賽裡 50 次大約 1 次），所以一次切換最多只給 4，要有別的線索一起支持才算有把握。"""
     out, step, far = {}, max(1.0, round(fps / 30)), round(reach * fps)
     for c in np.where((cam[1:] != cam[:-1]) & (cam[1:] >= 0) & (cam[:-1] >= 0))[0] + 1:
         a, b = _one_flight(traj, cam, sigma[np.maximum(cam, 0)], c, fps)
@@ -133,7 +134,7 @@ def same_end(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float, sigma
                 cost.update({q: _joint_cost(cams, traj[fr], cam[fr], np.r_[a, b - q].astype(float), sigma, fps) for q in (d - h, d + h)})
             low.append(_vote(np.float64(min(cost.values())), len(fr), 3.0))
         key = min(i, j), max(i, j)
-        out[key] = out.get(key, 0.0) + float(np.clip(low[1] - low[0], -12, 12))
+        out[key] = out.get(key, 0.0) + float(np.clip(low[1] - low[0], -4, 4))
     return out
 
 

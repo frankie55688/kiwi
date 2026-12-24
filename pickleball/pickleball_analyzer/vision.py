@@ -44,6 +44,8 @@ class Tracks:
     detector: str = ""
     kps: dict = field(repr=False, default_factory=dict)  # 球員 → {幀: COCO 17 個關鍵點}
     skeletons: dict | None = field(repr=False, default=None)  # 球員 → pose.RawPose；None = 還沒跑
+    late: dict = field(repr=False, default_factory=dict)  # 決定機位方向時順便量到的時間差：{(i, j): 機位 j 比 i 慢幾幀}
+    placed: list = field(repr=False, default_factory=list)  # 各機位的方向有沒有把握
 
     def __post_init__(self):
         if self.cam is None:
@@ -276,7 +278,7 @@ def detect(info: video.VideoInfo, scene: Scene, detector: str = "auto", workers:
 
 
 def _settle(people: dict, ball: np.ndarray, cam: np.ndarray, cameras: list[Camera], fps: float, known: list | None = None, workers: int | None = None):
-    """統一各機位的方向（球場轉 180 度長得一樣，單看一台分不出來），再認出每位球員 → (各機位的校正, 球員的 ID, 補齊的每一幀)。
+    """統一各機位的方向（球場轉 180 度長得一樣，單看一台分不出來），再認出每位球員 → (各機位的校正, 球員的 ID, 補齊的每一幀, 順便量到的時間差, 各機位有沒有把握)。
 
     依序看：切換前後球員站的位置、球的飛行、同一支影片的其他片段；還是沒把握，就把兩種方向各自連同擊球完整解碼一次來比較。"""
     def assign(flip):
@@ -285,27 +287,31 @@ def _settle(people: dict, ball: np.ndarray, cam: np.ndarray, cameras: list[Camer
         return courts, found, {p: fill(t, len(cam), fps, cam) for p, t in found.items()}
 
     if len(cameras) < 2:
-        return assign([False])
+        return *assign([False]), {}, [True]
     flat, P = np.full_like(ball, np.nan), np.stack([c.P for c in cameras])
     for k, c in enumerate(cameras):
         flat[cam == k] = c.court.undistort(ball[cam == k])
     sigma, hints = noise_by_camera(flat, cam, len(P)), sync.layout(known, [c.center for c in cameras])
     for key, v in sync.same_end(P, flat, cam, fps, sigma).items():
         hints[key] = hints.get(key, 0.0) + v
-    flip, sure = orient(people, cam, [c.court for c in cameras], fps, hints)
+    (flip, sure), late = orient(people, cam, [c.court for c in cameras], fps, hints), {}
     for k in np.argsort(sure):
         if sure[k] >= sync.SURE:
             break
         near = [i for i in range(len(P)) if i != k and np.any((cam[1:] == k) & (cam[:-1] == i) | (cam[1:] == i) & (cam[:-1] == k))]
-        cost = []
+        cost, found = [], []
         for way in (flip, [f != (i == k) for i, f in enumerate(flip)]):
             feet = {p: xy for p, (xy, _) in assign(way)[2].items()}
             cams = np.stack([p @ sync.TURN if f else p for p, f in zip(P, way)])
-            got = [sync.by_play(cams, flat, cam, feet, fps, sigma, min(i, k), max(i, k), workers=workers) for i in near]
-            cost.append(sum(g[2] for g in got if g))
-        if cost[1] - cost[0] + (sure[k] if np.isfinite(sure[k]) else 0.0) < 0:
-            flip[k] = not flip[k]
-    return assign(flip)
+            got = {key: g for i in near if (g := sync.by_play(cams, flat, cam, feet, fps, sigma, *(key := (min(i, k), max(i, k))), workers=workers))}
+            cost.append(sum(g[2] for g in got.values()))
+            found.append({key: g[0] for key, g in got.items() if g[1] >= sync.SURE})
+        gain = cost[1] - cost[0] + sure[k] if np.isfinite(cost).all() else sure[k]
+        if gain < 0:
+            flip[k], found = not flip[k], found[1:]
+        sure[k] = abs(gain)
+        late.update(found[0])
+    return *assign(flip), late, [bool(s >= sync.SURE) for s in sure]
 
 
 def assemble(raw: Raw, scene: Scene, debug: dict | None = None, known: list | None = None, workers: int | None = None) -> Tracks:
@@ -348,7 +354,7 @@ def assemble(raw: Raw, scene: Scene, debug: dict | None = None, known: list | No
     ball = np.full((n, 2), np.nan)
     ok = pick >= 0
     ball[ok] = [balls[g][pick[g], :2] for g in np.where(ok)[0]]
-    courts, found, filled = _settle(raw.people, ball, cam, [v.cal.camera for v in scene.views], fps, known, workers)
+    courts, found, filled, late, placed = _settle(raw.people, ball, cam, [v.cal.camera for v in scene.views], fps, known, workers)
     return Tracks(fps, n, raw.size, ball, {p: a for p, (a, _) in filled.items()}, {p: b for p, (_, b) in filled.items()},
                   missing, cam, courts, raw.moves, colors, raw.detector,
-                  {p: {f: o[3] for f, o in t.items() if o[3] is not None} for p, t in found.items()})
+                  {p: {f: o[3] for f, o in t.items() if o[3] is not None} for p, t in found.items()}, late=late, placed=placed)

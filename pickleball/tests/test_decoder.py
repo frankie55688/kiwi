@@ -8,7 +8,7 @@ from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
 from pickleball_analyzer.players import Detection, orient, turned
-from pickleball_analyzer.sync import SURE, estimate_delays, layout, recall, remember, same_end
+from pickleball_analyzer.sync import estimate_delays, layout, recall, remember, same_end
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 from test_sound import recording, strength
 
@@ -125,7 +125,7 @@ def test_second_camera_is_not_placed_backwards():
         assert abs(orient(people, cam, [c.court for c in views], fps)[1][1]) < 1  # 只看球員：分不出來
         odds = same_end(np.stack([c.P for c in views]), d["traj"], cam, fps, noise_by_camera(d["traj"], cam, 2))
         flip, sure = orient(people, cam, [c.court for c in views], fps, odds)
-        assert flip == [False, wrong] and sure[1] > SURE
+        assert flip == [False, wrong] and sure[1] > 3.5  # 一次切換最多給 4
 
 
 def test_earlier_rallies_tell_where_the_cameras_stand():
