@@ -1,6 +1,6 @@
-// 疊在原影片上的圖：腳下光圈、頭上號碼、開場的球場線掃描，以及精彩球定格時「3D 世界從擊球點擴散開來」的時間安排。
+// 疊在原影片上的圖：骨架、腳下光圈、頭上號碼、開場的球場線掃描，以及精彩球定格時「3D 世界從擊球點擴散開來」的時間安排。
 import * as THREE from "three";
-import { FT, clamp, smooth } from "./replay.js";
+import { FT, NJ, clamp, smooth } from "./replay.js";
 
 const V3 = THREE.Vector3;
 const flat = (w, h, frag, uniforms) => {
@@ -18,6 +18,37 @@ function badge(n, color) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, depthWrite: false, transparent: true, toneMapped: false })); s.center.set(0.5, 0.17); s.renderOrder = 8; return s;
 }
 
+// 骨架的線和關節（編號見 replay.js）；ARM：拿球拍的那隻手是哪幾條線
+const LINKS = [[3, 4], [11, 12], [3, 11], [4, 12], [3, 5], [5, 7], [7, 9], [4, 6], [6, 8], [8, 10], [11, 13], [13, 15], [15, 19], [12, 14], [14, 16], [16, 20]], ARM = { l: [4, 5, 6], r: [7, 8, 9] }, DOTS = [3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16], PARTS = [...LINKS, ...DOTS.map((j) => [j, j])];
+
+/** 四個人的骨架，線的粗細用像素算。只畫影片裡真的量到的骨架，沒有就不畫 */
+class Bones {
+  constructor(replay, players, colors) {
+    const n = players.length * PARTS.length, g = new THREE.BufferGeometry(), idx = []; Object.assign(this, { R: replay, players, raw: new Float32Array(NJ * 3) }); const make = (size) => new Float32Array(n * 4 * size), corner = make(2), dot = make(1), col = make(3), c = new THREE.Color();
+    players.forEach((p, i) => { c.set(colors[p.info.team]); PARTS.forEach((_, k) => { const q = i * PARTS.length + k, v = 4 * q; idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2); [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach((e, j) => { corner.set(e, 2 * (v + j)); dot[v + j] = +(k >= LINKS.length); col.set([c.r, c.g, c.b], 3 * (v + j)); }); }); });
+    this.a = make(3); this.b = make(3); this.look = make(3); for (const [k, v, size] of [["position", this.a, 3], ["aOther", this.b, 3], ["aLook", this.look, 3], ["aCorner", corner, 2], ["aDot", dot, 1], ["aCol", col, 3]]) g.setAttribute(k, new THREE.BufferAttribute(v, size)); g.setIndex(idx);
+    this.size = new THREE.Vector2(1, 1); this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, uniforms: { uRes: { value: this.size } },
+      vertexShader: `attribute vec3 aOther, aCol, aLook; attribute vec2 aCorner; attribute float aDot; uniform vec2 uRes; varying vec2 vQ; varying float vL, vDot; varying vec3 vC, vLook;
+        void main() { mat4 m = projectionMatrix * modelViewMatrix; vec4 a = m * vec4(position, 1.), b = m * vec4(aOther, 1.); vC = aCol; vLook = aLook; vDot = aDot; if (aLook.y <= 0. || a.w <= 0. || b.w <= 0.) { gl_Position = vec4(9., 9., 9., 1.); return; }
+          vec2 p = a.xy / a.w * uRes * .5, d = b.xy / b.w * uRes * .5 - p; float l = length(d), r = aLook.x + 2.; d = l > .001 ? d / l : vec2(aCorner.x, 0.); vL = l; vQ = vec2(aCorner.x > 0. ? -r : l + r, aCorner.y * r);
+          gl_Position = vec4((p - d * r + vec2(-d.y, d.x) * aCorner.x * aCorner.y * r) / (uRes * .5), 0., 1.); }`,
+      fragmentShader: `varying vec2 vQ; varying float vL, vDot; varying vec3 vC, vLook; void main() { float d = length(vec2(max(max(-vQ.x, vQ.x - vL), 0.), vQ.y)), core = smoothstep(vLook.x + .5, vLook.x - .5, d), rim = smoothstep(vLook.x + 1.8, vLook.x + .3, d);
+          vec3 c = vDot > .5 ? vec3(.96) : mix(vC * 1.12, vec3(.9, 1., .22), vLook.z); gl_FragColor = vec4(c * mix(.03, 1., core), max(core, rim * .5) * vLook.y); }` })); // 外圍一圈深色，在亮的衣服上也看得清楚
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 4.5;
+  }
+
+  /** k：每個人的濃度；camera、W、H：算粗細用 */
+  update(t, k, camera, W, H) {
+    this.size.set(W, H); const P = camera.projectionMatrix.elements[5], e = camera.matrixWorldInverse.elements, { a, b, look, raw } = this;
+    this.players.forEach((p, i) => {
+      const at = i * PARTS.length, on = k[i] > 0.01 && this.R.joints(p.id, t, raw); if (!on) { for (let v = 12 * at; v < 12 * (at + PARTS.length); v += 3) look[v + 1] = 0; return; }
+      const z = -(e[2] * raw[33] + e[6] * raw[34] + e[10] * raw[35] + e[14]), half = clamp((0.021 * P * H) / (2 * Math.max(z, 0.5)), 0.75, 2.6), near = this.R.contactNear(p.id, t, 0.2, 0.7), dt = near ? near.dt : 9, hot = near ? (dt < 0 ? smooth(-0.2, 0, dt) : Math.exp(-dt * 5)) : 0, arm = ARM[p.hand] || ARM.r; // 粗細跟著人在畫面上的大小
+      PARTS.forEach(([p0, p1], q) => { for (let j = 0; j < 4; j++) { const v = 3 * (4 * (at + q) + j), [m, n] = j < 2 ? [p0, p1] : [p1, p0]; for (let c = 0; c < 3; c++) (a[v + c] = raw[3 * m + c]), (b[v + c] = raw[3 * n + c]); const swing = arm.includes(q); look[v] = q < LINKS.length ? half * (swing ? 1 + 0.7 * hot : 1) : half * 1.25 + 0.35; look[v + 1] = k[i]; look[v + 2] = swing ? hot : 0; } });
+    });
+    for (const n of ["position", "aOther", "aLook"]) this.mesh.geometry.attributes[n].needsUpdate = true;
+  }
+}
+
 export class Overlay {
   constructor(replay, players, colors) {
     this.R = replay; this.players = players; this.group = new THREE.Group(); this.group.visible = false; this.v = new V3();
@@ -28,6 +59,7 @@ export class Overlay {
         float a = max(max(ring, arc * .8), max(fill, wave)); gl_FragColor = vec4(uC * (1. + .9 * ring + 1.4 * wave), a * uK * smoothstep(1., .96, d)); }`, { uC: { value: new THREE.Color(colors[p.info.team]) }, uT: { value: 0 }, uHit: { value: 9 }, uK: { value: 1 } });
       this.group.add(m); return m;
     });
+    this.bones = new Bones(replay, players, colors); this.group.add(this.bones.mesh);
     this.tags = players.map((p) => { const s = badge(p.id, p.near ? "#ff7a66" : "#35d3c2"); this.group.add(s); return s; });
     const L = 44 * FT, W = 20 * FT; // 球場線：從近端往遠端亮起來，讓人看見程式認得這個球場
     this.lines = flat(W + 0.6, L + 0.6, `uniform float uT; void main() { vec2 p = vP * vec2(${(W / 2 + 0.3).toFixed(4)}, ${(L / 2 + 0.3).toFixed(4)}), q = abs(p); float hw = ${(W / 2).toFixed(4)}, hl = ${(L / 2).toFixed(4)}, k = ${(7 * FT).toFixed(4)}, t = .03;
@@ -38,9 +70,9 @@ export class Overlay {
     this.lines.position.y = 0.004; this.group.add(this.lines);
   }
 
-  /** t：比賽時間；clock：畫面時間；scan：開場掃描的進度（0–2）；px：號碼牌的高度（像素）；H：畫面高度（像素） */
-  update(t, clock, scan, camera, px, H) {
-    const r = this.R.rallyAt(t), k = r ? 1 - smooth(0.4, 0.9, t - r.end_t) : 0, P = camera.projectionMatrix.elements[5];
+  /** t：比賽時間；clock：畫面時間；scan：開場掃描的進度（0–2）；px：號碼牌的高度（像素）；W、H：畫面大小（像素）；bones：要不要畫骨架 */
+  update(t, clock, scan, camera, px, W, H, bones) {
+    const r = this.R.rallyAt(t), k = r ? 1 - smooth(0.9, 1.5, t - r.decided_t) : 0, P = camera.projectionMatrix.elements[5];
     this.players.forEach((p, i) => {
       const ring = this.rings[i], tag = this.tags[i], f = this.R.feet(p.id, t), on = p.visible && k > 0; ring.visible = tag.visible = on; if (!on) return;
       const s = r && r.shots.filter((q) => q.player === p.id && q.t <= t).pop(), age = s ? t - s.t : 9, late = smooth(0.12, 0.5, scan - 0.35 - 0.12 * i);
@@ -48,6 +80,7 @@ export class Overlay {
       const h = p.head, z = -this.v.copy(h).applyMatrix4(camera.matrixWorldInverse).z, unit = (2 * z) / (P * H), pop = 1 + 0.35 * Math.exp(-age * 6); // 一個像素等於多少公尺
       tag.position.set(h.x, h.y + 0.16, h.z); tag.scale.set(unit * px * 0.75 * pop, unit * px * pop, 1); tag.material.opacity = k * late;
     });
+    this.bones.mesh.visible = bones && k > 0; if (this.bones.mesh.visible) this.bones.update(t, this.players.map((p, i) => (p.visible ? k * smooth(0.12, 0.5, scan - 0.35 - 0.12 * i) : 0)), camera, W, H);
     this.lines.visible = scan < 1.5; this.lines.material.uniforms.uT.value = scan;
   }
 }

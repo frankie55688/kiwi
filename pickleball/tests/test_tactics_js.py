@@ -56,3 +56,42 @@ def test_same_tactics_in_python_and_javascript(tmp_path, seed):
     for box in ("players", "teams"):
         assert {k: {q: v[q] for q in keys} for k, v in got[box].items()} == {k: {q: v[q] for q in keys} for k, v in whole[box].items()}
     assert sum(len(r["tactics"]["exchanges"]) for r in rallies) > 20 and any(x["broken_by"] for r in rallies for x in r["tactics"]["exchanges"])
+
+
+LIVE = """
+import { live } from "./tactics.mjs"; import fs from "node:fs";
+const pick = ({ n, s, dinks, run, best, top, record, serve, third, broke, breaks, end }) => ({ n, s: s && s.n, dinks, run, best, top: top && top.n, record, serve: !!serve, third: third && third.shot, broke, breaks, end });
+console.log(JSON.stringify(JSON.parse(fs.readFileSync(process.argv[2])).map((r) => ({ before: pick(live(r, r.shots[0].t - 0.01)), at: r.shots.map((s) => pick(live(r, s.t))), late: r.shots.map((s, i) => pick(live(r, (r.shots[i + 1]?.t ?? r.end_t) - 0.002))), over: pick(live(r, r.end_t, true)) }))));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="沒有 node")
+@pytest.mark.parametrize("seed", [4, 5])
+def test_live_board_counts_only_what_has_happened(tmp_path, seed):
+    """即時數據板：打到第幾拍就只算到第幾拍，打完時要和整個回合的紀錄一樣。"""
+    rallies = _match(seed)
+    (tmp_path / "in.json").write_text(json.dumps(rallies))
+    shutil.copy(JS, tmp_path / "tactics.mjs")
+    (tmp_path / "run.mjs").write_text(LIVE)
+    p = subprocess.run(["node", "run.mjs", "in.json"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    analytics.tactics(rallies)
+    runs = 0
+    for r, q in zip(rallies, json.loads(p.stdout)):
+        x, shots = r["tactics"], r["shots"]
+        assert q["before"] == {"n": 0, "s": None, "dinks": 0, "run": 0, "best": 0, "top": None, "record": False, "serve": False, "third": None, "broke": None, "breaks": 0, "end": None}
+        assert q["at"] == q["late"]  # 兩拍之間數字不會變
+        for k, (s, b) in enumerate(zip(shots, q["at"]), 1):
+            gone, fast = shots[:k], [v for v in shots[:k] if v["speed_mph"] is not None]
+            assert (b["n"], b["s"]) == (k, k) and b["dinks"] == sum(v["type"] == "dink" for v in gone)
+            assert b["run"] == next((k - e["from"] + 1 for e in x["exchanges"] if e["from"] < k <= e["to"]), 0)
+            assert b["best"] == max((min(k, e["to"]) - e["from"] + 1 for e in x["exchanges"] if e["from"] < k), default=0)
+            top = max(fast, key=lambda v: v["speed_mph"], default=None)
+            assert b["top"] == (top and top["n"]) and b["record"] == (len(fast) > 1 and top is s)
+            broken = [e["broken_by"] for e in x["exchanges"] if e["broken_by"] and e["broken_by"]["shot"] <= k]
+            assert b["breaks"] == len(broken) and b["broke"] == (broken[-1] if broken else None) and b["end"] is None
+            assert b["serve"] == bool(x["serve"]) and b["third"] == (x["third"]["shot"] if x["third"] and k > 2 else None)
+            runs += b["run"] > 1
+        assert q["over"] == {**q["at"][-1], "run": 0, "end": x["end"]}
+        assert q["over"]["dinks"] == x["dinks"] and q["over"]["best"] == max((e["count"] for e in x["exchanges"]), default=0)
+    assert runs > 40

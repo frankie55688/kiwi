@@ -26,8 +26,8 @@ export class Record {
 
   /** 這一回合 */
   one(r) {
-    const t = tactics(r), long = Math.max(0, ...t.exchanges.map((x) => x.count)), fast = Math.max(0, ...r.shots.map((s) => s.speed_mph || 0)), cell = (v, u, n) => `<div><b class="n">${v}</b><small>${u}</small><span>${n}</span></div>`;
-    return `<div class="nums">${cell(t.shots, "拍", "總球數")}${cell(t.dinks, "拍", "丁克")}${cell(long || "—", long ? "拍" : "", "最長丁克對打")}${cell(...speed(fast), "最快一球")}</div>
+    const t = tactics(r), long = Math.max(0, ...t.exchanges.map((x) => x.count)), fast = Math.max(0, ...r.shots.map((s) => s.speed_mph || 0)), n = (v, u) => `<b class="n">${v}</b> ${u}`;
+    return `<h3>${this.R.rallies.length > 1 ? `第 ${r.i + 1} 回合` : "這一回合"}</h3><p class="sum">共 ${n(t.shots, "拍")}，丁克 ${n(t.dinks, "拍")}${long ? `，最長對打 ${n(long, "拍")}` : ""}，最快 ${n(...speed(fast))}</p>
       <div class="duo"><div class="ct">${this.court(r)}</div><div class="evs">${story(r).map((q) => this.event(q, r)).join("")}${t.serve ? "" : '<p class="nt">這一回合的開頭沒有拍到，所以沒有發球和第三拍。</p>'}${t.end ? "" : '<p class="nt">影片在分出勝負之前就停了，所以沒有致勝球或失誤。</p>'}</div></div>`;
   }
 

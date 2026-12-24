@@ -66,3 +66,23 @@ export function caption(r, t) {
   for (const q of list) { const a = since(q); if (q.kind === "third" && a >= 0 && a < Math.min(2.2, two(q.s))) return q; if (q.kind === "serve" && a >= 0 && a < Math.min(1.6, next(q.s) - q.s.t)) return q; }
   return null;
 }
+
+/** 打完第 n 拍時的數據板，n 從 0 開始 */
+function boards(r) {
+  const x = tactics(r).exchanges, out = [{ n: 0, s: null, dinks: 0, run: 0, best: 0, top: null, record: false, broke: null, breaks: 0 }];
+  for (const s of r.shots) {
+    const p = out.at(-1), e = x.find((q) => s.n >= q.from && s.n <= q.to), b = x.find((q) => q.broken_by?.shot === s.n), run = e && s.n > e.from ? s.n - e.from + 1 : 0, fast = s.speed_mph != null && (!p.top || s.speed_mph > p.top.speed_mph);
+    out.push({ n: s.n, s, dinks: p.dinks + (s.type === "dink"), run, best: Math.max(p.best, run), top: fast ? s : p.top, record: fast && !!p.top, broke: b ? b.broken_by : p.broke, breaks: p.breaks + !!b });
+  }
+  return out;
+}
+
+/**
+ * 打到第 t 秒時的數據板，每個數字都只算到這一刻：
+ * n 打了幾拍、s 最後一拍、age 那一拍過了幾秒、dinks 丁克幾拍、run 正在丁克對打的第幾拍（沒有就是 0）、best 到現在最長的對打、
+ * top 最快的那一拍、record 剛破紀錄、serve、third、broke 最近一次打破丁克、breaks 打破幾次、end 怎麼結束的（over = 已經分出勝負）
+ */
+export function live(r, t, over = false) {
+  const { shots } = r, x = tactics(r), list = (r.boards ??= boards(r)); let n = 0; while (n < shots.length && shots[n].t <= t + 1e-3) n++;
+  const q = list[n]; return { ...q, age: q.s ? t - q.s.t : 9, serve: n > 0 ? x.serve : null, third: n > 2 ? x.third : null, run: over ? 0 : q.run, over, end: over ? x.end : null };
+}

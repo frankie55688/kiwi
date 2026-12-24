@@ -6,10 +6,11 @@ import { clip } from "./track.js";
 import { Warp } from "./warp.js";
 import { TEAM, TYPE, small, speed } from "./labels.js";
 import { words } from "./record.js";
+import { paint } from "./board.js";
 import { tactics } from "../../pickleball_analyzer/web/tactics.js";
 
 const FPS = 30, W = 1080, H = 1920, L = 60; // 版面以 1080 × 1920 設計
-const TOP = 236, CARD_Y = 1316, RAIL_Y = 1552; // 上面讓開限時動態的帳號列，下面讓開 Reels 的說明文字
+const TOP = 236, CARD_Y = 1316, RAIL_Y = 1552, BOARD_Y = 1096, WIDE = 880; // 上面讓開限時動態的帳號列，下面讓開 Reels 的說明文字，右邊讓開按鈕。BOARD_Y、WIDE：實際影片下面那塊即時數據板
 const NUM = '"Barlow Condensed","Arial Narrow",sans-serif', HAN = '"PingFang TC","Noto Sans TC","Noto Sans CJK TC","Microsoft JhengHei",sans-serif';
 const INK = "#eef4fb", MUTE = "#a9bbcf", BALL = "#e8ff3c", CARD = "rgba(5,13,25,.86)", TINT = { near: "#ff7a66", far: "#35d3c2" };
 const SIZES = [["avc1.640028", 1080, 1920, 9e6], ["avc1.4d0028", 1080, 1920, 9e6], ["avc1.420028", 1080, 1920, 9e6], ["avc1.64001f", 720, 1280, 5e6], ["avc1.42001f", 720, 1280, 5e6]];
@@ -23,7 +24,7 @@ export async function format() {
   return null;
 }
 
-/** 畫在每一格上面的字卡。part：精華影片的其中一段 {k（第幾段）, n（共幾段）, name}；單一回合就不用給 */
+/** 畫在每一格上面的字卡。part：精華影片的其中一段（見 match.js 的 montage），加上 {k（第幾段）, n（共幾段）}；單一回合就不用給 */
 export class Painter {
   constructor(app, r, part) { this.app = app; this.r = r; this.part = part; this.now = 0; this.seen = undefined; this.age = 9; this.mark = null; this.markAge = 0; this.over = 0; this.loud = 0; }
 
@@ -37,11 +38,11 @@ export class Painter {
   draw(g, dt, k, intro, left = 9) {
     this.g = g; this.now += dt; const { S, R } = this.app, r = this.r; g.save(); g.scale(k, k); g.textBaseline = "alphabetic"; g.shadowColor = "transparent";
     if (S.over) this.over += dt; const u = S.over ? out3(this.over / 0.5) : 0, shade = (y0, y1, ...a) => { const q = g.createLinearGradient(0, y0, 0, y1); a.forEach((v, i) => q.addColorStop(i / (a.length - 1), `rgba(4,8,15,${v})`)); g.fillStyle = q; g.fillRect(0, Math.min(y0, y1), W, Math.abs(y1 - y0)); };
-    shade(0, 700, 0.8, 0.34, 0); shade(1100, H, 0, 0.5, 0.86, 0.95); if (u) shade(940, H, 0, 0.72 * u, 0.8 * u, 0.8 * u);
+    shade(0, 700, 0.8, 0.34, 0); if (S.ar) shade(BOARD_Y - 150, BOARD_Y - 24, 0, 0.6, 0.97), (g.fillStyle = "rgba(6,13,25,.97)"), g.fillRect(0, BOARD_Y - 24, W, H - BOARD_Y + 24); else shade(1100, H, 0, 0.5, 0.86, 0.95), u && shade(940, H, 0, 0.72 * u, 0.8 * u, 0.8 * u);
     this.font(50, 700, true); this.write("pickle.replay", L, TOP, INK);
     const n = R.rallies.length > 1 ? [["第", 32, MUTE, 0, 600], [String(r.i + 1), 46, INK, 1], ["回合", 32, MUTE, 0, 600]] : [[String(r.shots.length), 46, INK, 1], ["拍來回", 32, MUTE, 0, 600]]; this.run(n, W - L - this.run(n, 0, 0, true), TOP);
     const p = this.part, first = p && !p.k ? 1 - smooth(2.1, 2.5, this.now) : 0, last = p && p.k === p.n - 1 && S.over ? out3((this.over - 1.7) / 0.5) : 0; if (p && last < 1) g.globalAlpha = (1 - first) * (1 - last) * (1 - this.loud), this.run([[`${p.k + 1}`, 38, BALL, 1], [`/${p.n}`, 38, MUTE, 1, 600], [p.name, 34, INK, 0, 600]], L, TOP + 58), (g.globalAlpha = 1);
-    if (intro == null) { if (!first && !last) this.hold(); if (S.over) this.end(last); else { this.rail(); if (!S.back) this.card(dt), this.note(dt); } if (!first && !last) this.tags(); }
+    if (intro == null) { if (!first && !last) this.hold(); if (S.ar) this.live(dt, last); else if (S.over) this.end(last); else { this.rail(); if (!S.back) this.card(dt), this.note(dt); } if (!first && !last) this.tags(); }
     else { const y = Math.max(TOP + 130, (this.app.rect().inner[1] * W) / this.app.stage.w - 34); g.globalAlpha = Math.min(1, intro / 0.4) * (1 - first); if (S.wipe > 0.22) this.pill("原影片", L, y); if (S.wipe < 0.72) this.pill("3D 重建", W - L, y, true); g.globalAlpha = 1; }
     if (S.back) this.rewind(S.back.u); if (first) this.title(first); if (last) this.finale(this.over - 1.7);
     if (p) this.sweep(p.k ? this.now : 9, p.k < p.n - 1 ? left : 9);
@@ -88,12 +89,18 @@ export class Painter {
   }
 
   /** 戰術字幕，疊在字卡上面：發球、第三拍掉球還是抽球、丁克打到第幾拍、誰先打破。定格時上面已經有大字，就不重複 */
-  note(dt) {
-    const { S } = this.app, q = S.hold ? null : S.note, key = q ? `${q.kind}${q.s?.n}${q.count ?? ""}` : "", was = this.noteKey || ""; if (key !== was) this.noteKey = key, (this.noteAge = 0), (this.count = q?.kind === "dinks" && was.startsWith("dinks")), (this.told = q && words(q, this.r)), this.told && q.kind !== "dinks" && q.s === S.shot && (this.told.value = null); else this.noteAge += dt; // 下面的字卡正寫著這一拍的球速，就不寫兩次
-    if (!q) return; const w = this.told, g = this.g, h = 88, y = CARD_Y - 22 - h, u = this.count ? 1 : out3(this.noteAge / 0.3), pop = this.count ? 1 + 0.5 * (1 - out3(this.noteAge / 0.3)) : 1, c = w.side ? TINT[w.side] : BALL, id = w.player ? 88 : 0;
+  note(dt, top = CARD_Y - 110) {
+    const { S } = this.app, p = this.part, star = p?.hold && !S.stop && S.t >= p.hold.t && S.t < p.hold.t + 2.4, q = S.hold ? null : star ? { kind: "star", s: p.hold } : S.note, key = q ? `${q.kind}${q.s?.n}${q.count ?? ""}` : "", was = this.noteKey || ""; if (key !== was) this.noteKey = key, (this.noteAge = 0), (this.count = q?.kind === "dinks" && was.startsWith("dinks")), (this.told = star ? { name: p.name, value: p.value, unit: p.unit, side: p.hold.side, player: p.hold.player } : q && words(q, this.r)), !S.ar && this.told && q.kind !== "dinks" && q.s === S.shot && (this.told.value = null); else this.noteAge += dt; // 下面的字卡正寫著這一拍的球速，就不寫兩次
+    if (!q) return; const w = this.told, g = this.g, h = 88, y = top, u = this.count ? 1 : out3(this.noteAge / 0.3), pop = this.count ? 1 + 0.5 * (1 - out3(this.noteAge / 0.3)) : 1, c = w.side ? TINT[w.side] : BALL, id = w.player ? 88 : 0;
     const text = [[w.short || w.name, 42, INK, 0, 700], ...(w.what ? [[w.what, 48, BALL, 0, 700]] : [])], a = this.run(text, 0, 0, true), n = w.value ? this.run([[w.value, 62, INK, 1], [w.unit, 32, MUTE, 0, 600]], 0, 0, true) : 0, wide = id + 30 + a + (n ? 14 + n : 0) + 26;
     g.save(); g.globalAlpha = u; g.translate(-40 * (1 - u), 0); this.box(L, y, wide, h, 14, CARD); if (id) g.save(), g.beginPath(), g.roundRect(L, y, wide, h, 14), g.clip(), (g.fillStyle = c), g.fillRect(L, y, id, h), g.restore(), this.font(64, 700, true), this.write(String(w.player), L + id / 2, y + 66, "#06101c", "center"); else (g.fillStyle = c), g.fillRect(L, y + 16, 8, h - 32);
     this.run(text, L + id + 26, y + 60); if (n) { const x = L + id + 26 + a + 14; g.translate(x + n / 2, y + 62); g.scale(pop, pop); this.run([[w.value, 62, INK, 1], [w.unit, 32, MUTE, 0, 600]], -n / 2, 3); } g.restore();
+  }
+
+  /** 實際影片下面的即時數據板，和影片上面的戰術字幕。last：精華的片尾蓋過來了多少 */
+  live(dt, last) {
+    const { S, R } = this.app, r = this.r, n = R.rallies.length > 1 ? R.rallies.slice(0, r.i).reduce((q, v) => q + v.shots.length, 0) : null; this.top ??= Math.max(36, ...R.shots.map((s) => s.speed_mph || 0));
+    paint(this, r, S.now ?? S.t, !!S.over, { before: n, top: this.top, x: L, y: BOARD_Y, w: WIDE }); if (!last) this.note(dt, TOP + (this.part ? 84 : 44));
   }
 
   /** 整回合的進度：每一拍一個點，近端在下、遠端在上 */
@@ -115,7 +122,7 @@ export class Painter {
 
   /** 量測標籤 */
   tags() {
-    const g = this.g, { S, stage } = this.app, k = W / stage.w, used = [], lo = TOP + 450, hi = CARD_Y - 34;
+    const g = this.g, { S, stage } = this.app, k = W / stage.w, used = [], lo = TOP + 450, hi = (S.ar ? BOARD_Y : CARD_Y) - 34;
     for (const c of S.marks || []) {
       if (c.big || c.same || c.w < 0.02) continue;
       if (c.hit) { // 疊圖：從擊球點冒出來的球速
@@ -139,12 +146,12 @@ export class Painter {
 }
 
 /**
- * 算出整支影片。app：main.js 給的操作介面；o：{clips（要哪幾段，見 app.begin；單一回合就是 [{r}]）, over（實際影片，球路和數據疊在上面）, deep（定格時打開成 3D）, intro（3D 回放時先放一段原影片）, sound, track(r) → 原影片的音軌（見 track.js）, format, canvas, step(進度 0–1, 還要幾秒), stop() → 要不要停}
+ * 算出整支影片。app：main.js 給的操作介面；o：{clips（要哪幾段，見 app.begin；單一回合就是 [{r}]）, over（實際影片，球路和數據疊在上面）, stop（精彩球要不要定格；不定格就一路照播）, deep（定格時打開成 3D）, intro（3D 回放時先放一段原影片）, sound, track(r) → 原影片的音軌（見 track.js）, format, canvas, step(進度 0–1, 還要幾秒), halt() → 要不要取消}
  * → {blob, seconds, width, height, sound（own＝原聲、made＝合成、null）}；取消時回傳 null
  */
 export async function film(app, o) {
   const { S, stage, ui } = app, f = o.format, c = o.canvas, g = c.getContext("2d", { alpha: false }), k = f.width / W, fps = o.fps || FPS, dt = 1 / fps, vid = ui.vid, samples = [], events = [], heard = [], n = o.clips.length;
-  let config = null, color = null, broken = null, enc = null, lost = 0; c.width = f.width; c.height = f.height; app.enter(f); app.deep = !!o.deep;
+  let config = null, color = null, broken = null, enc = null, lost = 0; c.width = f.width; c.height = f.height; app.enter(f); app.deep = !!o.deep; app.stop = !o.over || !!o.stop;
   try {
     const real = (o.over || o.intro) && (await app.probe(o.clips[0].r)), ar = real && o.over, how = (j) => (ar ? (app.can(o.clips[j].r) ? "ar" : null) : real && !j ? "intro" : null), total = o.clips.reduce((q, c, j) => q + app.begin(c, dt, how(j), []), 0), blur = document.createElement("canvas"), t0 = performance.now(); let i = 0; blur.width = 27; blur.height = 48;
     enc = new VideoEncoder({ error: (e) => { broken = e; }, output: (q, m) => {
@@ -153,9 +160,9 @@ export async function film(app, o) {
     } });
     enc.configure({ codec: f.codec, width: f.width, height: f.height, bitrate: f.bitrate, framerate: fps, avc: { format: "avc" } });
     for (const [j, part] of o.clips.entries()) { // 一段一段做，時間接在一起
-    const live = how(j) === "ar"; if (live && j) await app.probe(part.r); const from = i, all = i + app.begin(part, dt, how(j), events), paint = new Painter(app, part.r, n > 1 ? { k: j, n, name: part.name } : null), map = [];
+    const live = how(j) === "ar"; if (live && j) await app.probe(part.r); const from = i, all = i + app.begin(part, dt, how(j), events), paint = new Painter(app, part.r, n > 1 ? { ...part, k: j, n } : null), map = [];
     for (let done = false; !done && i < all + 30; i++) {
-      if (o.stop()) return null;
+      if (o.halt()) return null;
       if (live) { // 疊圖：時間先走，等原影片跳到那一格，再把 3D 畫的東西疊上去
         done = app.move(dt, i * dt); if (S.ar.hole < 1 && lost < 9) lost = (await app.sync()) ? 0 : lost + 1; app.draw(dt); layer(app, g, f);
       } else if (done = app.tick(dt, i * dt), S.video) { // 開場：原影片在底下，3D 從右邊蓋過來
@@ -187,12 +194,12 @@ function picture({ stage, ui, rect, steady }, g, f) {
   g.save(); g.beginPath(); g.rect(x * z, y * z, w * z, h * z); g.clip(); g.drawImage(ui.vid, q.x * z, q.y * z, q.w * z, q.h * z); g.restore();
 }
 
-/** 一張靜止畫面（開始之前先給人看成品的樣子）：停在第一個定格；over：實際影片；deep：定格時打開成 3D，停在正在打開的那一刻；intro：會先放一段原影片。回傳整支影片大約幾秒 */
-export async function still(app, clips, f, canvas, over, deep, intro) {
+/** 一張靜止畫面（開始之前先給人看成品的樣子）：停在第一個定格；o：{over, stop, deep, intro}，意思和 film 一樣。回傳整支影片大約幾秒 */
+export async function still(app, clips, f, canvas, { over, stop, deep, intro }) {
   const { r } = clips[0], many = clips.length > 1;
-  const g = canvas.getContext("2d", { alpha: false }), dt = 1 / 15; canvas.width = f.width; canvas.height = f.height; app.enter(f); app.deep = deep;
+  const g = canvas.getContext("2d", { alpha: false }), dt = 1 / 15; canvas.width = f.width; canvas.height = f.height; app.enter(f); app.deep = !!deep; app.stop = !over || !!stop;
   try {
-    const S = app.S, real = (over || intro) && (await app.probe(r)), ar = real && over, lead = real && !over ? app.begin(clips[0], dt, "intro", []) : 0, rest = clips.slice(1).reduce((q, c) => q + app.begin(c, dt, ar && app.can(c.r) ? "ar" : null, []), 0), n = app.begin(clips[0], dt, ar ? "ar" : null, []), paint = new Painter(app, r, many ? { k: 0, n: clips.length, name: clips[0].name } : null), any = app.holds(r);
+    const S = app.S, real = (over || intro) && (await app.probe(r)), ar = real && over, lead = real && !over ? app.begin(clips[0], dt, "intro", []) : 0, rest = clips.slice(1).reduce((q, c) => q + app.begin(c, dt, ar && app.can(c.r) ? "ar" : null, []), 0), n = app.begin(clips[0], dt, ar ? "ar" : null, []), paint = new Painter(app, r, many ? { ...clips[0], k: 0, n: clips.length } : null), any = app.holds(r);
     for (let i = 0; i < n; i++) {
       if (many ? i * dt > 1.2 : S.hold ? (ar && deep ? S.hold.u * S.hold.dur > 0.36 : S.hold.u > 0.4) : !any && i > n * 0.45) { if (ar) app.move(0, i * dt), await app.sync(4000), app.draw(dt), layer(app, g, f); else app.tick(dt, i * dt), g.drawImage(app.ui.gl, 0, 0, f.width, f.height); paint.seen = S.shot; paint.now = many ? 1.2 : 0; paint.draw(g, dt, f.width / W, null); break; }
       app.skip(dt);

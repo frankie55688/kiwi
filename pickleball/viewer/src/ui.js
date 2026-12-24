@@ -2,9 +2,10 @@
 import { FT, clamp, netHeight } from "./replay.js";
 import { heat } from "./fx.js";
 import { MODES } from "./camera.js";
-import { TEAM, TYPE, dist, ending, num, pmDist, pmSmall, small, speed, unit } from "./labels.js";
+import { TEAM, TYPE, dist, ending, pmDist, pmSmall, small, speed, unit } from "./labels.js";
 import { Match, figure } from "./match.js";
 import { Record, words } from "./record.js";
+import { Board } from "./board.js";
 import { story, tactics } from "../../pickleball_analyzer/web/tactics.js";
 
 const $ = (h) => { const t = document.createElement("template"); t.innerHTML = h.trim(); return t.content.firstElementChild; };
@@ -15,7 +16,7 @@ const ICON = {
   sound: '<path d="M4 9.2v5.6h3.6L13 19.4V4.6L7.6 9.2zM15.6 8.1a5.4 5.4 0 0 1 0 7.8l1.4 1.5a7.5 7.5 0 0 0 0-10.8zm2.9-3-1.4 1.5a7.6 7.6 0 0 1 0 10.8l1.4 1.5a9.7 9.7 0 0 0 0-13.8z"/>',
   mute: '<path d="M4 9.2v5.6h3.6L13 19.4V4.6L7.6 9.2zM21.4 9.7 20 8.3l-2.3 2.3-2.3-2.3L14 9.7l2.3 2.3-2.3 2.3 1.4 1.4 2.3-2.3 2.3 2.3 1.4-1.4-2.3-2.3z"/>',
   film: '<path fill-rule="evenodd" d="M7.500 2.200h9a2.300 2.300 0 0 1 2.300 2.300v15a2.300 2.300 0 0 1-2.300 2.300h-9a2.300 2.300 0 0 1-2.300-2.300v-15a2.300 2.300 0 0 1 2.300-2.300zm0 1.900a.4.4 0 0 0-.4.4v15c0 .22.18.4.4.4h9a.4.4 0 0 0 .4-.4v-15a.4.4 0 0 0-.4-.4zm2.700 4.300 5.100 3.600-5.100 3.600z"/>',
-  path: '<path d="M3 17.5c2.7-7.4 6-10.6 9.3-10.6 3 0 5.4 2.6 6.8 7.6l1.9-.6c-1.7-5.7-4.7-9-8.7-9-4.3 0-8.1 3.8-11.1 11.9zM5.2 18.6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm17.6 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"/>',
+  looks: '<path d="M3 6h9v2H3zM18 6h3v2h-3zM3 11h3v2H3zM12 11h9v2h-9zM3 16h9v2H3zM18 16h3v2h-3z"/><circle cx="15" cy="7" r="2.500"/><circle cx="9" cy="12" r="2.500"/><circle cx="15" cy="17" r="2.500"/>',
 };
 const svg = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 const colorOf = (side) => `var(--${side})`;
@@ -32,20 +33,19 @@ export class UI {
             <div class="rl"><span data-k="rl"></span></div></div>
           <div class="see" role="group" aria-label="看實際影片或 3D 動畫" ${this.can ? "" : "hidden"}><button data-see="film" aria-pressed="false"><i>實際</i>影片</button><button data-see="3d" aria-pressed="true">3D<i> 動畫</i></button></div>
           <div class="tag" data-k="tag"></div><div class="cap off"></div><button class="mini" data-a="play" aria-label="播放"></button><button class="begin" data-a="play" aria-label="播放" hidden>${svg("play")}</button>
-          <div class="end off"><strong></strong><span></span></div>
-          <div class="card off" style="--c:var(--near)"><div class="id"></div><div class="tx"><div class="t1"><strong></strong><span></span></div><div class="t2"></div></div><div class="sp"><span class="n"></span><small></small></div></div>
           <div class="tele"></div><div id="wipe" hidden role="slider" aria-label="原影片與 3D 重建的分界" tabindex="0"></div></div>
         <div id="boot">正在準備 3D 球場…</div></section>
       <input id="file" type="file" accept="video/*" class="vh" tabindex="-1" aria-hidden="true">
-      <section id="deck"><div id="now"><span class="bd"></span><p><strong></strong><small></small></p><b class="n"></b></div><canvas id="tl" role="slider" aria-label="時間軸：球的高度" tabindex="0"></canvas>
+      <section id="board" aria-label="即時數據"></section>
+      <section id="deck"><canvas id="tl" role="slider" aria-label="時間軸：球的高度" tabindex="0"></canvas>
         <div class="bar"><button data-a="prev" aria-label="上一拍">${svg("prev")}</button><button data-a="play" class="play" aria-label="播放">${svg("play")}</button><button data-a="next" aria-label="下一拍">${svg("next")}</button>
-          <button data-a="rate" class="txt" aria-label="播放速度">1×</button><button data-a="unit" class="txt" aria-label="切換公制與英制">km/h</button><button data-a="paths" aria-label="顯示整回合軌跡" aria-pressed="false">${svg("path")}</button><button data-a="sound" aria-label="音效" aria-pressed="false">${svg("mute")}</button><button data-a="film" aria-label="存成影片">${svg("film")}</button>
+          <button data-a="rate" class="txt" aria-label="播放速度">1×</button><button data-a="unit" class="txt" aria-label="切換公制與英制">km/h</button><button data-a="sound" aria-label="音效" aria-pressed="false">${svg("mute")}</button><button data-a="film" aria-label="存成影片">${svg("film")}</button><button data-a="looks" aria-label="畫面上要顯示什麼" aria-pressed="false">${svg("looks")}</button>
           <div class="clock n"><b>0.0</b> / 0.0</div></div>
         <div class="row" data-r="cam" role="group" aria-label="看法">${this.chips()}</div>
         ${multi ? `<div class="row" data-r="rally" role="group" aria-label="回合">${replay.rallies.map((r) => `<button class="chip w" style="--c:${r.winner ? colorOf(r.winner) : "var(--dim)"}" data-rally="${r.i}" aria-pressed="false"><span class="n">${r.i + 1}</span><i>${r.shots.length} 拍</i></button>`).join("")}</div>` : ""}</section>
       <aside id="side"><div class="tabs" role="tablist">${[...(wins ? [["match", "整場"]] : []), ["tactics", "戰術"], ["log", "逐拍"], ["players", "球員"], ["map", "落點"], ["about", "說明"]].map(([k, n]) => `<button role="tab" data-tab="${k}">${n}</button>`).join("")}</div><div class="pane" role="tabpanel"></div></aside>`;
     const q = (s) => root.querySelector(s);
-    Object.assign(this, { stage: q("#stage"), gl: q("#gl"), vid: q("#vid"), ink: q("#ink"), cals: q("#cals"), card: q(".card"), end: q(".end"), tele: q(".tele"), tl: q("#tl"), pane: q(".pane"), deck: q("#deck"), mini: q(".mini"), tag: q("[data-k=tag]"), rl: q("[data-k=rl]"), clock: q(".clock"), wipe: q("#wipe"), boot: q("#boot"), cap: q(".cap"), now: q("#now"), file: q("#file"), start: q(".begin"), row: q("[data-r=cam]") });
+    Object.assign(this, { stage: q("#stage"), gl: q("#gl"), vid: q("#vid"), ink: q("#ink"), cals: q("#cals"), tele: q(".tele"), tl: q("#tl"), pane: q(".pane"), deck: q("#deck"), mini: q(".mini"), tag: q("[data-k=tag]"), rl: q("[data-k=rl]"), clock: q(".clock"), wipe: q("#wipe"), boot: q("#boot"), cap: q(".cap"), file: q("#file"), start: q(".begin"), row: q("[data-r=cam]") });
     addEventListener("scroll", () => root.classList.toggle("away", this.paged && scrollY > this.tl.offsetHeight + 22), { passive: true }); // 播放鍵捲到畫面底下去了：畫面角落補一顆
     root.addEventListener("click", (e) => {
       const b = e.target.closest("button,[data-shot]"); if (!b) return; const d = b.dataset;
@@ -56,17 +56,19 @@ export class UI {
     this.tl.addEventListener("pointerdown", (e) => { this.tl.setPointerCapture(e.pointerId); this.scrub = true; seek(e); });
     this.tl.addEventListener("pointermove", (e) => { if (this.scrub) seek(e); });
     for (const k of ["pointerup", "pointercancel"]) this.tl.addEventListener(k, () => { if (this.scrub) { this.scrub = false; act.release(); } });
-    this.pad = 14; this.calPool = []; this.lineKey = null; if (wins) this.match = new Match(this); this.record = new Record(this); this.show("tactics");
+    this.pad = 14; this.calPool = []; this.lineKey = null; if (wins) this.match = new Match(this); this.record = new Record(this); this.board = new Board(this, q("#board"), matchMedia("(prefers-reduced-motion: reduce)").matches); this.show("tactics");
   }
 
   /** 看實際影片：定格和取景的開關；看 3D 動畫：從哪個鏡頭看 */
   chips() {
-    const cam = ([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === this.cam}">${n}</button>`; if (!this.filming) return [...MODES, ...(this.can ? [["origin", "原機位"]] : [])].map(cam).join("");
-    return `${this.cam === "ar" ? [["stop", "精彩球定格"], ["deep", "定格時打開成 3D"], ["full", "完整畫面"]].map(([k, n]) => `<button class="chip tg" data-flip="${k}" aria-pressed="${!!this.flags[k]}">${n}</button>`).join("") : ""}${cam(["video", "和 3D 左右對照"])}`;
+    const cam = ([k, n]) => `<button class="chip" data-cam="${k}" aria-pressed="${k === this.cam}">${n}</button>`; const flip = ([k, n]) => `<button class="chip tg" data-flip="${k}" aria-pressed="${!!this.flags[k]}">${n}</button>`, all = ["paths", "整回合球路"]; if (!this.filming) return [...MODES, ...(this.can ? [["origin", "原機位"]] : [])].map(cam).join("") + flip(all);
+    return `${this.cam === "ar" ? [["bones", "骨架"], all, ["stop", "精彩球定格"], ["deep", "定格時打開成 3D"], ["full", "完整畫面"]].map(flip).join("") : ""}${cam(["video", "和 3D 左右對照"])}`;
   }
   /** 現在在看的是實際影片（疊圖或左右對照），不是 3D 動畫 */
   get filming() { return this.cam === "ar" || this.cam === "video"; }
-  flips(S) { this.flags = { stop: S.stop, deep: S.deep, full: S.full }; this.row.innerHTML = this.chips(); }
+  flips(S) { this.flags = { bones: S.bones, paths: S.paths, stop: S.stop, deep: S.deep, full: S.full }; this.row.innerHTML = this.chips(); }
+  /** 手機上：打開或收起「畫面上要顯示什麼」那一排 */
+  looks() { this.set("looks", this.root.classList.toggle("looks")); }
   /** 後來才拿到原影片 */
   own() { if (this.tab === "about") this.show("about"); }
   /** 沒有影片在手上：請使用者選同一支 */
@@ -144,34 +146,17 @@ export class UI {
   rally(r) {
     this.r = r; this.rl.innerHTML = this.R.rallies.length > 1 ? `第 <span class="n">${r.i + 1}</span> / <span class="n">${this.R.rallies.length}</span> 回合` : `<span class="n">${r.shots.length}</span> 拍來回`;
     for (const b of this.root.querySelectorAll("[data-r=rally] [data-rally]")) { const on = +b.dataset.rally === r.i; b.setAttribute("aria-pressed", on); if (on) b.parentElement.scrollTo({ left: b.offsetLeft - b.parentElement.clientWidth / 2 + b.offsetWidth / 2, behavior: "smooth" }); }
-    this.score(r, false); if (this.tab === "log" || (this.tab === "map" && this.filter < 0)) this.show(this.tab); this.match?.rally(r); this.record.rally(r); this.lineKey = null;
+    this.score(r, false); if (this.tab === "log" || (this.tab === "map" && this.filter < 0)) this.show(this.tab); this.match?.rally(r); this.record.rally(r); this.board.rally(r); this.lineKey = null;
   }
 
   score(r, after) { if (!this.scored && !this.wins) return; const s = this.wins ? r.won[+after] : after ? r.score_after : r.score_before; for (const k of ["near", "far"]) this.root.querySelector(`[data-s=${k}]`).textContent = s[k]; }
 
-  /** 畫面下面那一條：剛剛這一拍（或這一回合的結果）。資料和字卡一樣，但不蓋住影片 */
-  strip(side, id, name, note, [v, u] = []) { const e = this.now; e.style.setProperty("--c", side ? colorOf(side) : "var(--dim)"); e.children[0].textContent = id; e.querySelector("strong").textContent = name; e.querySelector("small").innerHTML = note; e.lastElementChild.innerHTML = v ? `${v}<small>${u}</small>` : ""; }
+  /** 換了一拍：「逐拍」那一頁跟著標出來 */
   shot(s) {
-    const c = this.card; c.classList.toggle("off", !s); if (!s) return void this.strip(null, "–", this.r?.partial ? "來回進行中" : "等待發球", this.r ? `<span>這一回合共${num([this.r.shots.length, "拍"])}</span>` : "");
-    c.style.setProperty("--c", colorOf(s.side)); c.querySelector(".id").textContent = s.player || "?";
-    c.querySelector("strong").textContent = TYPE[s.type] || s.type; c.querySelector(".t1 span").textContent = `第 ${s.n} 拍`;
-    const [v, u] = speed(s.speed_mph), t2 = []; c.querySelector(".sp .n").textContent = v; c.querySelector(".sp small").textContent = u;
-    if (s.net_clearance_in != null) t2.push(s.net_cord ? "擦網而過" : `過網${num(small(s.net_clearance_in))}`);
-    if (s.off_kitchen_ft != null && s.off_kitchen_ft > 0 && s.off_kitchen_ft < 9) t2.push(`離廚房線${num(dist(s.off_kitchen_ft))}`);
-    if (s.reaction_s != null && s.volley) t2.push(`反應${num([s.reaction_s.toFixed(2), "秒"])}`); else if (t2.length < 2 && s.contact) t2.push(`擊球高${num(dist(s.contact[2]))}`);
-    c.querySelector(".t2").innerHTML = t2.map((x) => `<span>${x}</span>`).join(""); this.strip(s.side, s.player || "?", TYPE[s.type] || s.type, [`第${num([s.n, ""])}/${num([this.R.rallies[s.rally].shots.length, "拍"])}`, ...t2].map((x) => `<span>${x}</span>`).join(""), [v, u]);
-    if (this.tab !== "log") return;
-    const i = this.R.shots.indexOf(s), e = this.pane.querySelector(`[data-shot="${i}"]`), o = this.pane.querySelector("[aria-current]");
-    if (o) o.removeAttribute("aria-current"); if (e) { e.setAttribute("aria-current", "true"); this.follow(e); }
+    if (!s || this.tab !== "log") return; const e = this.pane.querySelector(`[data-shot="${this.R.shots.indexOf(s)}"]`), o = this.pane.querySelector("[aria-current]"); if (o) o.removeAttribute("aria-current"); if (e) e.setAttribute("aria-current", "true"), this.follow(e);
   }
-
-  result(r) {
-    this.end.classList.toggle("off", !r); if (r) this.card.classList.add("off"); if (!r) return; this.score(r, true);
-    this.end.style.setProperty("--c", r.winner ? colorOf(r.winner) : "var(--dim)"); const s = r.shots.find((x) => x.n === r.decided_by);
-    this.end.querySelector("strong").textContent = ending(r.reason, r);
-    this.end.querySelector("span").innerHTML = r.winner ? `${TEAM[r.winner]}拿下這一回合${s && this.R.byId[s.player] ? ` · ${this.name(s.player)} ${["winner", "ace"].includes(r.reason) ? "致勝" : "失誤"}` : ""} · ${r.shots.length} 拍` : `${r.shots.length} 拍`;
-    const w = words({ kind: "end", e: tactics(r).end }, r); this.strip(w.side, w.player || "–", `${w.name}${w.what ? `：${w.what}` : ""}`, `${r.winner ? `<span>${TEAM[r.winner]}拿下這一回合</span>` : ""}<span>共 ${num([r.shots.length, "拍"])}</span>`, w.unit === "拍" ? [] : [w.value, w.unit]);
-  }
+  /** 分出勝負：比分跟著加 */
+  result(r) { if (r) this.score(r, true); }
 
   set(key, on, icon) { const b = this.root.querySelector(`.bar [data-a=${key}]`); if (icon) b.innerHTML = svg(icon); if (on != null) { b.setAttribute("aria-pressed", on); b.classList.toggle("on", on); } return b; }
   text(key, s) { this.root.querySelector(`.bar [data-a=${key}]`).textContent = s; }
@@ -189,11 +174,11 @@ export class UI {
   }
   /** 單位換了：正在顯示的字幕要重寫 */
   renote() { this.capKey = undefined; }
-  /** 每一格：戰術分頁的小球場，和還沒開始播時中間的播放鍵 */
-  live(t, r, b) { this.record.live(t, r, b); const idle = t <= r.start_t + 0.05 && r.i === 0; if (idle !== this.idle) { this.idle = idle; this.start.hidden = this.on || !idle; } }
+  /** 每一格：即時數據板、戰術分頁的小球場，和還沒開始播時中間的播放鍵 */
+  live(t, r, b, over) { this.record.live(t, r, b); this.board.update(t, r, over); const idle = t <= r.start_t + 0.05 && r.i === 0; if (idle !== this.idle) { this.idle = idle; this.start.hidden = this.on || !idle; } }
 
-  /** 畫面上下要留給按鈕和字幕的高度（像素）；只有一個畫面的時候（hero）下面還有字卡 */
-  margins(W) { return document.body.classList.contains("hero") ? [50, 104] : [W < 700 ? 104 : 66, 12]; }
+  /** 畫面上下要留給按鈕和字幕的高度（像素） */
+  margins(W) { return document.body.classList.contains("hero") ? [50, 12] : [W < 700 ? 104 : 66, 12]; }
 
   /** 量測標籤：[{x, y, html, big, ax, ay, w}]，自動錯開 */
   callouts(list, W, H) {
