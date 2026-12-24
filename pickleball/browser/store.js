@@ -1,5 +1,7 @@
 // 分析紀錄：只存在這台裝置的瀏覽器裡（IndexedDB）。存不了的時候（例如無痕視窗）就先放在記憶體。
 const wait = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+// 圖片轉成 ArrayBuffer 再存：Safari 的無痕視窗不能把 Blob 放進 IndexedDB。以前存的 Blob 照樣讀得到
+const flat = async (q) => (q instanceof Blob ? { type: q.type, buf: await q.arrayBuffer() } : q), full = (q) => (q?.buf ? new Blob([q.buf], { type: q.type }) : q);
 
 export class Store {
   runs = new Map(); data = new Map(); db = null;
@@ -9,7 +11,7 @@ export class Store {
       const r = indexedDB.open("pickle.replay", 1);
       r.onupgradeneeded = () => { r.result.createObjectStore("runs", { keyPath: "id" }); r.result.createObjectStore("data"); r.result.createObjectStore("kv"); };
       this.db = await wait(r);
-      for (const run of await wait(this.box("runs").getAll())) this.runs.set(run.id, run);
+      for (const run of await wait(this.box("runs").getAll())) this.runs.set(run.id, { ...run, thumb: full(run.thumb) });
     } catch { this.db = null; }
     return this;
   }
@@ -21,12 +23,12 @@ export class Store {
   async add(run, text, big) { this.runs.set(run.id, run); await this.save(run.id, [text, big]); await this.put(run); }
 
   /** 存一份大的資料。長影片的每個回合各存一份，名字是「紀錄的 id/回合的 id」 */
-  async save(key, value) { this.data.set(key, value); if (this.db) try { await wait(this.box("data", "readwrite").put(value, key)); this.data.delete(key); } catch { /* 空間不夠：這次先留在記憶體 */ } }
+  async save(key, value) { this.data.set(key, value); if (this.db) try { const v = await Promise.all(value.map(flat)); if (this.data.get(key) !== value) return; await wait(this.box("data", "readwrite").put(v, key)); this.data.delete(key); } catch { /* 空間不夠：這次先留在記憶體 */ } }
 
   /** 只更新清單上的那一筆（例如多了教練的講評、多了一個回合） */
-  async put(run) { if (!this.runs.has(run.id)) return; if (this.db && !this.data.has(run.id)) try { await wait(this.box("runs", "readwrite").put(run)); } catch { /* 下次打開就沒有這次的更新 */ } }
+  async put(run) { if (!this.runs.has(run.id)) return; if (this.db && !this.data.has(run.id)) try { const thumb = await flat(run.thumb); if (this.runs.has(run.id)) await wait(this.box("runs", "readwrite").put({ ...run, thumb })); } catch { /* 下次打開就沒有這次的更新 */ } }
 
-  async read(key) { return this.data.get(key) ?? (this.db ? await wait(this.box("data").get(key)) : null) ?? []; }
+  async read(key) { return this.data.get(key) ?? (this.db ? await wait(this.box("data").get(key)) : null)?.map(full) ?? []; }
 
   async drop(key) { this.data.delete(key); if (this.db) try { await wait(this.box("data", "readwrite").delete(key)); } catch { /* 刪掉整筆的時候會再清一次 */ } }
 
