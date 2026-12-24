@@ -239,10 +239,11 @@ def by_play(P, traj, cam, feet, fps, sigma, i, j, reach: float = 0.3, workers=No
         if skip == 1:
             full = rough
         look(run, full, best, 1)
-        for _ in range(3):  # 往更低的地方走，兩邊的鄰居都算過才停
+        while True:  # 往更低的地方走，兩邊的鄰居都算過才停
             d = min(full, key=full.get)
+            if abs(d) >= far or {d - 1, d + 1} <= full.keys():
+                break
             look(run, full, (d - 1, d + 1), 1)
-        d = min(full, key=full.get)
         if abs(d) >= far or not np.isfinite([full[d - 1], full[d], full[d + 1]]).all():
             return 0.0, 0.0, full[d]
         l, m, r = full[d - 1], full[d], full[d + 1]

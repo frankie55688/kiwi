@@ -11,6 +11,7 @@ from pickleball_analyzer.evaluate import evaluate_tracks
 from pickleball_analyzer.events import Event, noise_by_camera, settle
 from pickleball_analyzer.pipeline import analyze_tracks
 from pickleball_analyzer.players import Detection, orient, turned
+from pickleball_analyzer import sync
 from pickleball_analyzer.sync import estimate_delays, layout, recall, remember, same_end
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 from test_sound import recording, strength
@@ -148,3 +149,12 @@ def test_a_camera_in_line_with_the_net():
         dec = SimpleNamespace(Pf=cam.P[None], C=np.array([cam.position], float), traj=cam.project([[7.0, 22.0, 2.5]]))
         got = _Refiner._on_plane(SimpleNamespace(d=dec), 0, 1, 22.0, guess)
         assert np.allclose(got, [7, 22, 2.5] if y == 30 else [12, 22, 3], atol=0.01)
+
+
+@pytest.mark.parametrize("truth", [-9, 0, 13, -40])
+def test_the_timing_search_walks_all_the_way_down(monkeypatch, truth):
+    """先用一半的幀粗找，再用全部的幀往更低的地方走；粗找的結果離得很遠時也要走到底（以前走三步就停，讀到還沒算過的鄰居而當掉）。"""
+    monkeypatch.setattr(sync, "_play_cost", lambda job: abs(job[-1]) if job[5] < 50 else 5.0 + abs(job[-1] - truth))
+    traj, cam, feet = np.zeros((200, 2)), np.repeat([0, 1], 100), {1: np.tile([10.0, 40.0], (200, 1))}
+    got = sync.by_play(np.zeros((2, 3, 4)), traj, cam, feet, 50.0, np.ones(2), 0, 1, workers=1)
+    assert got[0] == (truth if truth != -40 else 0)  # 超出合理範圍的不採用
