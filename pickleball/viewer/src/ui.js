@@ -30,7 +30,7 @@ export class UI {
       <header id="top"><div class="bug${this.scored || wins ? "" : " plain"}">${opts.back || opts.embed ? `<${opts.embed ? 'button data-a="back"' : `a href="${esc(opts.back)}"`} class="bk" aria-label="${opts.embed ? "關閉" : "回到分析清單"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg></${opts.embed ? "button" : "a"}>` : ""}<div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored || wins ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored || wins ? "" : "hidden"}>0</b></div>
             <div class="rl"><span data-k="rl"></span></div></div>
           <div class="see" role="group" aria-label="看實際影片或 3D 動畫" ${this.can ? "" : "hidden"}><button data-see="film" aria-pressed="false"><i>實際</i>影片</button><button data-see="3d" aria-pressed="true">3D<i> 動畫</i></button></div></header>
-      <section id="stage" aria-label="影片"><video id="vid" playsinline muted hidden></video><canvas id="gl"></canvas><canvas id="flat" hidden></canvas>
+      <section id="stage" aria-label="影片"><video id="vid" playsinline muted hidden></video><canvas id="pic" hidden></canvas><canvas id="gl"></canvas><canvas id="flat" hidden></canvas>
         <div id="over"><svg id="ink" aria-hidden="true"></svg><div id="cals"></div>
           <div class="tag" data-k="tag"></div><div class="cap off"></div><button class="mini" data-a="play" aria-label="播放"></button><button class="begin" data-a="play" aria-label="播放" hidden>${svg("play")}</button>
           <div class="tele"></div><div id="wipe" hidden role="slider" aria-label="原影片與 3D 重建的分界" tabindex="0"></div></div>
@@ -45,7 +45,7 @@ export class UI {
         ${multi ? `<div class="row" data-r="rally" role="group" aria-label="回合">${replay.rallies.map((r) => `<button class="chip w" style="--c:${r.winner ? colorOf(r.winner) : "var(--dim)"}" data-rally="${r.i}" aria-pressed="false"><span class="n">${r.i + 1}</span><i>${r.shots.length} 拍</i></button>`).join("")}</div>` : ""}</section>
       <aside id="side"><div class="tabs" role="tablist">${[...(wins ? [["match", "整場"]] : []), ["tactics", "戰術"], ["log", "逐拍"], ["players", "球員"], ["map", "落點"], ["about", "說明"]].map(([k, n]) => `<button role="tab" data-tab="${k}">${n}</button>`).join("")}</div><div class="pane" role="tabpanel"></div></aside>`;
     const q = (s) => root.querySelector(s);
-    Object.assign(this, { stage: q("#stage"), gl: q("#gl"), flat: q("#flat"), vid: q("#vid"), ink: q("#ink"), cals: q("#cals"), tele: q(".tele"), tl: q("#tl"), pane: q(".pane"), deck: q("#deck"), mini: q(".mini"), tag: q("[data-k=tag]"), rl: q("[data-k=rl]"), clock: q(".clock"), wipe: q("#wipe"), boot: q("#boot"), cap: q(".cap"), file: q("#file"), start: q(".begin"), row: q("[data-r=cam]") });
+    Object.assign(this, { stage: q("#stage"), gl: q("#gl"), flat: q("#flat"), vid: q("#vid"), pic: q("#pic"), ink: q("#ink"), cals: q("#cals"), tele: q(".tele"), tl: q("#tl"), pane: q(".pane"), deck: q("#deck"), mini: q(".mini"), tag: q("[data-k=tag]"), rl: q("[data-k=rl]"), clock: q(".clock"), wipe: q("#wipe"), boot: q("#boot"), cap: q(".cap"), file: q("#file"), start: q(".begin"), row: q("[data-r=cam]") });
     addEventListener("scroll", () => root.classList.toggle("away", this.paged && scrollY > this.tl.offsetHeight + 22), { passive: true }); // 播放鍵捲到畫面底下去了：畫面角落補一顆
     root.addEventListener("click", (e) => {
       const b = e.target.closest("button,[data-shot]"); if (!b) return; const d = b.dataset;
@@ -178,7 +178,7 @@ export class UI {
   live(t, r, b, over) { this.record.live(t, r, b); this.board.update(t, r, over); const idle = t <= r.start_t + 0.05 && r.i === 0; if (idle !== this.idle) { this.idle = idle; this.start.hidden = this.on || !idle; } }
 
   /** 畫面上下要留給按鈕和字幕的高度（像素） */
-  margins(W) { return document.body.classList.contains("hero") ? [50, 12] : [matchMedia("(max-width: 899px) and (min-height: 561px)").matches ? 10 : 66, 12]; }
+  margins(W) { return document.body.classList.contains("hero") ? [50, 12] : [matchMedia("(max-width: 899px) and (min-height: 561px), (max-width: 899px) and (orientation: portrait)").matches ? 10 : 66, 12]; }
 
   /** 量測標籤：[{x, y, html, big, ax, ay, w}]，自動錯開 */
   callouts(list, W, H) {

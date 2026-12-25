@@ -440,8 +440,8 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(url.path)
         if path == "/":
             return self._file(os.path.join(WEB, "app.html"))
-        if path == "/static/picker.js":
-            return self._file(os.path.join(WEB, "picker.js"))
+        if m := re.fullmatch(r"/static/(picker|player)\.js", path):
+            return self._file(os.path.join(WEB, m[1] + ".js"))
         if m := re.fullmatch(r"/static/([\w.-]+)", path):
             return self._file(os.path.join(WEB, m[1]), cache=True) if m[1] in ("icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2") else self._error(404, "找不到")
         if path == "/api/jobs":
@@ -499,7 +499,7 @@ class Handler(BaseHTTPRequestHandler):
                 video, back = "video" if job.file else None, f"/#{job.parent}" if job.parent in self.jobs.jobs else "/"
         except OSError:
             return self._error(404, "這支影片還沒有分析完")
-        self._send(200, render_viewer(result, video=video, back=back, more=more).encode(), "text/html; charset=utf-8")
+        self._send(200, render_viewer(result, video=video, back=back, more=more, player="/static/player.js").encode(), "text/html; charset=utf-8")
 
     def do_POST(self):
         url = urlparse(self.path)

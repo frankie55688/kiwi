@@ -109,6 +109,12 @@ def test_failure_message_retry_cancel_and_delete(web):
     assert not os.path.exists(folder) and web("GET", f"/api/jobs/{slow['id']}")[0] == 404
 
 
+def test_frame_by_frame_player_is_served(web):
+    """畫面和數據要對得上，結果頁得拿得到逐格放映的解碼端。"""
+    status, head, body = web("GET", "/static/player.js")
+    assert status == 200 and head["Content-Type"].startswith("text/javascript") and len(body) > 100_000 and b"Mediabunny (MPL-2.0)" in body[:200]
+
+
 def test_bad_requests(web):
     assert upload(web, "notes.txt")[0] == 415
     assert upload(web, **{"X-Start": "9:99:99:99"})[0] == 400
@@ -316,7 +322,7 @@ def test_whole_match_one_after_another(web, film, monkeypatch):
     d = until(lambda d: sorted(p["state"] for p in d["parts"]) == ["done", "running"])
     assert [round(t, 2) for t in order] == [round(spans[0][0], 2), round(spans[2][0], 2)]
     page = web("GET", f"/r/{job.id}/")[2].decode()
-    assert '"video": "video"' in page and f'"back": "/#{job.id}"' in page and '"have": 1' in page
+    assert '"video": "video"' in page and f'"back": "/#{job.id}"' in page and '"have": 1' in page and '"player": "/static/player.js"' in page
     gate.release()
     until(lambda d: sum(p["state"] == "done" for p in d["parts"]) == 2 and any(p["state"] == "running" for p in d["parts"]))
     assert json.loads(act("stop")[2])["whole"] is False  # 第二個做到一半：停下來

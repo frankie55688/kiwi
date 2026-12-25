@@ -61,7 +61,8 @@ const put = (name, data) => fs.writeFileSync(path.join(OUT, name), data), copy =
 
 // 1. 我們自己的程式
 for (const f of ["index.html", "style.css", "app.js", "crew.js", "live.js", "corners.js", "store.js", "coach.js", "engine.js", "film.js", "clip.js", "zip.js", "cvbind.mjs", "title.woff2", "licenses.txt"]) copy(path.join(HERE, f));
-for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2", "picker.js", "tactics.js"]) copy(path.join(APP, "web", f)); // 和電腦版的網頁共用
+const built = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date()); put("index.html", fs.readFileSync(path.join(HERE, "index.html"), "utf8").replace("__BUILT__", built)); // 首頁寫著哪一版，才知道手機上開的是不是新的
+for (const f of ["bc-SemiBold.woff2", "bc-Bold.woff2", "picker.js", "tactics.js", "player.js"]) copy(path.join(APP, "web", f)); // 和電腦版的網頁共用
 copy(path.join(APP, "web/viewer.html"), "viewer.txt"); // 有些網頁空間不提供第二個 .html
 { const d = JSON.parse(fs.readFileSync(arg("demo", new URL("demo.json", import.meta.url)))); d.meta.title = ""; delete d.meta.processing_s; put("demo.json", JSON.stringify(d)); } // 首頁播放的那一段；沒指定就用專案裡那段電腦模擬的，要公開的版本請用它
 for (const f of ["cvlite.mjs", "cvlite.wasm"]) copy(path.join(CV, f));

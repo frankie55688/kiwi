@@ -150,7 +150,7 @@ export class Painter {
  * → {blob, seconds, width, height, sound（own＝原聲、made＝合成、null）}；取消時回傳 null
  */
 export async function film(app, o) {
-  const { S, stage, ui } = app, f = o.format, c = o.canvas, g = c.getContext("2d", { alpha: false }), k = f.width / W, fps = o.fps || FPS, dt = 1 / fps, vid = ui.vid, samples = [], events = [], heard = [], n = o.clips.length;
+  const { S, stage, ui } = app, f = o.format, c = o.canvas, g = c.getContext("2d", { alpha: false }), k = f.width / W, fps = o.fps || FPS, dt = 1 / fps, samples = [], events = [], heard = [], n = o.clips.length;
   let config = null, color = null, broken = null, enc = null, lost = 0; c.width = f.width; c.height = f.height; app.enter(f); app.deep = !!o.deep; app.stop = !o.over || !!o.stop;
   try {
     const real = (o.over || o.intro) && (await app.probe(o.clips[0].r)), ar = real && o.over, how = (j) => (ar ? (app.can(o.clips[j].r) ? "ar" : null) : real && !j ? "intro" : null), total = o.clips.reduce((q, c, j) => q + app.begin(c, dt, how(j), []), 0), blur = document.createElement("canvas"), t0 = performance.now(); let i = 0; blur.width = 27; blur.height = 48;
@@ -167,8 +167,8 @@ export async function film(app, o) {
         done = app.move(dt, i * dt); if (S.ar.hole < 1 && lost < 9) lost = (await app.sync()) ? 0 : lost + 1; app.draw(dt); layer(app, g, f);
       } else if (done = app.tick(dt, i * dt), S.video) { // 開場：原影片在底下，3D 從右邊蓋過來
         if (lost < 3) lost = (await app.sync()) ? 0 : lost + 1; const q = app.rect(), [x0, y0, w0, h0] = q.inner, r = Math.max(stage.w / w0, stage.h / h0) * 1.05; g.fillStyle = "#04080f"; g.fillRect(0, 0, f.width, f.height);
-        if (vid.readyState > 1) { // 上下空的地方用放大模糊的同一格墊著
-          const b = blur.getContext("2d"), n = 27 / stage.w, X = (v) => (stage.w / 2 + (v - x0 - w0 / 2) * r) * n, Y = (v) => (stage.h / 2 + (v - y0 - h0 / 2) * r) * n; b.drawImage(vid, X(q.x), Y(q.y), q.w * r * n, q.h * r * n);
+        if (app.seen) { // 上下空的地方用放大模糊的同一格墊著
+          const b = blur.getContext("2d"), n = 27 / stage.w, X = (v) => (stage.w / 2 + (v - x0 - w0 / 2) * r) * n, Y = (v) => (stage.h / 2 + (v - y0 - h0 / 2) * r) * n; b.drawImage(app.pic, X(q.x), Y(q.y), q.w * r * n, q.h * r * n);
           g.globalAlpha = 0.45; g.drawImage(blur, 0, 0, f.width, f.height); g.globalAlpha = 1; picture(app, g, f);
         }
         app.tick(0, i * dt); const x = Math.round(((S.wipe - 0.02) / 0.96) * f.width * 1.05 - 0.025 * f.width), s = g.createLinearGradient(x - 46 * k, 0, x + 46 * k, 0); if (x < f.width) g.drawImage(ui.gl, Math.max(0, x), 0, f.width - Math.max(0, x), f.height, Math.max(0, x), 0, f.width - Math.max(0, x), f.height); // 等過影片，3D 要重畫才拿得到
@@ -186,12 +186,12 @@ export async function film(app, o) {
 }
 
 /** 疊圖的一格：原影片在底下，3D 畫的東西在上面 */
-function layer(app, g, f) { const { S, ui } = app; g.fillStyle = "#04080f"; g.fillRect(0, 0, f.width, f.height); if (S.ar.hole < 1 && ui.vid.readyState > 1) picture(app, g, f); g.drawImage(ui.gl, 0, 0, f.width, f.height); }
+function layer(app, g, f) { const { S, ui } = app; g.fillStyle = "#04080f"; g.fillRect(0, 0, f.width, f.height); if (S.ar.hole < 1 && app.seen) picture(app, g, f); g.drawImage(ui.gl, 0, 0, f.width, f.height); }
 let warp = null;
 /** 把原影片的這一格畫在該在的位置（相機會動就先搬正） */
-function picture({ stage, ui, rect, steady }, g, f) {
-  const q = rect(), z = f.width / stage.w, [x, y, w, h] = q.inner, at = steady(), c = at && (warp ??= new Warp()).draw(ui.vid, f.width, f.height, at.at.map((p) => p.map((v) => v * z))); if (c) return void g.drawImage(c, 0, 0);
-  g.save(); g.beginPath(); g.rect(x * z, y * z, w * z, h * z); g.clip(); g.drawImage(ui.vid, q.x * z, q.y * z, q.w * z, q.h * z); g.restore();
+function picture({ stage, pic, rect, steady }, g, f) {
+  const q = rect(), z = f.width / stage.w, [x, y, w, h] = q.inner, at = steady(), c = at && (warp ??= new Warp()).draw(pic, f.width, f.height, at.at.map((p) => p.map((v) => v * z))); if (c) return void g.drawImage(c, 0, 0);
+  g.save(); g.beginPath(); g.rect(x * z, y * z, w * z, h * z); g.clip(); g.drawImage(pic, q.x * z, q.y * z, q.w * z, q.h * z); g.restore();
 }
 
 /** 一張靜止畫面（開始之前先給人看成品的樣子）：停在第一個定格；o：{over, stop, deep, intro}，意思和 film 一樣。回傳整支影片大約幾秒 */

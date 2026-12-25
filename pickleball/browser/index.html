@@ -26,7 +26,7 @@
       <p class="lead">選一段影片，<wbr><span id="here">這台裝置</span>會自己<wbr>記下每一拍的<wbr>球速和落點，<wbr>還有第三拍、<wbr>丁克、<wbr>致勝球和失誤。</p>
       <p class="warn" id="cut" role="status" hidden></p>
       <label class="go" id="pick"><input id="file" type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv">選擇影片</label>
-      <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。</p>
+      <p class="note" id="safe">影片只在這台裝置上計算，不會上傳。<span id="ver">版本 __BUILT__</span></p>
       <p class="bad" id="cannot" role="alert" hidden></p>
       <section id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
       <details><summary>怎麼拍最準</summary><ul><li>架在底線後方，越高越好，四條邊線都要入鏡。</li><li>手機最好固定不動、橫著拍。手持的輕微晃動會自動修正。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：會先聽擊球聲列出每個回合，可以只點一個，也可以全部分析，合成一場。</li><li>比賽轉播也能分析，會自動略過重播和特寫。</li></ul></details>
@@ -78,6 +78,7 @@
       <div class="stats" id="stats"></div>
       <p class="heard" id="heard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2.500M8.200 8v8M12 3.500v17M15.800 7v10M18.500 12H21"/></svg><span></span></p>
       <p class="heard" id="edited" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.600"/><circle cx="6" cy="18" r="2.600"/><path d="M8.200 7.500 20 17M8.200 16.500 20 7"/></svg><span></span></p>
+      <div class="warn" id="stale" role="status" hidden><p>這筆是舊版分析的，球路和畫面可能對不上。</p><button class="lnk" id="anew">再選一次這支影片，重新分析</button></div>
       <button class="go" id="open">看影片和戰術紀錄</button>
       <div class="two three"><button class="alt" id="film">存成影片</button><button class="alt" id="poster">存成海報</button><button class="alt" id="save">存成網頁</button></div>
       <p class="note" id="told" role="status"></p>
