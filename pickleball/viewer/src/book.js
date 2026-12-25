@@ -67,8 +67,13 @@ export class Book {
     if (what === "csv") this.save();
   }
   save() {
-    const name = "pickle-replay-match.csv", blob = new Blob([csv(this.R.rallies, this.d)], { type: "text/csv;charset=utf-8" }); if (this.ui.opts.embed) return parent.postMessage({ save: { name, blob, type: "text/csv" } }, "*");
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    const name = "pickle-replay-match.csv", blob = new Blob([csv(this.R.rallies, this.d)], { type: "text/csv;charset=utf-8" }); if (this.ui.opts.embed) return (this.busy = true), parent.postMessage({ save: { name, blob, type: "text/csv" } }, "*");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); this.filed("ok"); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  /** 存檔的結果，寫在按鈕上幾秒。how：ok、fail、no（自己取消的） */
+  filed(how) {
+    this.busy = false; const b = this.ui.pane.querySelector("[data-m=csv]"); if (!b || how === "no") return; const was = (this.was ??= b.textContent);
+    b.textContent = how === "ok" ? "存好了" : "沒有存成功，再按一次"; clearTimeout(this.wait); this.wait = setTimeout(() => { const now = this.ui.pane.querySelector("[data-m=csv]"); if (now) now.textContent = was; }, 2500);
   }
   /** 重畫，但是停在原來看的地方 */
   show() { const { pane } = this.ui, box = pane.querySelector(".bk2"); if (!box) return; const y = pane.scrollTop; box.innerHTML = this.html(); pane.scrollTop = y; }
