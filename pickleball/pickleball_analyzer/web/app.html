@@ -76,6 +76,7 @@ input::placeholder{color:#64798f}
 .span .in input{height:46px}
 .also{display:flex;gap:12px;align-items:center;margin-top:16px;cursor:pointer}.also input{width:22px;height:22px;accent-color:var(--ball);flex:none}.also small{display:block;color:var(--mute);font-size:14px}
 .go{display:block;width:100%;height:54px;margin-top:16px;border-radius:9px;background:var(--ball);color:#141b00;font-weight:700;font-size:18px;transition:transform .1s,filter .15s}
+#all small{margin-left:9px;font-size:14px;font-weight:400;color:var(--mute)}#all.go{height:auto;min-height:58px;padding:7px 12px;line-height:1.3}#all.go small{display:block;margin:0;font-weight:600;color:#4a5400}#all.go:disabled{filter:none;background:var(--raise);color:var(--ink)}#all.go:disabled small{color:var(--mute)}
 .go:hover{filter:brightness(1.07)}.go:active{transform:scale(.985)}.go:disabled{filter:saturate(.25) brightness(.7);cursor:default}
 .lnk{color:var(--mute);font-size:14px;min-height:44px;padding:0 4px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--dim)}.lnk:hover{color:var(--ink)}
 .bad{color:#ffb3a6;font-size:15px;margin-top:12px;text-wrap:pretty}
@@ -143,8 +144,8 @@ details ul{padding:2px 0 8px 24px;color:#bccbdc;font-size:15px}details li{margin
       <div class="said"><span id="len"></span><span id="eta"></span></div>
       <p class="note" id="hint"></p>
       <p class="bad" id="oops" role="alert" hidden></p>
-      <button class="go" id="begin">分析這個回合</button>
       <button class="alt" id="all" hidden></button>
+      <button class="go" id="begin">分析這個回合</button>
     </section>
     <section class="box" id="past" hidden><h2>分析紀錄</h2><div id="list"></div></section>
     <section class="box" id="tips"><h2>怎麼拍最準</h2><ul style="padding-left:20px;color:#bccbdc;font-size:15px"><li>架在底線後方，越高越好；四條邊線都要入鏡。</li><li>手機固定不動，橫著拍。1080p、每秒 60 格最理想。</li><li>整場比賽的長影片也可以：先聽擊球聲列出每個回合，選一個來分析，或是全部做完，合成一份比賽報告。</li><li>每 10 秒的影片大約要算 20 秒；做 3D 動畫的話，時間再多一半以上。看電腦的快慢，會有出入。</li><li>比賽轉播、螢幕錄影也能分析，會自動略過重播與特寫。</li></ul></section>

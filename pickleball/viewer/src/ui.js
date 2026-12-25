@@ -24,7 +24,7 @@ const colorOf = (side) => `var(--${side})`;
 export class UI {
   constructor(root, replay, act, opts = {}) {
     this.R = replay; this.act = act; this.still = replay.meta.animated === false; root.classList.toggle("still", this.still); /* still：沒有做 3D 動畫 */ this.root = root; this.opts = opts; this.tab = "tactics"; this.filter = 0; this.flags = {}; this.cam = "auto"; this.can = !!replay.meta.cameras?.[0]?.P; this.posed = Object.values(replay.pose || {}).some((p) => p.parts?.length); const [vw, vh] = replay.picture(0).size; document.body.style.setProperty("--vr", (vh / vw).toFixed(4)); // can：知道攝影機在哪裡，選了原影片就能疊上去
-    const multi = replay.rallies.length > 1, wins = replay.match && multi;
+    const multi = replay.rallies.length > 1, wins = multi;
     this.wins = !!wins; this.scored = !wins && replay.rallies.some((r) => r.serving && r.score_after && r.score_after.near + r.score_after.far > 0) && !replay.rallies.some((r) => r.partial && r.i === 0);
     root.innerHTML = `
       <header id="top"><div class="bug${this.scored || wins ? "" : " plain"}">${opts.back || opts.embed ? `<${opts.embed ? 'button data-a="back"' : `a href="${esc(opts.back)}"`} class="bk" aria-label="${opts.embed ? "關閉" : "回到分析清單"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.500 5.500 8 12l6.500 6.500" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg></${opts.embed ? "button" : "a"}>` : ""}<div class="tm" style="--c:var(--near);padding-left:0">${this.team("near")}<b data-s="near" ${this.scored || wins ? "" : "hidden"}>0</b></div><div class="tm" style="--c:var(--far)">${this.team("far")}<b data-s="far" ${this.scored || wins ? "" : "hidden"}>0</b></div>
@@ -49,14 +49,14 @@ export class UI {
     addEventListener("scroll", () => root.classList.toggle("away", this.paged && scrollY > this.tl.offsetHeight + 22), { passive: true }); // 播放鍵捲到畫面底下去了：畫面角落補一顆
     root.addEventListener("click", (e) => {
       const b = e.target.closest("button,[data-shot]"); if (!b) return; const d = b.dataset;
-      if (d.a) act[d.a](); else if (d.see) act.see(d.see); else if (d.flip) act.flip(d.flip); else if (d.cam) act.camera(d.cam === "video" && this.cam === "video" ? "ar" : d.cam); else if (d.from) act.from(+d.from); else if (d.spot) act.spot(...d.spot.split(",").map(Number)); else if (d.rally) act.rally(+d.rally); else if (d.shot) act.shot(+d.shot); else if (d.tab) this.show(d.tab); else if (d.f != null) { this.filter = +d.f; this.show("map"); }
+      if (d.m) this.match.on(d.m); if (d.a) act[d.a](); else if (d.see) act.see(d.see); else if (d.flip) act.flip(d.flip); else if (d.cam) act.camera(d.cam === "video" && this.cam === "video" ? "ar" : d.cam); else if (d.from) act.from(+d.from); else if (d.spot) act.spot(...d.spot.split(",").map(Number)); else if (d.rally) act.rally(+d.rally); else if (d.shot) act.shot(+d.shot); else if (d.tab) this.show(d.tab); else if (d.f != null) { this.filter = +d.f; this.show("map"); }
     });
     root.addEventListener("change", (e) => { if (e.target === this.file && this.file.files[0]) act.video(this.file.files[0]), (this.file.value = ""); });
     const seek = (e) => { const r = this.tl.getBoundingClientRect(); act.seek(clamp((e.clientX - r.left - this.pad) / (r.width - 2 * this.pad), 0, 1), e.type !== "pointerup"); };
     this.tl.addEventListener("pointerdown", (e) => { this.tl.setPointerCapture(e.pointerId); this.scrub = true; seek(e); });
     this.tl.addEventListener("pointermove", (e) => { if (this.scrub) seek(e); });
     for (const k of ["pointerup", "pointercancel"]) this.tl.addEventListener(k, () => { if (this.scrub) { this.scrub = false; act.release(); } });
-    this.pad = 14; this.calPool = []; this.lineKey = null; if (wins) this.match = new Match(this); this.record = new Record(this); this.board = new Board(this, q("#board"), matchMedia("(prefers-reduced-motion: reduce)").matches); this.show("tactics");
+    this.pad = 14; this.calPool = []; this.lineKey = null; if (wins) this.match = new Match(this); this.record = new Record(this); this.board = new Board(this, q("#board"), matchMedia("(prefers-reduced-motion: reduce)").matches); this.show(wins ? "match" : "tactics");
   }
 
   /** 看實際影片：定格和取景的開關；看 3D 動畫：從哪個鏡頭看 */
@@ -83,6 +83,11 @@ export class UI {
     this.pane.innerHTML = { match: () => this.match.html(), tactics: () => this.record.html(), log: () => this.log(), players: () => this.players(), map: () => this.map(), about: () => this.about() }[tab](); this.top(); if (tab === "match") this.match.mount(), this.r && this.match.rally(this.r); if (tab === "tactics") this.record.mount();
   }
 
+  /** 直接看第 n 局的每個回合 */
+  list(n) {
+    if (!this.match) return; this.match.view = "book"; this.show("match"); const q = (s) => this.root.querySelector(s).offsetHeight, go = () => { const e = this.pane.querySelectorAll(".gm")[n - 1], y = e?.getBoundingClientRect().top; if (!e) return; if (this.paged) scrollTo({ top: scrollY + y - q("#top") - q("#stage") - q(".tabs") - 14, behavior: "instant" }); else this.pane.scrollTo({ top: this.pane.scrollTop + y - this.pane.getBoundingClientRect().top - 14, behavior: "instant" }); };
+    requestAnimationFrame(() => requestAnimationFrame(go)); // 等版面排好
+  }
   /** 手機直立時是整頁在捲，不然只有這個面板在捲 */
   get paged() { return getComputedStyle(this.pane).overflowY === "visible"; }
   /** 回到這一頁的開頭；整頁在捲的時候，最多捲回分頁列剛好貼著畫面的地方 */
@@ -149,7 +154,7 @@ export class UI {
     this.score(r, false); if (this.tab === "log" || (this.tab === "map" && this.filter < 0)) this.show(this.tab); this.match?.rally(r); this.record.rally(r); this.board.rally(r); this.lineKey = null;
   }
 
-  score(r, after) { if (!this.scored && !this.wins) return; const s = this.wins ? r.won[+after] : after ? r.score_after : r.score_before; for (const k of ["near", "far"]) this.root.querySelector(`[data-s=${k}]`).textContent = s[k]; }
+  score(r, after) { if (!this.scored && !this.wins) return; const p = this.wins && this.match.book.d.points[r.i], s = p ? p[after ? "after" : "before"] : ["near", "far"].map((k) => (after ? r.score_after : r.score_before)[k]); ["near", "far"].forEach((k, i) => (this.root.querySelector(`[data-s=${k}]`).textContent = p && p.sure < 0.5 ? "?" : s[i])); } // 這一局幾比幾
 
   /** 換了一拍：「逐拍」那一頁跟著標出來 */
   shot(s) {

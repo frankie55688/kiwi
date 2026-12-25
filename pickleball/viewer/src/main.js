@@ -38,7 +38,7 @@ export async function start(data, opts = {}) {
     flip: (k) => { if (k === "near") k = "full"; S[k] = !S[k]; if (k === "deep" && S.deep) S.stop = true; if (k === "stop" && !S.stop) { S.deep = false; if (S.hold) S.hold = null, S.play && roll(); } ui.flips(S); fresh = true; }, sound: () => { const on = sound.toggle(); ui.set("sound", on, on ? "sound" : "mute"); ui.vid.muted = !on; if (lit()) on && S.ar && S.play && !S.hold && !S.wait ? hum() : ui.vid.pause(); },
     camera: (k) => { S.view = k === "video" || k === "ar" ? "film" : "3d"; if (k === "video") return compare(); if (k === "ar") return overlay(); uncompare(); S.cam = k; if (k === "pov" && dir.mode === "pov" && !dir.free) { const i = players.findIndex((p) => p.id === dir.pov); dir.pov = players[(i + 1) % players.length].id; } dir.set(k); S.hold = null; ui.camera(k); if (k === "pov") ui.tag.textContent = `球員 ${dir.pov} 的視角`; fresh = true; },
     rally: (i) => { go(R.rallies[i].start_t); play(); }, shot: (i) => { const s = R.shots[i]; pause(); go(s.t, true); }, spot, /** 從第 i 拍前面一點開始播 */ from: (i) => { const s = R.shots[i], r = R.rallies[s.rally]; go(Math.max(r.start_t, s.t - 0.9)); play(); },
-    back: () => parent.postMessage({ close: 1 }, "*"),
+    back: () => parent.postMessage({ close: 1 }, "*"), over: () => !!S.over,
     /** 整場又分析好幾個回合：換成新的一份，回到現在這一刻 */
     more: () => { const at = +S.t.toFixed(2); if (opts.embed) return parent.postMessage({ more: at }, "*"); location.hash = `t=${at}`; location.reload(); },
     film: () => { pause(); studio.open(); }, montage: () => { pause(); studio.open(false, true); },
@@ -350,7 +350,7 @@ export async function start(data, opts = {}) {
   ui.camera("auto"); ui.flips(S); ui.playing(false); setTimeout(() => { if (dir.mode === "auto" && !dir.free) ui.tag.style.opacity = 0; }, 2600); frame(0); ui.boot.style.opacity = 0; setTimeout(() => ui.boot.remove(), 500);
   if (opts.embed) { // 嵌在別的網頁裡（瀏覽器版）：hero = 只留 3D 畫面，bare = 連下方的數字卡也不要
     const hero = (on) => { S.hero = on; document.body.classList.toggle("hero", on); layout(); };
-    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.grown != null) ui.match?.grown(d.grown); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.spot) spot(...d.spot); if (d.intro && !S.ar) intro(); if (d.film) pause(), studio.open(true, d.film === "best"); if (d.saved) studio.saved(d.saved); if (d.file && d.clip == null) S.file = d.file, S.given?.(), S.r && feed(S.r); if (d.clip != null) given(d.clip, d.file); });
+    addEventListener("message", ({ data: d }) => { if (!d) return; if (d.hero != null) hero(d.hero); if (d.grown != null) ui.match?.grown(d.grown); if (d.play != null) d.play ? play() : pause(); if (d.rally != null) act.rally(d.rally); if (d.list != null) ui.list(d.list); if (d.spot) spot(...d.spot); if (d.intro && !S.ar) intro(); if (d.film) pause(), studio.open(true, d.film === "best"); if (d.saved) studio.saved(d.saved); if (d.file && d.clip == null) S.file = d.file, S.given?.(), S.r && feed(S.r); if (d.clip != null) given(d.clip, d.file); });
     if (opts.hero) hero(true); if (opts.bare) document.body.classList.add("bare"); if (!real()) requestAnimationFrame(ready);
   }
   const at = opts.at ?? +(location.hash.match(/^#t=([\d.]+)$/)?.[1] ?? NaN); // 換成新的一份之後，接著看剛才那一刻

@@ -50,8 +50,8 @@
       <p class="note" id="hint">拖動兩端，留下要分析的回合。</p>
       <p class="bad" id="err" role="alert" hidden></p>
       <div id="anim" role="radiogroup" aria-label="要不要做 3D 動畫"><button role="radio" data-v="" aria-checked="true"><b>影片＋數據</b><small></small></button><button role="radio" data-v="1" aria-checked="false"><b>再加 3D 動畫</b><small></small></button></div>
-      <button class="go" id="begin">開始分析</button>
       <button class="alt wide" id="all" hidden></button>
+      <button class="go" id="begin">開始分析</button>
       <button class="lnk" id="other">換一支影片</button>
     </div>
 
@@ -75,6 +75,7 @@
     <div data-for="done" hidden>
       <h2 class="title" id="score"></h2>
       <p id="verdict"></p>
+      <div id="games" hidden></div>
       <div class="stats" id="stats"></div>
       <p class="heard" id="heard" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h2.500M8.200 8v8M12 3.500v17M15.800 7v10M18.500 12H21"/></svg><span></span></p>
       <p class="heard" id="edited" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.600"/><circle cx="6" cy="18" r="2.600"/><path d="M8.200 7.500 20 17M8.200 16.500 20 7"/></svg><span></span></p>

@@ -34,7 +34,7 @@ export class Picker {
   /** 知道影片多長了。回傳要不要先找回合 */
   open(n) {
     this.close(); this.n = n; this.a = 0; this.b = n <= HUNT ? n : 40; const { $ } = this; $("#trim").hidden = false; $("#hunt").hidden = $("#map").hidden = $("#ends").hidden = true; $("#picks").replaceChildren();
-    if (n > SHORT) $("#hunt").hidden = $("#map").hidden = $("#ends").hidden = false, ($("#ends").lastElementChild.textContent = mmss(n)); this.frame(); this.report(); this.chart(); return n > HUNT;
+    if (n > SHORT) $("#hunt").hidden = $("#map").hidden = $("#ends").hidden = false, ($("#ends").lastElementChild.textContent = mmss(n)); this.frame(); this.report(); this.chart(); this.whole(); return n > HUNT;
   }
   /** 分析完了：選到的那個回合做個記號，拍數換成實際的 */
   passed(rallies) { const r = this.list[this.now]; this.touched = true; if (r) this.past.add(r.start), rallies.length === 1 && (r.hits = rallies[0].shots.length); }
@@ -51,8 +51,12 @@ export class Picker {
     box.hidden = n < 2 || !(on || did); $(".watch", box).hidden = !watch; $("i", box).style.width = `${(100 * (did + (on ? part : 0))) / (n || 1)}%`;
     put($("p", box), on ? `整場分析中，完成 <b>${ok}</b> / <b>${n}</b>` : left.length ? `已分析 <b>${ok}</b> / <b>${n}</b> 個回合` : bad.size ? `分析好 <b>${ok}</b> / <b>${n}</b> 個回合` : `<b>${n}</b> 個回合都分析好了`);
     put($("small", box), [on && rest ? `大約還要 ${this.about(rest)}` : "", sorry].filter(Boolean).join("，")); $("small", box).hidden = !$("small", box).innerHTML;
-    b.hidden = n < 2 || this.share < 1 || !(on || left.length || bad.size); put(b, on ? "停下來" : left.length ? `分析${did ? "其餘" : "全部"} ${todo.length} 個回合<small>約 ${this.about(rest)}</small>` : `${sorry}，再試一次`);
+    const wait = !on && this.n > HUNT && this.share < 1 && !this.deaf; // 還在找回合：先等一下，不要只分析到一個就結束了
+    b.hidden = !wait && (n < 2 || !(on || left.length || bad.size)); b.disabled = wait; put(b, on ? "停下來" : wait ? "分析整場<small>正在找每個回合…</small>" : left.length ? `分析${did ? "其餘" : "整場"} ${todo.length} 個回合<small>約 ${this.about(rest)}</small>` : `${sorry}，再試一次`);
+    b.className = b.hidden || on ? "alt wide" : "go"; $("#begin").className = b.hidden || on ? "go" : "alt wide"; this.label();
   }
+  /** 只分析選到的那一個。有好幾個回合的時候，主要的按鈕是分析整場 */
+  label() { if (!this.n) return; const { $ } = this, r = this.list[this.now], only = $("#all").hidden || this.on ? "" : "只"; $("#begin").textContent = this.verb?.(r ?? null) ?? (r && this.bad.has(r.start) ? "再試一次這個回合" : r ? `${only}分析這個回合` : only ? "只分析選的這一段" : "開始分析"); }
   /** 從分析結果回來：同一支影片，先幫忙選下一個還沒分析的回合 */
   again() { if (!this.n) return; this.chips(); const all = [...this.$("#picks").children].map((e) => +e.dataset.i), k = all.indexOf(this.now), left = [...all.slice(k + 1), ...all.slice(0, Math.max(k, 0))].filter((i) => ![this.past, this.busy, this.bad].some((q) => q.has(this.list[i].start))); if (this.now >= 0 && left.length) this.choose(left[0]); else this.frame(), this.jump(this.a); this.chart(); }
 
@@ -103,7 +107,7 @@ export class Picker {
     $("[data-h=a]").style.left = P(a); $("[data-h=b]").style.left = P(b); $("[data-o=a]").style.cssText = `left:0;width:${P(a)}`; $("[data-o=b]").style.cssText = `right:0;width:${P(lo + hi - b)}`; $(".trim .sel").style.cssText = `left:${P(a)};width:${P(lo + s)}`; $(".win").style.cssText = `left:${L(lo)};width:${L(hi - lo)}`;
     for (const k of ["a", "b"]) { const h = $(`[data-h=${k}]`); h.setAttribute("aria-valuemin", 0); h.setAttribute("aria-valuemax", Math.round(n)); h.setAttribute("aria-valuenow", Math.round(this[k])); h.setAttribute("aria-valuetext", mmss(this[k])); }
     const m = $("#map"); m.setAttribute("aria-valuemax", Math.round(n)); m.setAttribute("aria-valuenow", Math.round(a)); m.setAttribute("aria-valuetext", this.now >= 0 ? `${mmss(this.list[this.now].first)} 的回合，約 ${this.list[this.now].hits} 拍` : mmss(a));
-    $("#len").innerHTML = `${mmss(a)} 到 ${mmss(b)}，<b>${s < 60 ? `${s.toFixed(0)} 秒` : mmss(s)}</b>`; const r = this.list[this.now], sad = r && this.bad.get(r.start), had = r && this.past.has(r.start); $("#eta").textContent = had ? "已經分析好了" : `約需 ${this.about(this.cost(s))}`; $("#begin").textContent = this.verb?.(r ?? null) ?? (sad ? "再試一次這個回合" : r ? "分析這個回合" : "開始分析");
+    $("#len").innerHTML = `${mmss(a)} 到 ${mmss(b)}，<b>${s < 60 ? `${s.toFixed(0)} 秒` : mmss(s)}</b>`; const r = this.list[this.now], sad = r && this.bad.get(r.start), had = r && this.past.has(r.start); $("#eta").textContent = had ? "已經分析好了" : `約需 ${this.about(this.cost(s))}`; this.label();
     for (const e of $("#picks").children) { const on = +e.dataset.i === this.now; e.setAttribute("aria-selected", on); e.tabIndex = on || (this.now < 0 && !e.previousSibling) ? 0 : -1; }
     $("#hint").textContent = sad ? `上次沒有成功：${sad}` : s > SHORT ? "這段比較長。先從一兩個回合開始，會快很多。" : this.past.size && this.list.length ? "綠色是分析過的實際拍數，其他是聽聲音估的。" : this.list.length ? "拍數是聽聲音估的。點一個回合，或拖動兩端自己選。" : this.deaf && n > SHORT ? "聽不到擊球聲，請自己拖到要分析的地方。" : "拖動兩端，留下要分析的回合。"; if (this.drawn !== this.now) this.chart();
   }

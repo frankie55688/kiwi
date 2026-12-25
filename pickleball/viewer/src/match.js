@@ -1,12 +1,10 @@
-// 「整場」分頁：兩隊各拿下幾個回合、走勢、最精彩的幾球、兩隊比較、每個回合。好幾個回合合併起來的比賽才有。
-import { TEAM, TYPE, ending, small, speed } from "./labels.js";
-import { THIRD } from "./record.js";
+// 「整場」分頁，兩頁：每一局每個回合（book.js）；走勢、最精彩的幾球、兩隊比較。影片裡有好幾個回合才有。
+import { TEAM, TYPE, small, speed } from "./labels.js";
+import { Book, clock } from "./book.js";
 import { tactics, tally } from "../../pickleball_analyzer/web/tactics.js";
 import { clamp } from "./replay.js";
 
-const p2 = (v) => String(v).padStart(2, "0"), SIDES = ["near", "far"], sum = (a) => a.reduce((p, q) => p + q, 0), mean = (a) => (a.length ? sum(a) / a.length : null);
-/** 影片的第幾秒 → 1:02:03 */
-export const clock = (s) => { const v = Math.max(0, Math.round(s)), h = Math.floor(v / 3600); return h ? `${h}:${p2(Math.floor(v / 60) % 60)}:${p2(v % 60)}` : `${Math.floor(v / 60)}:${p2(v % 60)}`; };
+const SIDES = ["near", "far"], sum = (a) => a.reduce((p, q) => p + q, 0), mean = (a) => (a.length ? sum(a) / a.length : null);
 const lasting = (s) => (s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
 
 /** 小人圖示：用影片裡真正的衣服顏色，一眼認得出誰是誰 */
@@ -52,21 +50,25 @@ export function montage(R, most = 5) {
 }
 
 export class Match {
-  constructor(ui) { this.ui = ui; this.R = ui.R; new ResizeObserver(() => { if (ui.tab === "match" && this.box && this.box.clientWidth !== this.W) this.draw(); }).observe(ui.pane); }
+  constructor(ui) { this.ui = ui; this.R = ui.R; this.view = "book"; this.book = new Book(ui); this.parts = this.R.match?.parts ?? [{ rallies: [0, this.R.rallies.length], turned: false }]; /* 一次分析好幾個回合的，就是一段 */ new ResizeObserver(() => { if (ui.tab === "match" && this.box && this.box.clientWidth !== this.W) this.draw(); }).observe(ui.pane); }
 
   html() {
-    const { R } = this, m = R.match, all = R.rallies, w = all.at(-1).won[1], none = all.filter((r) => !r.winner).length;
+    return `<div class="mt"><div class="vw" role="group" aria-label="要看什麼">${[["book", "每局每回合"], ["flow", "走勢和比較"]].map(([k, n]) => `<button data-m="view:${k}" aria-pressed="${this.view === k}">${n}</button>`).join("")}</div><div class="new" role="status">${this.news()}</div>${this.view === "book" ? `<div class="bk2">${this.book.html()}</div>` : this.flow()}</div>`;
+  }
+  on(cmd) { const [what, v] = cmd.split(":"); if (what === "view") (this.view = v), this.ui.show("match"); else this.book.on(cmd); }
+
+  flow() {
+    const { R } = this, m = R.match ?? {}, all = R.rallies, w = all.at(-1).won[1], none = all.filter((r) => !r.winner).length;
     const team = (k) => `<div style="--c:var(--${k})"><b class="n">${w[k]}</b><p><strong>${TEAM[k]}</strong><span>${R.players.filter((p) => p.team === k).map((p) => `<i title="${this.ui.name(p.id)}">${figure(p.wear)}<em class="n">${p.id}</em></i>`).join("")}</span></p></div>`;
-    return `<div class="mt"><div class="sc">${team("near")}${team("far")}</div>
+    return `<div class="sc">${team("near")}${team("far")}</div>
       <div class="seg" role="img" aria-label="${TEAM.near}拿下 ${w.near} 個回合，${TEAM.far}拿下 ${w.far} 個${none ? `，${none} 個沒拍到結果` : ""}">${[["near", w.near], ["", none], ["far", w.far]].filter((q) => q[1]).map(([k, n]) => `<i style="flex:${n};background:${k ? `var(--${k})` : "#3b4d64"}"></i>`).join("")}</div>
-      <p class="nt">上面是各拿下幾個回合，不是正式比分：匹克球只有發球方贏的回合才得分。${all.length} 個回合共 ${R.shots.length} 拍，真正在打的時間 ${lasting(m.played_s ?? sum(all.map((r) => r.end_t - r.start_t)))}。${none ? `有 ${none} 個回合沒拍到結果，沒有算進去。` : ""}</p>
-      <div class="new" role="status">${this.news()}</div>${m.found > all.length ? `<p class="nt">影片裡聽到 ${m.found} 個回合，這裡是已經分析好的 ${all.length} 個。</p>` : ""}${this.doubt()}
+      <p class="nt">上面是各拿下幾個回合，不是比分：匹克球只有發球方贏的回合才得分。${all.length} 個回合共 ${R.shots.length} 拍，真正在打的時間 ${lasting(m.played_s ?? sum(all.map((r) => r.end_t - r.start_t)))}。${none ? `有 ${none} 個回合沒拍到結果，沒有算進去。` : ""}</p>
+      ${this.doubt()}
       <button class="btn wide" data-a="montage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.200v13.600c0 .7.8 1.100 1.400.7l10-6.800c.5-.3.500-1.100 0-1.400l-10-6.800c-.6-.4-1.400 0-1.400.7z"/></svg>把精華做成影片</button>
       <h3>比賽走勢</h3><p class="ro" aria-live="off"></p><div class="ch" tabindex="0" role="slider" aria-label="比賽走勢：每個回合之後誰領先" aria-valuemin="1" aria-valuemax="${all.length}"></div>
       <div class="lg"><span><i style="background:var(--near)"></i>${TEAM.near}領先（往上）</span><span><i style="background:var(--far)"></i>${TEAM.far}領先（往下）</span></div>
       <h3>最精彩的幾球</h3>${moments(R).map((q) => `<button class="shot" ${q.from != null ? `data-from="${q.from}" style="--c:#8396ad"` : q.s ? `data-spot="${q.r.i},${q.s.n}" style="--c:var(--${q.s.side})"` : `data-rally="${q.r.i}" style="--c:#8396ad"`}><span class="bd">${q.from != null ? "⇅" : q.s ? q.s.player || "?" : "▸"}</span><span><strong>${q.name}</strong><small>第 ${q.r.i + 1} 回合 · ${q.sub}</small></span><span class="sp n">${q.value}<small>${q.unit}</small></span></button>`).join("")}
-      <h3>兩隊比較</h3>${this.versus()}
-      <h3>每個回合</h3><div class="ls">${all.map((r) => this.row(r)).join("")}</div></div>`;
+      <h3>兩隊比較</h3>${this.versus()}`;
   }
 
   /** 打開這一頁之後又分析好幾個回合 */
@@ -75,7 +77,7 @@ export class Match {
 
   /** 沒有把握的地方要講清楚 */
   doubt() {
-    const { R } = this, at = (k) => R.match.parts.flatMap((p) => ((p.unsure || []).includes(k) ? Array.from({ length: p.rallies[1] }, (_, i) => p.rallies[0] + i + 1) : [])), say = (list) => (list.length > 6 ? `有 ${list.length} 個回合` : `第 ${list.join("、")} 回合`), out = [];
+    const at = (k) => this.parts.flatMap((p) => ((p.unsure || []).includes(k) ? Array.from({ length: p.rallies[1] }, (_, i) => p.rallies[0] + i + 1) : [])), say = (list) => (list.length > 6 ? `有 ${list.length} 個回合` : `第 ${list.join("、")} 回合`), out = [];
     for (const k of SIDES) { const q = at(k); if (q.length) out.push(`${say(q)}分不清楚${TEAM[k]}的兩位球員（穿得太像或看不清楚），這兩人的個人數據可能對調了；隊伍的輸贏不受影響。`); }
     const q = at("ends"); if (q.length) out.push(`${say(q)}不確定兩隊有沒有換場地，輸贏可能算到另一隊。`);
     return out.map((s) => `<p class="nt warn">${s}</p>`).join("");
@@ -96,11 +98,6 @@ export class Match {
     }).join("")}</div>`;
   }
 
-  row(r) {
-    const t = tactics(r), b = t.exchanges.at(-1)?.broken_by, bits = [clock(r.start_t), t.third && `第三拍${THIRD[t.third.kind]}`, t.dinks && `丁克 ${t.dinks} 拍`, b && `${b.player} 號先打破`].filter(Boolean);
-    return `<button class="shot" data-rally="${r.i}" style="--c:${r.winner ? `var(--${r.winner})` : "#8396ad"}"><span class="bd">${r.i + 1}</span><span><strong>${r.winner ? `${TEAM[r.winner]}拿下` : "沒拍到結果"}${r.reason && r.reason !== "unknown" ? `，${ending(r.reason, r)}` : ""}</strong><small>${bits.join(" · ")}</small></span><span class="sp n">${r.shots.length}<small>拍</small></span></button>`;
-  }
-
   /** 這一回合的一句話 */
   read(r) { return `<b>第 ${r.i + 1} 回合</b> ${clock(r.start_t)}　${r.winner ? `<i style="background:var(--${r.winner})"></i>${TEAM[r.winner]}拿下` : "沒拍到結果"}　${r.shots.length} 拍`; }
 
@@ -117,7 +114,7 @@ export class Match {
 
   /** 上面：打完每個回合之後領先幾個回合。下面：每個回合打了幾拍，顏色是拿下的那一隊 */
   draw() {
-    const { R, box } = this; if (!box || !box.clientWidth) return; const all = R.rallies, W = (this.W = box.clientWidth), part = (r) => R.match.parts[r.part] || {}, skip = all.map((r, i) => i > 0 && part(r).order > part(all[i - 1]).order + 1), ends = all.map((r, i) => i > 0 && part(r).turned !== part(all[i - 1]).turned);
+    const { R, box } = this; if (!box || !box.clientWidth) return; const all = R.rallies, W = (this.W = box.clientWidth), part = (r) => this.parts[r.part ?? 0] || {}, skip = all.map((r, i) => i > 0 && part(r).order > part(all[i - 1]).order + 1), ends = all.map((r, i) => i > 0 && part(r).turned !== part(all[i - 1]).turned);
     const L = 8, E = 12, unit = (W - L - E) / (all.length + 0.8 * skip.filter(Boolean).length), lead = all.map((r) => r.won[1].near - r.won[1].far), hi = Math.max(2, ...lead), lo = Math.min(-2, ...lead), T = 20, D = 108, Y = (d) => T + ((hi - d) / (hi - lo)) * (D - T), y0 = Y(0), B = 178, most = Math.max(...all.map((r) => r.shots.length)), h = (n) => Math.max(3, (n / most) * 44);
     let x = L, line = `M${L} ${y0.toFixed(1)}`, dots = "", bars = "", marks = "", faint = ""; const f = (v) => v.toFixed(1), bw = clamp(unit - 2, 1.2, 22), rad = unit > 13 ? 4 : unit > 6 ? 2.6 : 0; this.mid = []; this.pts = [];
     all.forEach((r, i) => {
@@ -143,5 +140,5 @@ export class Match {
   }
 
   /** 換到另一個回合了 */
-  rally(r) { if (this.ui.tab !== "match") return; for (const b of this.ui.pane.querySelectorAll(".ls [data-rally]")) { if (+b.dataset.rally === r.i) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); } if (this.at == null) this.point(null); }
+  rally(r) { if (this.ui.tab !== "match") return; this.book.rally(r); if (this.at == null) this.point(null); }
 }
