@@ -66,7 +66,7 @@ def test_camera_delay_is_heard(seed, delay):
 
 @pytest.mark.parametrize("seed, cut, delay", [(1501, 4.0614, 0.1782), (1502, 4.8013, -0.135), (1506, 4.3768, -0.173)])
 def test_camera_delay_from_a_single_cut(seed, cut, delay):
-    """一個回合只切換一次，而且前後剛好有人擊球：同一段飛行解釋不了，要連同擊球一起解。還是看不出來就要說不確定，可以沿用別的片段量到的。"""
+    """一個回合只切換一次，而且前後剛好有人擊球：同一段飛行解釋不了，要連同擊球一起解。還是看不清楚就用最可能的值、說不確定，可以沿用別的片段量到的。"""
     d = simulate_tracks(seed, n_rallies=1, cams=[HIGH, SIDE], cuts=[cut], delays=[0.0, delay])
     cams = [Camera(Court(c.corners()), (c.width, c.height)) for c in d["cams"]]
     a = np.stack([c.P for c in cams]), d["traj"], d["cam"], d["fps"], noise_by_camera(d["traj"], d["cam"], 2)
@@ -74,7 +74,7 @@ def test_camera_delay_from_a_single_cut(seed, cut, delay):
     assert estimate_delays(*a, sure=sure)[1] == 0 and sure == [True, False]
     found = estimate_delays(*a, feet=d["feet"], sure=sure)[1]
     if seed == 1506:
-        assert found == 0 and sure == [True, False]
+        assert found == pytest.approx(delay * d["fps"], abs=1.5) and sure == [True, False]  # 猜得到大概，但不算量到了
         meta = {"cameras": [{"center_ft": (c.center + 0.4).tolist(), "delay_s": s, "synced": True} for c, s in zip(cams[::-1], (0.0, 0.17))]}  # 那一段的主機位是另一台
         known = recall([remember(meta), []], [c.center for c in cams], d["fps"])
         assert known == {(0, 1): pytest.approx(-0.17 * d["fps"])}
@@ -158,6 +158,19 @@ def test_the_timing_search_walks_all_the_way_down(monkeypatch, truth):
     traj, cam, feet = np.zeros((200, 2)), np.repeat([0, 1], 100), {1: np.tile([10.0, 40.0], (200, 1))}
     got = sync.by_play(np.zeros((2, 3, 4)), traj, cam, feet, 50.0, np.ones(2), 0, 1, workers=1)
     assert got[0] == (truth if truth != -40 else 0)  # 超出合理範圍的不採用
+
+
+def test_a_delay_that_is_certain_but_not_exact_is_still_used(monkeypatch):
+    """換鏡頭的地方分不清慢 6 幀還是 9 幀，但一定不是 0：用最可能的，不能當成沒有（以前球路在那裡斷掉，一個回合變成兩個）。真的沒有延遲就是 0。"""
+    traj, cam, feet = np.zeros((400, 2)), np.repeat([0, 1], 200), {1: np.tile([10.0, 40.0], (400, 1))}
+    for good, low, high in (((6, 9), 5.5, 9.5), ((0,), 0, 0)):
+        monkeypatch.setattr(sync, "_play_cost", lambda job: (0.0 if len(job[1]) * 50 / job[5] < 150 else 20.0 * (min(abs(abs(job[-1]) * 50 / job[5] - g) for g in good) > 1.2)) + 0.1 * (min(abs(job[-1] * 50 / job[5] - g) for g in good) > 1.2))
+        at, clear, _, gain = sync.by_play(np.zeros((2, 3, 4)), traj, cam, feet, 50.0, np.ones(2), 0, 1, workers=1, guess=True)
+        assert low <= at <= high and clear < sync.SURE and (gain > sync.SURE) == (at > 0), (good, at, clear, gain)
+    monkeypatch.setattr(sync, "by_play", lambda *a, **k: (-4.4, 0.1, 45.0, 21.5))
+    sure = [True, True]
+    late = sync.estimate_delays(np.zeros((2, 3, 4)), np.full((400, 2), np.nan), cam, 50.0, np.ones(2), feet=feet, sure=sure, workers=1)
+    assert late.tolist() == [0, -4.4] and sure == [True, False]  # 用在這個回合，但不給別的回合沿用
 
 
 @pytest.mark.parametrize("n", [2, 4, 5, 9, 44])

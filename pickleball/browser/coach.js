@@ -2,6 +2,7 @@
 // 講評裡的「第 12 拍」會變成按鈕，按下去影片就倒回那一拍。
 
 import { TEAM, TYPE, tactics } from "./tactics.js";
+import { games, hinted } from "./score.js";
 
 const WHY = { winner: "致勝球", ace: "發球直接得分", net: "失誤：沒過網", out: "失誤：出界", serve_fault: "發球失誤", two_bounce_fault: "違反兩跳規則", kitchen_fault: "廚房區犯規", unknown: "結果沒拍到" };
 const MOST = 240; // 最多列幾拍，再多就只列回合結果
@@ -28,8 +29,9 @@ function plan(q) {
   if (t.end) bits.push(t.end.kind === "winner" ? `${who(t.end)} 致勝` : `${who(t.end)} ${t.end.forced ? "被逼出失誤" : "自己失誤（非受迫）"}`); return bits.join("；") || "沒有可以記的";
 }
 
-/** 整場的數字 → 給模型看的文字 */
+/** 整場的數字 → 給模型看的文字。r.fixed：使用者改過的比分 */
 export function sheet(r) {
+  const d = r.rallies.length > 1 ? games(r.rallies, r.meta.match, hinted(r.rallies, r.fixed)) : null;
   const ids = r.players.map((p) => +p.id), team = Object.fromEntries(r.players.map((p) => [+p.id, p.team])), out = []; let left = MOST;
   out.push("【球員】"); for (const id of ids) {
     const s = r.player_stats?.[id]; if (!s?.shots) { out.push(`球員 ${id}（${TEAM[team[id]]}）：沒有擊球`); continue; }
@@ -42,9 +44,10 @@ export function sheet(r) {
     out.push("", `【整場】${r.rallies.length} 個回合，${TEAM.near}拿下 ${won("near")}，${TEAM.far}拿下 ${won("far")}${none ? `，${none} 個沒拍到結果` : ""}。${found > r.rallies.length ? `影片裡總共有大約 ${found} 個回合，其他的還沒分析。` : ""}`);
     for (const k of ["near", "far"]) if (vague(k)) out.push(`第 ${vague(k)} 回合：分不清楚${TEAM[k]}的兩個人，那幾個回合裡這一隊的球員編號可能對調。`);
   }
+  if (d) out.push("", `【比分】從發球權和輸贏推出來的，不一定全對：${d.games.map((g) => `第 ${g.n} 局（第 ${g.first + 1} 到 ${g.first + g.count} 回合）${TEAM.near} ${g.after[0]} 比 ${g.after[1]} ${TEAM.far}，${g.winner ? `${TEAM[g.winner]}贏` : "還沒打完"}`).join("；")}。`);
   r.rallies.forEach((q, i) => {
-    const last = q.shots.find((s) => s.n === q.decided_by), end = q.winner ? `${TEAM[q.winner]}得分，${WHY[q.reason] || q.reason}${last ? `（第 ${last.n} 拍，球員 ${last.player ?? "不明"}）` : ""}` : "結果不明";
-    out.push("", `【第 ${i + 1} 回合】${q.shots.length} 拍，${Math.round(q.duration_s ?? q.end_t - q.start_t)} 秒，${q.server ? `球員 ${q.server} 發球，` : ""}${end}${q.partial ? "（只拍到一部分）" : ""}`);
+    const p = d?.points[i], won = p ? p.winner : q.winner, last = q.shots.find((s) => s.n === q.decided_by), how = won === q.winner ? `${WHY[q.reason] || q.reason}${last ? `（第 ${last.n} 拍，球員 ${last.player ?? "不明"}）` : ""}` : "怎麼結束的沒拍清楚", end = won ? `${TEAM[won]}拿下${p?.point ? "並得 1 分" : ""}，${how}` : "結果不明";
+    out.push("", `【第 ${i + 1} 回合】${p?.sure > 0.6 ? `第 ${p.game} 局 ${p.before.join(" 比 ")}，` : ""}${q.shots.length} 拍，${Math.round(q.duration_s ?? q.end_t - q.start_t)} 秒，${q.server ? `球員 ${q.server} 發球，` : ""}${end}${q.partial ? "（只拍到一部分）" : ""}`);
     out.push(`戰術：${plan(q)}`); if (left < q.shots.length) return; left -= q.shots.length; out.push(`拍 | 球員 | 球種 | 球速 | 過網 | 擊球高 | 怎麼接 | 反應 | 落點 | 落點離對手 | 離廚房線 ${ids.join("/")}`);
     for (const s of q.shots) {
       const land = s.landing, foes = land && !short(s) && (s.landing_in || s.result === "in_play") ? ids.filter((id) => team[id] !== s.side).map((id) => feet(r, id, s.landing_t ?? s.t)).filter(Boolean).map((p) => Math.hypot(p[0] - land[0], p[1] - land[1])) : [];

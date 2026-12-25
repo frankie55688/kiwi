@@ -198,27 +198,33 @@ def _play_cost(job) -> float:
     return float(dec._search(s, e)[1]) + float(count - len(vis))  # 兩邊重疊而沒用到的觀測，也算它一般的代價，不同的延遲才能比
 
 
-def by_play(P, traj, cam, feet, fps, sigma, i, j, reach: float = 0.3, workers=None, around: float = 1.15, most: int = 3):
-    """機位 j 比 i 慢幾幀？→ (延遲, 比別的可能好多少, 代價)，沒有可以用的切換時回傳 None。
+def by_play(P, traj, cam, feet, fps, sigma, i, j, reach: float = 0.3, workers=None, around: float = 1.15, most: int = 3, guess: bool = False):
+    """機位 j 比 i 慢幾幀？→ (延遲, 比別的可能好多少, 代價, 比「沒有延遲」好多少)，沒有可以用的切換時回傳 None。
 
-    先隔 60 幾毫秒試一次，再往最好的兩個附近細找；幀率高的影片這一步只用一半的幀。最後用全部的幀比較前三名。"""
-    vis, w, cuts, sides = np.isfinite(traj[:, 0]), int(around * fps), [], {}
+    先隔 60 幾毫秒試一次，再往最好的兩個附近細找；幀率高的影片這一步只用一半的幀。最後用全部的幀比較前三名。
+    guess：說不準是幾幀時，切換前後多看一點，只比較前三名和「沒有延遲」，回傳最可能的（最後一個數字只有這時候才有）。"""
+    vis, sides = np.isfinite(traj[:, 0]), {}
     for p, xy in feet.items():
         if np.isfinite(xy[:, 1]).any():
             sides[p] = "near" if np.nanmedian(xy[:, 1]) > 22 else "far"
-    for c in np.where(((cam[1:] == j) & (cam[:-1] == i)) | ((cam[1:] == i) & (cam[:-1] == j)))[0] + 1:
-        a, b = c - 1, c
-        while a > max(0, c - w) and cam[a - 1] == cam[c - 1]:
-            a -= 1
-        while b < min(len(cam), c + w) and cam[b] == cam[c]:
-            b += 1
-        if min(vis[a:c].sum(), vis[c:b].sum()) >= max(5, 0.12 * fps):
-            cuts.append((int(vis[max(a, c - w // 2):c].sum() + vis[c:c + w // 2].sum()), a, c, b))
-    cuts = sorted(cuts, reverse=True)[:most]
+
+    def windows(w):  # 每次切換的前後各看 w 幀
+        out = []
+        for c in np.where(((cam[1:] == j) & (cam[:-1] == i)) | ((cam[1:] == i) & (cam[:-1] == j)))[0] + 1:
+            a, b = c - 1, c
+            while a > max(0, c - w) and cam[a - 1] == cam[c - 1]:
+                a -= 1
+            while b < min(len(cam), c + w) and cam[b] == cam[c]:
+                b += 1
+            if min(vis[a:c].sum(), vis[c:b].sum()) >= max(5, 0.12 * fps):
+                out.append((int(vis[max(a, c - w // 2):c].sum() + vis[c:c + w // 2].sum()), a, c, b))
+        return sorted(out, reverse=True)[:most]
+
+    cuts = windows(int(around * fps))
     if not cuts:
         return None
 
-    def look(run, into, ds, skip):
+    def look(run, into, ds, skip, cuts=cuts):
         ds, todo = sorted({d for d in ds if d not in into and abs(d) <= far}), []
         for d in ds:
             for _, a, c, b in cuts:
@@ -244,10 +250,20 @@ def by_play(P, traj, cam, feet, fps, sigma, i, j, reach: float = 0.3, workers=No
             if abs(d) >= far or {d - 1, d + 1} <= full.keys():
                 break
             look(run, full, (d - 1, d + 1), 1)
-        if abs(d) >= far or not np.isfinite([full[d - 1], full[d], full[d + 1]]).all():
-            return 0.0, 0.0, full[d]
-        l, m, r = full[d - 1], full[d], full[d + 1]
-        return d + float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)), min((c for q, c in full.items() if abs(q - d) > apart), default=m) - m, m
+        at, clear, m = 0.0, 0.0, full[d]
+        if abs(d) < far and np.isfinite([full[d - 1], m, full[d + 1]]).all():
+            l, r = full[d - 1], full[d + 1]
+            at, clear = d + float(np.clip(0.5 * (l - r) / max(l - 2 * m + r, 1e-6), -0.5, 0.5)), min((c for q, c in full.items() if abs(q - d) > apart), default=m) - m
+        if clear >= SURE or not guess:
+            return at, clear, m, 0.0
+        long = {}
+        look(run, long, [0, *best], skip, windows(int(2.6 * fps))[:1])
+        q, v = np.array(list(long), float), np.array(list(long.values())) + 0.5 * (np.array(list(long)) / fps / 0.12) ** 2  # 轉播的機位很少差到 0.2 秒以上
+        k = int(np.argmin(v))
+        if not np.isfinite(v[k]):
+            return at, clear, m, 0.0
+        near = np.where(q * q[k] > 0, np.exp(np.clip(v[k] - v, -50, 0)), 0.0)  # 差不多好的幾個取平均
+        return (float((near * q).sum() / near.sum()) if q[k] else 0.0), clear, m, float(np.nan_to_num(long[0] - v[k], posinf=2 * SURE))
 
     workers = min(len(cuts) * 9, workers or os.cpu_count() or 1)
     try:
@@ -350,10 +366,10 @@ def estimate_delays(P: np.ndarray, traj: np.ndarray, cam: np.ndarray, fps: float
             print("   用聽的：", heard)
     for key, (_, w) in list(rel.items()):
         if w < SURE and feet:
-            got = by_play(P, traj, cam, feet, fps, sigma, *key, reach, workers)
+            got = by_play(P, traj, cam, feet, fps, sigma, *key, reach, workers, guess=True)
             if verbose:
-                print(f"   完整解碼 {key}：{got and f'延遲 {got[0]:+.1f} 幀，比其他的好 {got[1]:.1f}'}")
-            if got and got[1] >= SURE:
+                print(f"   完整解碼 {key}：{got and f'延遲 {got[0]:+.1f} 幀，比其他的好 {got[1]:.1f}，比沒有延遲好 {got[3]:.1f}'}")
+            if got and max(got[1], got[3]) >= SURE:  # 確定有延遲、只是說不準是幾幀：用最可能的，但不給別的片段沿用。當成沒有的話，球路會在切換的地方斷掉，一個回合變成兩個
                 rel[key] = got[:2]
     out, done, true = np.zeros(count), {0}, {0}
     while todo := [(w, k) for k, (_, w) in rel.items() if (k[0] in done) != (k[1] in done)]:  # 沒有直接切換過的機位，經由其他機位推算

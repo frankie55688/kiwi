@@ -91,6 +91,13 @@ def test_a_jump_to_another_moment_is_found():
     assert find_jumps(*footage()) == [100]
 
 
+def test_one_frame_too_many_at_the_end():
+    """影片尾端多解到一格、而且那一格剛好突變：以前整個分析會當掉。"""
+    raw, cam, courts = footage()
+    raw.change[len(cam)] = 9000.0
+    assert find_jumps(raw, cam, courts) == [100]
+
+
 def test_what_is_not_a_jump():
     assert find_jumps(*footage(after=BEFORE)) == []  # 閃光燈：大家還站在原地
     assert find_jumps(*footage(spike=1500.0)) == []  # 畫面沒有突變：只是認錯人

@@ -252,7 +252,7 @@ def find_jumps(raw: Raw, cam: np.ndarray, courts: list[Court]) -> list[int]:
             far = 4 + 4.6 * max(0.0, (q - p) / raw.fps - 0.1)
             if min(len(a), len(b)) >= 3 and _apart(a, b) > far and (cam[e] == cam[f] or _apart(a, spin - b) > far):
                 out.append(int(f))
-    g = np.array(sorted(raw.change), int)
+    g = np.array(sorted(f for f in raw.change if f < len(cam)), int)  # 影片尾端的時間格有時會多出一格
     if len(g) < 8:
         return out
     k = video.shrink(raw.size[0])
