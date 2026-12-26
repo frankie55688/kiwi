@@ -321,13 +321,16 @@ def link(cands: list[np.ndarray], score: list[np.ndarray], fps: float, max_speed
     return pick
 
 
-def _chain(ends: np.ndarray, weight: np.ndarray, vmax: float, cfg: LinkConfig) -> np.ndarray:
-    """ends：(段數, 起訖, [幀, x, y])。前後接得起來、總分最高的那些段落。→ 要不要留下 (段數,)"""
+def _chain(ends: np.ndarray, weight: np.ndarray, vmax, cfg: LinkConfig) -> np.ndarray:
+    """ends：(段數, 起訖, [幀, x, y])。前後接得起來、總分最高的那些段落。→ 要不要留下 (段數,)
+
+    vmax：每幀最多移動多遠；畫面各處的比例差很多時，給每一段起訖各自的 (段數, 起訖)。"""
     n = len(ends)
+    vmax = np.broadcast_to(vmax, (n, 2))
     best, back = np.array(weight, float), np.full(n, -1)
     for j in range(1, n):
         gap, move = ends[j, 0, 0] - ends[:j, 1, 0], np.hypot(*(ends[j, 0, 1:] - ends[:j, 1, 1:]).T)
-        before = best[:j] - np.where(move > 1.2 * vmax * gap, cfg.leap, 0.0)
+        before = best[:j] - np.where(move > 1.2 * np.maximum(vmax[j, 0], vmax[:j, 1]) * gap, cfg.leap, 0.0)
         i = j - 1 - int(np.argmax(before[::-1]))
         if before[i] > 0:
             best[j], back[j] = weight[j] + before[i], i

@@ -84,8 +84,10 @@ def own(r: dict, field: str, who: tuple = ("mine", "blind")):
 
 
 def answer(r: dict, field: str):
-    """最後採用的答案；沒有人填過就是 None。"""
+    """最後採用的答案；沒有人填過就是 None。看過、按了確認的那幾分，用確認當時軟體的答案，之後軟體重算也不會變。"""
     v = own(r, field)
+    if v is None and field in r.get("kept", {}):
+        return r["kept"][field]
     return (r["auto"].get(field) or {}).get("v") if v is None else v
 
 
@@ -242,8 +244,9 @@ def edit(sheet: dict, op: dict) -> list:
         r["state"] = new
         if new == "done" and sheet["blind"] and not r.get("locked"):
             r["locked"] = _now()  # 自己先標的答案從這裡開始不能再改
+        r.pop("kept", None)
         if new == "done":
-            r["seen"] = _now()
+            r["seen"], r["kept"] = _now(), {f: a["v"] for f, a in r["auto"].items() if f in FIELDS}
         return [r["id"], "state", old, new, "blind" if sheet["blind"] else ""]
     if do == "game":
         old = r.get("new_game")
@@ -289,7 +292,8 @@ def _span(r: dict) -> tuple[float, float]:
 
 def refresh(sheet: dict, found: list[dict], about: dict, teams: dict) -> dict:
     """軟體重新算好的每一分（{"id", "auto", "shots", …}）放進來。自己標過的都留著，用時間對到同一分；軟體上一次的答案收進 older。"""
-    if sheet["rallies"] and sheet["about"] != about:
+    same = lambda q: {k: v for k, v in q.items() if k != "measured"}  # 邊做邊量出來的，不算換了一次分析
+    if sheet["rallies"] and same(sheet["about"]) != same(about):
         sheet["older"].append({"about": sheet["about"], "auto": {r["id"]: r["auto"] for r in sheet["rallies"] if r["auto"]}})
     old, out = list(sheet["rallies"]), []
     for q in found:

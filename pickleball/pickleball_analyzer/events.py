@@ -103,9 +103,9 @@ class _At:
 
 
 def _decode_span(args):
-    P, traj, fps, feet, sides, sigma, cfg, cam, late, swings, s, e = args
+    P, traj, fps, feet, sides, sigma, cfg, cam, late, swings, view, heard, s, e = args
     players = {p: {"pos": _At(feet[p]), "side": sides[p], "swing": swings.get(p)} for p in sides}
-    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam, late).decode(s, e)
+    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam, late, view, heard).decode(s, e)
 
 
 def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray:
@@ -115,23 +115,27 @@ def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray
 
 def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cfg: DecoderConfig | None = None,
                 sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
-                late: np.ndarray | None = None, swings: dict | None = None, jumps=()) -> list[RallyTrack]:
+                late: np.ndarray | None = None, swings: dict | None = None, jumps=(), view: np.ndarray | None = None, sides: dict | None = None,
+                heard: np.ndarray | None = None) -> list[RallyTrack]:
     """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。
 
     P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面），
     late 是每一幀比它的時間格晚多少（不到一幀的部分；見 sync.py）；swings 是各球員的球拍位置（見 pose.swing）。
-    jumps：跳接後的第一幀：前後是不相干的兩段，解其中一段時，另一段當作不是現場畫面。"""
+    jumps：跳接後的第一幀：前後是不相干的兩段，解其中一段時，另一段當作不是現場畫面。
+    view：鏡頭會動的時候，每一幀用 P 的第幾個；cam 是第幾個連續鏡頭。sides：每位球員在哪一側（沒給就看平均位置）。
+    heard：每一幀如果有人擊球，錄音聽起來像不像（見 RallyDecoder）。"""
     P = np.asarray(P, float).reshape(-1, 3, 4)
     own = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
     take = np.searchsorted(np.sort(jumps), np.arange(len(traj)), "right") if len(jumps) else np.zeros(len(traj), int)
     traj = np.where((own >= 0)[:, None], traj, np.nan)
-    sigma = noise_by_camera(traj, own, len(P)) if sigma is None else np.broadcast_to(np.asarray(sigma, float), len(P))
-    traj = drop_outliers(traj, sigma[np.maximum(own, 0)], own + len(P) * take)
+    count = len(P) if view is None else int(max(own.max(), 0)) + 1
+    sigma = noise_by_camera(traj, own, count) if sigma is None else np.broadcast_to(np.asarray(sigma, float), count)
+    traj = drop_outliers(traj, sigma[np.maximum(own, 0)], own + count * take)
     feet = {p: np.asarray(xy, float) for p, xy in feet.items()}
-    sides = player_sides(feet)
+    sides = sides or player_sides(feet)
     spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own, jumps=jumps)
     only = lambda s: (traj, own) if not take[-1] else (np.where((take == take[s])[:, None], traj, np.nan), np.where(take == take[s], own, -1))
-    jobs = [(P, q, fps, feet, sides, sigma, cfg, c, late, swings or {}, s, e) for s, e in spans for q, c in [only(s)]]
+    jobs = [(P, q, fps, feet, sides, sigma, cfg, c, late, swings or {}, view, heard, s, e) for s, e in spans for q, c in [only(s)]]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []
 

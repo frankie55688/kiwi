@@ -131,7 +131,7 @@ def _row(k: int, p, s: Span | None, lo: float, hi: float) -> dict:
 
 
 def cut(path: str, box=None, tell=None) -> dict:
-    """影片 → {"rallies": 每一分, "board": 計分板在哪裡或 None, "length": 秒, "note": 要告訴人的話}。tell(0–1)：做到哪裡。"""
+    """影片 → {"rallies": 每一分, "board": 計分板在哪裡或 None, "length": 秒, "note": 要告訴人的話, "clicks": 每一聲像擊球的聲音在第幾秒}。tell(0–1)：做到哪裡。"""
     say = (lambda a, b: lambda f: tell(a + (b - a) * min(max(f, 0.0), 1.0))) if tell else (lambda a, b: None)
     e = rallies.energy(path)
     frames = rallies.shots(path)
@@ -165,4 +165,5 @@ def cut(path: str, box=None, tell=None) -> dict:
         note.append("這支影片沒有聲音，每一分的起點、終點只能看計分板。")
     return {"rallies": rows, "length": round(length, 2), "note": note,
             "board": {"box": [round(v / board.WIDE, 4) if k % 2 == 0 else round(v / (board.WIDE * board.H / board.W), 4) for k, v in enumerate(b.box)], "dots": b.dots} if b else None,
-            "changes": [[round(p.before, 2), round(p.after, 2) if np.isfinite(p.after) else None] for p in points]}
+            "changes": [[round(p.before, 2), round(p.after, 2) if np.isfinite(p.after) else None] for p in points],
+            "clicks": [round(float(x) / 1000, 3) for x in c[:, 0]]}

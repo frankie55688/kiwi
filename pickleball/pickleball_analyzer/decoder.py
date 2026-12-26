@@ -36,11 +36,14 @@ class DecoderConfig:
     drag_k: float = DRAG_K
     beam: int = 3
     prune: float = 45.0  # 比同一時刻最佳解差這麼多就放棄
+    ways: int = 4  # 最多精算幾種不同的結尾
+    tie: float = 12.0  # 粗略搜尋的代價差在這以內，就要精算才知道哪一種對
     max_flight_s: float = 2.8
     min_flight_s: float = 0.06
     # 代價 = 負對數機率
     cost_hit: float = 9.0
     cost_bounce: float = 5.0
+    cost_dead: float = 3.0  # 死球之後又落地：沒有人碰的話一定會再彈，不是新的事件
     cost_net: float = 7.0
     cost_cord: float = 7.0  # 擦到網帶上緣、繼續飛過去
     cost_tap: float = 12.0  # 死球之後隨手把球打回去（比一般擊球貴，連打好幾拍時會改判成新的回合）
@@ -56,8 +59,10 @@ class DecoderConfig:
     skip_obs: float = 3.0  # 閒置時，每個觀測點的代價（好的擬合約 1）
     skip_held: float = 1.25  # 閒置而且球就在某位球員身邊（持球、拍球）
     held_ft: float = 3.0
+    after_s: float = 0.5  # 回合結束後這麼久以內，不算持球
     held_speed: tuple = (11.0, 7.0)  # 相對於球員 11 ft/s 以下算持球／拍球，18 ft/s 以上一定不是
     robust_c: float = 3.0  # 離群值：殘差超過幾個 σ 之後影響力遞減
+    wrong_obs: float = 10.0  # 認錯的一個點（把鞋子當成球）最多罰這麼多；真的漏掉一個事件，會有一整串點對不上
     model_err_ft: float = 0.04  # 物理模型本身的誤差（側旋、風、球晃動），離鏡頭越近對應越多像素
     reach_xy: tuple = (2.2, 1.8)  # 擊球點相對腳的標準差 (ft)
     contact_z: tuple = (2.9, 1.6)
@@ -282,6 +287,13 @@ def _propagate(x, C, kap, T, right):
     return m, F @ C @ np.swapaxes(F, 1, 2)
 
 
+def _firsts(c, kind) -> list[int]:
+    """每一種（kind）裡代價最低的那一個。"""
+    order = np.argsort(c, kind="stable")
+    order = order[np.isfinite(c[order])]
+    return [int(order[i]) for i in np.unique(kind[order], return_index=True)[1]]
+
+
 def _meet(m, C, c, mu, var):
     """擊球／觸網：位置要符合先驗 N(mu, var)；離開的速度與來球無關，直接換成先驗。"""
     S = C[:, :3, :3].copy()
@@ -341,18 +353,22 @@ class RallyDecoder:
     P：(3, 4)，或多機位時 (C, 3, 4)；cam：每一幀屬於哪個機位。球的 3D 軌跡和攝影機無關，
     所以切換鏡頭只是換一個投影矩陣，同一段飛行可以前半在這台、後半在另一台。sigma：各機位的量測誤差（像素）。
     late：每一幀實際拍攝的時刻比時間格早多少幀（小數；攝影機的傳輸延遲不同）。
+    view：每一幀用 P 的第幾個（會轉動、拉近的鏡頭，一幀一個；見 follow.py）。沒給就是 cam。這時候 cam 只用來分「是不是同一個連續鏡頭」。
+    heard：每一幀如果有人擊球，錄音聽起來像不像（負的對數似然比，負的是像；見 solve.hearing）。
     """
 
     def __init__(self, P, traj, fps, players: dict, sigma, cfg: DecoderConfig | None = None, cam: np.ndarray | None = None,
-                 late: np.ndarray | None = None):
+                 late: np.ndarray | None = None, view: np.ndarray | None = None, heard: np.ndarray | None = None):
         P = np.asarray(P, float).reshape(-1, 3, 4)
         self.cams = P / np.linalg.norm(P[:, 2, :3], axis=1)[:, None, None]  # 讓 P[2]·X = 深度 (ft)
         self._live = None if cam is None else np.asarray(cam, int) >= 0
         self.cam = np.zeros(len(traj), int) if cam is None else np.maximum(np.asarray(cam, int), 0)
-        self.Pf = self.cams[self.cam]
+        self.view = self.cam if view is None else np.asarray(view, int)
+        self.Pf = self.cams[self.view]
         self.traj, self.fps, self.players = traj, float(fps), players
+        self.heard = np.zeros(len(traj)) if heard is None else np.asarray(heard, float)
         self.when = np.arange(len(traj)) - (0.0 if late is None else np.asarray(late, float))  # 每個觀測真正的時刻（以幀為單位）
-        self.sigma = np.maximum(0.5, np.broadcast_to(np.asarray(sigma, float), len(P)))[self.cam]  # 每一幀
+        self.sigma = np.maximum(0.5, np.broadcast_to(np.asarray(sigma, float), len(P) if view is None else self.cam.max() + 1))[self.cam]  # 每一幀
         self.cfg = cfg or DecoderConfig()
         self.pids = list(players)
         H = self.H = len(self.pids) + 2  # 可能的擊球者：每位球員，以及近／遠端的未知球員
@@ -380,9 +396,9 @@ class RallyDecoder:
     def _rays(self):
         """每幀視線上的參考點：視線與 z = 3.5 ft 平面的交點（看不到地面時取球場上空的中段）。"""
         M = self.cams[:, :, :3]
-        C = self.C = -np.linalg.solve(M, self.cams[:, :, 3:])[self.cam, :, 0]  # 每一幀的相機位置
+        C = self.C = -np.linalg.solve(M, self.cams[:, :, 3:])[self.view, :, 0]  # 每一幀的相機位置
         uv1 = np.column_stack([self.traj, np.ones(len(self.traj))])
-        d = (np.linalg.inv(M)[self.cam] @ uv1[..., None])[..., 0]  # 以深度為參數的方向
+        d = (np.linalg.inv(M)[self.view] @ uv1[..., None])[..., 0]  # 以深度為參數的方向
         lo, hi = np.array([-12.0, -14.0, 0.0]), np.array([32.0, 58.0, 24.0])
         with np.errstate(divide="ignore", invalid="ignore"):
             a, b = (lo - C) / d, (hi - C) / d
@@ -396,7 +412,7 @@ class RallyDecoder:
         mid = np.where(miss, np.maximum(1.0, (d * ctr).sum(1) / (d**2).sum(1)), mid)
         self.ref = C + mid[:, None] * d
         focal = np.array([np.sqrt(abs(np.linalg.det(m[:2] @ m[:2].T - np.outer(m[:2] @ m[2], m[:2] @ m[2]))) ** 0.5) for m in M])
-        self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal[self.cam] / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
+        self.sig = np.hypot(self.sigma, self.cfg.model_err_ft * focal[self.view] / np.maximum(mid, 1.0))  # 每幀的像素誤差尺度
 
     def _skip_costs(self):
         """每一幀「不解釋這個觀測」的代價。
@@ -470,10 +486,11 @@ class RallyDecoder:
         lam = 1.0 / np.array([6.0, 9.0, 4.0, 30.0, 40.0, 25.0, *cfg.spin_sd]) ** 2
         x0, C2 = x, cfg.robust_c**2
         A = np.empty((K, W, 2, 8))
-        one = np.ptp(self.cam[fr]) == 0  # 片段裡沒有切換鏡頭（絕大多數）
+        one = np.ptp(self.view[fr]) == 0  # 片段裡沒有切換鏡頭，鏡頭也沒有在動（絕大多數）
         P = self.Pf[fr[0]] if one else self.Pf[fr]
         P2, P3 = (P[None, None, :2, :3], P[2, :3]) if one else (P[None, :, :2, :3], P[None, :, 2:3, :3])
-        for it in range(4):
+        rounds = 4 if T.max() <= 0.5 else 6 if T.max() <= 1.0 else 8  # 飛得越久，弧線越彎，要多修正幾次才會收斂
+        for it in range(rounds):
             acc = G_FTPS2 * (x[:, 7:8] * right + (x[:, 6:7] - 1) * np.array([0, 0, 1.0]))
             X = x[:, None, :3] + b[..., None] * x[:, None, 3:6] + h[..., None] * acc[:, None]
             if it:  # 二次阻力的修正，以及它對初速度的導數（少了導數，長飛行會收斂得很慢）
@@ -491,14 +508,14 @@ class RallyDecoder:
             A[..., 6], A[..., 7] = Rq[..., 2] * gh, (Rq @ right[:, None, :, None])[..., 0] * gh
             r = (hat - uv) / sig
             r2 = (r**2).sum(-1)
-            w = mask / (1 + r2 / C2) if it > 1 else mask
+            w = mask / (1 + r2 / C2) if it > max(1, rounds - 5) else mask
             A2 = A.reshape(K, 2 * W, 8)
             At = np.swapaxes(A2 * np.repeat(w, 2, axis=1)[..., None], 1, 2)
             S, g = At @ A2, (At @ r.reshape(K, 2 * W, 1))[..., 0]
-            if it < 3:
+            if it < rounds - 1:
                 x = x - _solve(S + np.diag(lam), g + lam * (x - x0))
                 x = x0 + np.clip(x - x0, -_XLIM, _XLIM)  # 不可能的片段（中間其實有事件）會發散，限制在物理範圍內
-        return x, S, g, (0.5 * C2 * np.log1p(r2 / C2) * mask).sum(1), kap, T, right
+        return x, S, g, (np.minimum(0.5 * C2 * np.log1p(r2 / C2), cfg.wrong_obs) * mask).sum(1), kap, T, right
 
     def _origin(self, f, m, c):
         """線性化時用的起點：目前的候選狀態中，代價低而且靠近當下視線的那一個。
@@ -575,8 +592,52 @@ class RallyDecoder:
         if len(self._vis) < 6:
             return []
         rallies, self.dp_cost = self._search(s, e)
-        out = [_Refiner(self, path, end).run() for path, end in rallies if len(path) + (end is not None) >= 2]
+        done: dict = {}
+
+        def refine(path, end):
+            key = (tuple(path), end)
+            if key not in done:
+                done[key] = _Refiner(self, path, end).run()
+            return done[key]
+
+        best, ways = (np.inf, rallies), self._ways()
+        for total, way in ways if len(ways) > 1 else ():  # 粗略搜尋分不出高下的幾種結尾：精算之後再比
+            for path, end, rough in way:
+                if len(path) + (end is not None) >= 2:
+                    total += refine(path, end).cost - rough
+            if total < best[0]:
+                best = total, [(path, end) for path, end, _ in way]
+        out = [refine(path, end) for path, end in best[1] if len(path) + (end is not None) >= 2]
         return [r for r in out if r.flights and any(ev.kind == "hit" for ev in r.events)]
+
+    def _ways(self) -> list[tuple[float, list]]:
+        """粗略搜尋裡代價最低的幾種結尾：[(總代價, [(事件, 結束的那一幀, 這個回合球路本身的代價), …])]。最後一拍是誰打的、怎麼結束的，至少要有一樣不同。"""
+        cfg, node, out, seen = self.cfg, self._nodes, [], set()
+        for total, n, end in sorted(self._finals, key=lambda q: q[0]):
+            if out and total > out[0][0] + cfg.tie or len(out) == cfg.ways:
+                break
+            way = self._trace(n, end)
+            last = [lab for _, lab in way[-1][0] if not self.lab_dead[lab] and not self.TAP <= lab < self.DROP][-3:] if way else []
+            key = (len(way), sum(bool(self.lab_hit[lab]) for _, lab in way[-1][0]) if way else 0, *last)
+            if key not in seen:
+                seen.add(key)
+                out.append((total, way))
+        return out
+
+    def _trace(self, n: int, end: tuple[int, float] | None) -> list[tuple[list, int | None, float]]:
+        """從最後一個節點往回走 → [(事件, 結束的那一幀, 球路本身的代價)]，一個回合一個。end：一路飛到片段結尾的話，(哪一幀, 那時候的總代價)。"""
+        node, rallies, path = self._nodes, [], []
+        frame, rough = (end[0], end[1] - float(node["cost"][n])) if end else (None, 0.0)
+        while n >= 0:
+            path.append((int(node["knots"][node["knot"][n]]), int(node["lab"][n])))
+            up = int(node["par"][n])
+            if node["new"][n]:
+                rallies.append((path[::-1], frame, rough))
+                path, frame, rough = [], None, 0.0
+            else:
+                rough += float(node["cost"][n] - node["cost"][up] - node["fee"][n])
+            n = up
+        return rallies[::-1]
 
     def _begins(self, knots):
         """這個時刻是不是現場畫面剛開始（影片開頭、重播結束切回來）：這時候球很可能已經在飛了。"""
@@ -591,8 +652,12 @@ class RallyDecoder:
             lead -= 1
         early = np.arange(s, lead, -max(1, int(round(fps / 40))))[:0:-1]
         knots = np.concatenate([early, [s], knot_candidates(self.traj, s, e, fps, self.sigma, self.cam), [e]]).astype(int)
-        nk, nh = len(knots), self.H
-        skip = np.concatenate([[0.0], np.cumsum(self._skip_costs()[self._vis])])[np.searchsorted(self._vis, knots)]
+        nk, nh, self._knots = len(knots), self.H, knots
+        each = self._skip_costs()[self._vis]
+        skip = np.concatenate([[0.0], np.cumsum(each)])[np.searchsorted(self._vis, knots)]
+        # 回合剛結束的那一下，球不會已經在誰的手上：直直飛向遠端球員的球，在畫面上也幾乎不動，不能當成持球而提早收掉回合
+        free = np.concatenate([[0.0], np.cumsum(cfg.skip_obs - each)])
+        just = free[np.searchsorted(self._vis, knots + cfg.after_s * fps)] - free[np.searchsorted(self._vis, knots)]
         # 每個候選時刻、每位球員的擊球先驗
         mu, wt, ok = np.zeros((nh, nk, 6)), np.ones((nh, nk, 6)), np.zeros((nh, nk), bool)
         for L in range(nh):
@@ -601,7 +666,7 @@ class RallyDecoder:
                 if pr is not None:
                     mu[L, i], wt[L, i], ok[L, i] = pr[0], pr[1], True
         var = 1.0 / wt
-        idle = np.array([[self._idle_hand(L, f) for f in knots] for L in range(nh)])
+        idle = np.array([[self._idle_hand(L, f) for f in knots] for L in range(nh)]) + self.heard[knots]
         for L in range(len(self.pids), nh):  # 那一側的兩位球員都看得到，就不會是別人打的
             same = [p for p in range(len(self.pids)) if self.lab_side[p] == self.lab_side[L]]
             idle[L] += np.where(ok[same].sum(0) >= 2, 12.0, 0.0) if len(same) >= 2 else 0.0
@@ -614,8 +679,9 @@ class RallyDecoder:
                 mu0[L, i], var0[L, i] = pr[0], 1.0 / pr[1]
         begins = self._begins(knots)
         inbox: list[list] = [[] for _ in range(nk)]
-        store = {k: [] for k in ("cost", "lab", "par", "knot", "new")}
-        n_store, best_pre = 0, np.full(nk, np.inf)
+        store = {k: [] for k in ("cost", "lab", "par", "knot", "new", "fee")}  # fee：這個事件本身的代價（其餘是球路對不對得上）
+        finals: list = []  # 可能的結尾：(總代價, 節點, 一路飛到片段結尾的話是 (哪一幀, 總代價))
+        n_store, best_pre, who = 0, np.full(nk, np.inf), np.zeros(0, int)  # who：每個節點最後一拍是誰打的、死球後彈了幾下
         # 沒有在打回合的最小代價（扣掉累計的閒置代價），以及它接在哪個事件之後
         base_c, base_n = 0.0, -1
         ends_c, ends_n = np.full(nk, np.inf), np.full(nk, -1)  # 每個時刻結束的回合；要隔一陣子才會再發球
@@ -633,37 +699,43 @@ class RallyDecoder:
                 for lab in np.where(ok[:, i])[0]:
                     inbox[i].append((mu0[lab, i][None], np.diag(var0[lab, i])[None],
                                      np.array([idle_c + self._hit_cost(lab, knots[i]) + idle[lab, i]]),
-                                     np.array([lab]), np.array([idle_n]), np.array([True])))
+                                     np.array([lab]), np.array([idle_n]), np.array([True]), np.zeros(1)))
                 for h in range(len(self.pids)):
                     if ok[h, i] and self._at_baseline(h, knots[i]):
                         inbox[i].append((np.array([[*mu[h, i, :2], 3.3, 0, 0, 0]]), np.diag(np.array(_RELEASE_SD) ** 2)[None],
                                          np.array([idle_c + cfg.cost_release]), np.array([self.DROP + h]),
-                                         np.array([idle_n]), np.array([True])))
+                                         np.array([idle_n]), np.array([True]), np.zeros(1)))
                 if knots[i] >= s:
                     inbox[i].append((np.array([[10.0, 22.0, 4.5, 0, 0, 0]]), start_C,
                                      np.array([idle_c + cfg.cost_hit + (0.0 if begins[i] else cfg.cost_unknown_start + 6.0)]),
-                                     np.array([self.START]), np.array([idle_n]), np.array([True])))
+                                     np.array([self.START]), np.array([idle_n]), np.array([True]), np.zeros(1)))
             if not inbox[i]:
                 continue
-            m, C, c, lab, par, new = (np.concatenate([a[q] for a in inbox[i]]) for q in range(6))
+            m, C, c, lab, par, new, fee = (np.concatenate([a[q] for a in inbox[i]]) for q in range(7))
             inbox[i] = []
             limit = min(c.min(), best_pre[i] + 12) + cfg.prune
-            order = np.lexsort((c, lab))
-            rank = np.arange(len(order)) - np.searchsorted(lab[order], lab[order])  # 同標籤內的名次
+            # 死球之後，球常常被網子或人擋住，要等它再次出現才分得出最後一拍是誰打的、彈了幾下：這兩樣不同的分開排名，不要太早丟掉
+            last = np.where(self.lab_hit[lab], lab % nh, np.where(new, nh, np.r_[who, nh][par]))
+            last = np.where(self.lab_dead[lab] & (last < 3 * (nh + 1)), last + nh + 1, last)
+            kin = np.where(self.lab_dead[lab], last, 0) + lab * 4 * (nh + 1)
+            order = np.lexsort((c, kin))
+            rank = np.arange(len(order)) - np.searchsorted(kin[order], kin[order])  # 同標籤內的名次
             keep = order[(rank < cfg.beam) & (c[order] < limit)]
             if len(keep) == 0:
                 continue
             m, C, c, lab = m[keep], C[keep], c[keep], lab[keep]
             ids = np.arange(n_store, n_store + len(keep))
             n_store += len(keep)
-            for k, v in zip(store, (c, lab, par[keep], np.full(len(keep), i), new[keep])):
+            who = np.concatenate([who, last[keep]])
+            for k, v in zip(store, (c, lab, par[keep], np.full(len(keep), i), new[keep], fee[keep])):
                 store[k].append(v)
             # ---- 回合到此結束
-            stop = c + self.end_cost[lab] - skip[i]
+            stop = c + self.end_cost[lab] - skip[i] + np.where(lab < self.CATCH, just[i], 0.0)
             go = lab < self.CATCH
             if go.any():
                 n = int(np.argmin(np.where(go, stop, np.inf)))
                 ends_c[i], ends_n[i] = stop[n], ids[n]
+                finals += [(float(stop[n]) + skip[-1], int(ids[n]), None) for n in _firsts(np.where(go, stop, np.inf), last[keep])]
             if not go.all():  # 拍球後接住：隨時可以再發球
                 n = int(np.argmin(np.where(go, np.inf, stop)))
                 if stop[n] < base_c:
@@ -713,6 +785,7 @@ class RallyDecoder:
                 n = int(np.argmin(tot))
                 if tot[n] < best_end[0]:
                     best_end = (float(tot[n]), int(ids[n]))
+                finals += [(float(tot[n]), int(ids[n]), (e, float(tot[n]))) for n in _firsts(tot, who[ids])]
                 xm, Jt, cost, crossing = xm[:, :-1], Jt[:, :-1], cost[:, :-1], crossing[:, :-1]
                 kap, T, ks, right = kap[:-1], T[:-1], ks[:-1], right[:-1]
                 if len(ks) == 0:
@@ -721,19 +794,13 @@ class RallyDecoder:
             self._advance(xm, Jt, cost, crossing, kap, T, right, ks, lab, ids, best_pre, inbox, priors)
         store = {k: np.concatenate(v) for k, v in store.items()}
         self._nodes = {**store, "knots": knots}
+        self._finals = finals + [(base_c + skip[-1], base_n, None)]
         n = int(np.argmin(ends_c))
         idle_c, idle_n = (float(ends_c[n]), int(ends_n[n])) if ends_c[n] < base_c else (base_c, base_n)
         idle_c += skip[-1]
         open_end = best_end[0] < idle_c
         node, cost = (best_end[1], best_end[0]) if open_end else (idle_n, idle_c)
-        rallies, path = [], []
-        while node >= 0:
-            path.append((int(knots[store["knot"][node]]), int(store["lab"][node])))
-            if store["new"][node]:
-                rallies.append((path[::-1], e if open_end else None))
-                path, open_end = [], False
-            node = int(store["par"][node])
-        return rallies[::-1], cost
+        return [(path, end) for path, end, _ in self._trace(node, (e, cost) if open_end else None)], cost
 
     def _flight_penalty(self, x, kap, T, lab):
         """由平均軌跡檢查。回傳 (一般, 過網) 兩種代價；後者不適用於打在網子上的球。"""
@@ -786,8 +853,8 @@ class RallyDecoder:
         pre = self.lab_pre[src]
         new = np.where(pre, self.PRE + landed, np.where(dead, self.DEAD, 3 * self.H + 2 * kind + landed))
         q = np.where(~pre | (landed == side))[0]
-        self._push(inbox, kk[q], mb[q], Cb[q], (cb + cfg.cost_bounce + np.where(own, cfg.cost_own_side, 0.0)
-                                                      + np.where(self.lab_net[src] & (landed != side), 15.0, 0.0))[q], new[q], par[q])  # 掛網的球不會落在對面
+        fee = np.where(self.lab_dead[src], cfg.cost_dead, cfg.cost_bounce) + np.where(own, cfg.cost_own_side, 0.0) + np.where(self.lab_net[src] & (landed != side), 15.0, 0.0)  # 掛網的球不會落在對面
+        self._push(inbox, kk[q], mb[q], Cb[q], cb[q], new[q], par[q], fee[q])
         # ---- 擊球
         fwd = np.where(vin[:, 1] > 0, -1.0, 1.0)
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
@@ -803,19 +870,19 @@ class RallyDecoder:
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
                 over = np.maximum((NET_Y - 1.0 - mh[:, 1]) * (1.0 if sc == 0 else -1.0) - (0.0 if sc == 0 else 2.0), 0.0)  # 手伸過網子
                 deep_in = np.minimum(mh[:, 2] - _LOW, 0.0) / 0.25  # 打到地面以下
-                self._push(inbox, kk[q], mh, Cq, ch + self._hit_cost(h) + early[q] + idle[h, kk[q]] + np.minimum(30.0, 0.8 * over**2 + 0.5 * deep_in**2)
-                           + np.where(after_hit[q], deep[h, kk[q]], 0.0),
-                           shot[q] + h, par[q])
+                self._push(inbox, kk[q], mh, Cq, ch + np.minimum(30.0, 0.8 * over**2 + 0.5 * deep_in**2), shot[q] + h, par[q],
+                           self._hit_cost(h) + early[q] + idle[h, kk[q]] + np.where(after_hit[q], deep[h, kk[q]], 0.0))
             q = np.where(self.lab_dead[src] & (h < len(self.pids)) & ok[h, kk])[0]
             if len(q):  # 死球後隨手一拍
                 free = np.broadcast_to(_TAP_V, (len(q), 3))
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], np.column_stack([mu[h, kk[q], :3], free]),
                                    np.column_stack([var[h, kk[q], :3], np.broadcast_to(_TAP_SD**2, (len(q), 3))]))
-                self._push(inbox, kk[q], mh, Cq, ch + cfg.cost_tap, np.full(len(q), self.TAP + h), par[q])
+                gone = np.where(self.lab_net[src[q]] & (side[q] != sc), 15.0, 0.0)  # 掛網的球不會跑到對面去給人拍
+                self._push(inbox, kk[q], mh, Cq, ch, np.full(len(q), self.TAP + h), par[q], cfg.cost_tap + gone + self.heard[self._knots[kk[q]]])
             q = np.where((src == self.PRE + sc) & (h < len(self.pids)) & ok[h, kk])[0]
             if len(q):  # 拍球後接住
                 mh, Cq, ch = _meet(m[q], Ch[q], cx[q], mu[h, kk[q]], var[h, kk[q]])
-                self._push(inbox, kk[q], mh, Cq, ch + cfg.cost_catch, np.full(len(q), self.CATCH + h), par[q])
+                self._push(inbox, kk[q], mh, Cq, ch, np.full(len(q), self.CATCH + h), par[q], cfg.cost_catch)
         # ---- 觸網
         near_net = np.abs(m[:, 1] - NET_Y) < 3 + 2.5 * np.sqrt(np.maximum(C[:, 1, 1], 0))
         sz = np.sqrt(np.maximum(C[:, 2, 2], 0))
@@ -824,7 +891,8 @@ class RallyDecoder:
             vn = np.tile(np.array([12.0, 1.0, 1.1, 5.0, 5.0, 5.0]) ** 2, (len(q), 1))
             vn[:, 1] = 0.2**2 + (st * vin[q, 1]) ** 2
             mn, Cn, cn = _meet(m[q], loosen(q, vin[q]), c0[q], np.tile([10.0, NET_Y, 1.6, 0.0, 0.0, -1.0], (len(q), 1)), vn)
-            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_net, self.NET + np.where(vin[q, 1] < 0, 0, 1), par[q])
+            over = np.maximum(0.0, mn[:, 2] - net_height(mn[:, 0]) - 2 * _CORD_Z) / (0.15 + 0.5 * np.sqrt(np.maximum(Cn[:, 2, 2], 0)))  # 比網子還高就碰不到
+            self._push(inbox, kk[q], mn, Cn, cn + 0.5 * over**2, self.NET + np.where(vin[q, 1] < 0, 0, 1), par[q], cfg.cost_net)
         # ---- 擦到網帶、繼續飛過去
         q = np.where(self.lab_hit[src] & near_net & (np.abs(m[:, 2] - 3.0) < 1.0 + 2 * sz) & (vin[:, 1] * fwd < -4.0))[0]
         if len(q):
@@ -832,14 +900,18 @@ class RallyDecoder:
             vc = np.tile(np.array([12.0, 1.0, 0.15, *_CORD_SD]) ** 2, (len(q), 1))
             vc[:, 1] = 0.15**2 + (st * vin[q, 1]) ** 2
             mn, Cn, cn = _meet(m[q], loosen(q, 0.4 * vin[q]), c0[q], mu_c, vc)
-            self._push(inbox, kk[q], mn, Cn, cn + cfg.cost_cord, self.CORD + 2 * kind[q] + side[q], par[q])
+            self._push(inbox, kk[q], mn, Cn, cn, self.CORD + 2 * kind[q] + side[q], par[q], cfg.cost_cord)
 
     @staticmethod
-    def _push(inbox, k, m, C, c, lab, par):
+    def _push(inbox, k, m, C, c, lab, par, fee):
+        """c：到這裡為止的代價；fee：放上這個事件本身要付的。"""
+        if len(k) == 0:
+            return
+        fee = np.broadcast_to(fee, len(k))
         order = np.argsort(k, kind="stable")
         cut = np.where(np.diff(k[order]))[0] + 1
         for q in np.split(order, cut):
-            inbox[k[q[0]]].append((m[q], C[q], c[q], lab[q], par[q], np.zeros(len(q), bool)))
+            inbox[k[q[0]]].append((m[q], C[q], c[q] + fee[q], lab[q], par[q], np.zeros(len(q), bool), fee[q]))
 
 
 # ---------------------------------------------------------------- 精修
@@ -1013,6 +1085,7 @@ class _Refiner:
                 r.append(self.v_out(B, C, i) / _RELEASE_SD[3:])
         elif kind == "net":
             r.append((B[..., :3] - [10, NET_Y, 1.6]) / [12, 0.2, 1.1])
+            r.append(np.maximum(0.0, B[..., 2:3] - net_height(B[..., :1]) - _CORD_Z) / 0.15)  # 比網子還高就碰不到
             if C is not None:
                 r.append((self.v_out(B, C, i) - [0, 0, -1]) / 5.0)
                 r.append(np.maximum(0.0, (C[..., 1:2] - NET_Y) * (-1.0 if self.d.lab_side[lab] == 0 else 1.0) - 0.3) / 0.3)
