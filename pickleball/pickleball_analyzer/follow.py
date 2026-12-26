@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .calibrate import _FLIP, _line_id, _measure, _model, _normals, _project, _theta, _to_court, line_image, soften
+from .calibrate import _FLIP, _line_id, _measure, _model, _normals, _project, _slope, _theta, _to_court, line_image, soften
 from .finder import NoCourt, detect
 
 WIDTH = 960
@@ -89,12 +89,9 @@ def lock(soft: np.ndarray, th: np.ndarray, reach=(0.012, 0.004), drift: float = 
             m, X, k = (uv + off[:, None] * n)[ok], _X[ok], n[ok]
             wt = np.sqrt(np.clip(con[ok] / 25, 0.3, 1)) * np.where(_NET[ok], 0.5, 1.0)
             for _ in range(2):
-                r = ((_project(full(p), X, size) - m) * k).sum(1) * wt
-                J = np.empty((len(r), 7))
-                for a in range(7):
-                    h = np.zeros(7)
-                    h[a] = 1e-5
-                    J[:, a] = (((_project(full(p + h), X, size) - m) * k).sum(1) * wt - r) / 1e-5
+                at, turn, move = _slope(np.r_[p[:4], 0, 0, 0, th[7]], (X - C0 - p[4:7]) * _FLIP, np.zeros(3), size)
+                r = ((at - m) * k).sum(1) * wt
+                J = (np.concatenate([turn[..., :4], -move @ (cv2.Rodrigues(p[1:4])[0] * _FLIP)], 2) * k[:, :, None]).sum(1) * wt[:, None]
                 c = max(1.0, 2.2 * np.median(np.abs(r)), 0.25 * px if it < len(reach) - 1 else 0.0)
                 g = 1 / (1 + (r / c) ** 2) ** 2
                 A = (J * g[:, None]).T @ J
@@ -117,7 +114,7 @@ class Follower:
         self.th: list = []  # 每一張的相機參數；None = 看不到球場，或還沒看
         self.support: list = []
         self.take: list = []  # 每一張是第幾個連續鏡頭
-        self._keys: list[int] = []  # 看過的是哪幾張
+        self.keys: list[int] = []  # 看過的是哪幾張
         self._takes, self._age, self._last, self._soft, self._held = -1, 0, None, [], 0
 
     def feed(self, frame: np.ndarray, look: bool = True):
@@ -130,11 +127,15 @@ class Follower:
         if look:
             self._look(i, frame, t)
 
+    def settled(self, i: int) -> bool:
+        """第 i 張（看過的）的答案不會再變了。這個鏡頭還沒找到球場的時候，之後可能會往回補。"""
+        return self.th[i] is not None or all(k != i for k, _ in self._soft)
+
     def _look(self, i: int, frame: np.ndarray, t: np.ndarray):
         soft = soften(line_image(frame))
-        old = [k for k in self._keys[-2:] if self.take[k] == self._takes and self.th[k] is not None]
+        old = [k for k in self.keys[-2:] if self.take[k] == self._takes and self.th[k] is not None]
         th, share = None, 0.0
-        if self._age and old and old[-1] == self._keys[-1]:
+        if self._age and old and old[-1] == self.keys[-1]:
             was = self.th[old[-1]]
             guess = was
             if len(old) == 2 and np.abs(was - self.th[old[0]])[:4].max() < 0.08:  # 照剛才轉動的速度往前猜
@@ -157,7 +158,7 @@ class Follower:
             else:
                 self._back(th)
         self.th[i], self.support[i] = th, share
-        self._keys.append(i)
+        self.keys.append(i)
         self._age += 1
 
     def _find(self, frame, soft, t):
@@ -197,7 +198,7 @@ class Follower:
         n = len(self.th)
         th, sup, take = np.full((n, 8), np.nan), np.array(self.support, float), np.array(self.take, int)
         seen = lambda a, b: 0 <= a < b < n and take[a] == take[b] and self.th[a] is not None and self.th[b] is not None  # noqa: E731
-        for o, a, b in zip([-1, *self._keys], self._keys, [*self._keys[1:], n]):
+        for o, a, b in zip([-1, *self.keys], self.keys, [*self.keys[1:], n]):
             if self.th[a] is None:
                 continue
             th[a] = self.th[a]

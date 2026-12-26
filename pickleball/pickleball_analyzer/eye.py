@@ -2,14 +2,16 @@
 
 球很小、會糊、常和鞋子同色，單看一張畫面的顏色認不出來；前後三張一起看，會動的小東西才分得出來。
 權重檔（ball_eye.npz）不附在程式碼裡：它是用轉播畫面訓練的，另外給。放在程式的資料夾、或 PICKLEBALL_MODELS 指定的資料夾都找得到。
-沒有權重檔、或沒有安裝 PyTorch：available() 是 False，study 就只切出每一分，不細看每一拍，並在畫面上說明缺什麼。
+用處理器算的時候走 fast.py（ONNX Runtime）；裝了 PyTorch、又有它能用的顯卡，就用顯卡。
 """
 from __future__ import annotations
 
 import os
 
+import cv2
 import numpy as np
 
+from . import fast
 from .players import CACHE
 
 NAME = "ball_eye.npz"
@@ -23,17 +25,14 @@ def weights() -> str | None:
     return None
 
 
-def available() -> bool:
-    from importlib.util import find_spec
-
-    return weights() is not None and find_spec("torch") is not None
-
-
 def device() -> str:
     """用什麼算：cuda（NVIDIA 顯卡）、mps（Mac）或 cpu（處理器）。
 
-    顯卡要真的算得動才用：太舊的顯卡，PyTorch 會說找得到，一算就出錯。"""
-    import torch
+    顯卡要真的算得動才用：太舊的顯卡，PyTorch 會說找得到，一算就出錯。沒有安裝 PyTorch 就是用處理器。"""
+    try:
+        import torch
+    except ImportError:
+        return "cpu"
 
     mps = getattr(torch.backends, "mps", None)
     for name, there in (("cuda", torch.cuda.is_available()), ("mps", mps is not None and mps.is_available())):
@@ -47,11 +46,16 @@ def device() -> str:
     return "cpu"
 
 
-def named(dev: str) -> str:
+def named(dev: str, quick: bool = False) -> str:
     """寫在紀錄裡的名字。"""
+    from importlib.metadata import version
+
+    if quick:
+        return f"處理器（ONNX Runtime {version('onnxruntime')}）"
     import torch
 
-    return f"顯卡 {torch.cuda.get_device_name(0)}" if dev == "cuda" else "處理器" if dev == "cpu" else dev
+    where = {"cpu": "處理器", "cuda": "顯卡"}.get(dev, dev) + (f" {torch.cuda.get_device_name(0)}" if dev == "cuda" else "")
+    return f"{where}（PyTorch {version('torch')}）"
 
 
 def _net():
@@ -84,13 +88,17 @@ def _net():
 class Eye:
     """一次看一批連續的畫面。"""
 
-    def __init__(self, path: str | None = None, dev: str | None = None):
+    def __init__(self, path: str | None = None, dev: str | None = None, plain: bool = False):
+        """plain：一定用 PyTorch。"""
+        path, self.dev = path or weights(), dev or device()
+        self.quick = fast.load(path) if self.dev == "cpu" and not plain else None
+        if self.quick:
+            return
         import torch
 
-        self.torch, self.dev = torch, dev or device()
-        with np.load(path or weights()) as d:  # 只有數字的檔案，不會執行任何東西
+        self.torch = torch
+        with np.load(path) as d:  # 只有數字的檔案，不會執行任何東西
             state = {k: torch.from_numpy(d[k]) for k in d.files if k != "about"}
-            self.about = str(d["about"]) if "about" in d.files else ""
         self.net = _net()
         self.net.load_state_dict(state)
         self.net.eval().to(self.dev, memory_format=torch.channels_last)
@@ -100,6 +108,22 @@ class Eye:
 
     def __call__(self, frames: list[np.ndarray]) -> list[np.ndarray]:
         """frames：連續的 n + 2 張（BGR，一樣大）→ 中間 n 張的候選 [(x, y, 分數)…]，分數高的在前面。"""
+        return self._quick(frames) if self.quick else self._torch(frames)
+
+    def _quick(self, frames):
+        h, w = frames[0].shape[:2]
+        one = [cv2.dnn.blobFromImage(cv2.copyMakeBorder(f, 0, -h % 32, 0, -w % 32, cv2.BORDER_REPLICATE), 1 / 255)[0] - np.float32(0.45) for f in frames]
+        out = []
+        for k in range(1, len(frames) - 1):  # 處理器一次算一張和一次算好幾張一樣快
+            y = self.quick(np.concatenate(one[k - 1:k + 2])[None])[0]
+            p = 1 / (1 + np.exp(-y[0]))
+            i, j = np.nonzero((p == cv2.dilate(p, np.ones((7, 7), np.uint8))) & (p > LEAST))
+            s = np.argsort(-p[i, j], kind="stable")[:KEEP]
+            i, j = i[s], j[s]
+            out.append(np.column_stack([(j + y[1, i, j] + 0.5) * 2 - 0.5, (i + y[2, i, j] + 0.5) * 2 - 0.5, p[i, j]]).astype(np.float32))
+        return out
+
+    def _torch(self, frames):
         torch, F = self.torch, self.torch.nn.functional
         x = np.stack([np.concatenate(frames[k - 1:k + 2], 2) for k in range(1, len(frames) - 1)])
         with torch.inference_mode():

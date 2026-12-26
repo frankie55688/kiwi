@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.26", "opencv-python-headless>=4.10", "openpyxl>=3.1"]
 [project.optional-dependencies]
 players = ["ultralytics>=8.4"]  # 真人影片的球員偵測（AGPL-3.0）
 links = ["yt-dlp[default]"]     # 貼上影片連結
+mark = ["onnxruntime>=1.20", "yt-dlp[default]"]  # 標記工具
 all = ["ultralytics>=8.4", "yt-dlp[default]"]
 dev = ["pytest"]
 

@@ -19,7 +19,9 @@ import os
 import re
 import sys
 
-import numpy as np
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # 矩陣都很小，多個執行緒只是互相等；要在 numpy 載入之前設好，之後開的行程也一樣
+
+import numpy as np  # noqa: E402
 
 
 TYPES = {"serve": "發球", "return": "接發球", "drop": "掉球", "drive": "抽球", "dink": "丁克", "speed-up": "加速", "counter": "反擊", "block": "擋球", "reset": "重置",

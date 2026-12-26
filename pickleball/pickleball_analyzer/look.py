@@ -2,22 +2,26 @@
 
   1. 每秒看約 30 張，縮成寬 960。
   2. follow.py：鏡頭在哪裡、朝哪裡、拉多近。每秒 10 次，中間的內插（鏡頭轉得很平順）；切鏡頭的那一刻是每一張都看。
-  3. eye.py：球的候選，每一張。
+  3. eye.py：球的候選，看得到球場的每一張。
   4. 姿勢模型：場上的人和關節，每秒 10 次。
+
+2、3、4 同時做：主要的執行緒讀影片、對球場線，其他的執行緒跑兩個神經網路。
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
 import threading
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-from . import follow
+from . import fast, follow
 from .calibrate import _FLIP, _project
 from .players import Detection, _nms
 
@@ -45,13 +49,26 @@ class Raw:
         return 1.0 / float(np.median(np.diff(self.t))) if len(self.t) > 2 else 30.0
 
     def save(self, path: str):
-        np.savez_compressed(path, **{k: np.asarray(v) for k, v in self.__dict__.items()})
+        with open(path + ".tmp", "wb") as f:
+            np.savez_compressed(f, **{k: np.asarray(v) for k, v in self.__dict__.items()})
+        os.replace(path + ".tmp", path)  # 存到一半被關掉，不會留下壞的檔案
 
     @classmethod
     def load(cls, path: str) -> "Raw":
         with np.load(path) as d:
             q = {k: d[k] for k in d.files}
         return cls(**{**q, "size": tuple(int(v) for v in q["size"]), "by": str(q.get("by", ""))})
+
+
+def available() -> bool:
+    """這台電腦能不能細看：找球的權重檔要在，兩個網路也要有辦法跑（fast.py，或 PyTorch 和 ultralytics）。"""
+    from importlib.util import find_spec
+
+    from . import eye
+    from .players import CACHE
+
+    ball = eye.weights()
+    return ball is not None and (fast.ready(ball) and fast.ready(os.path.join(CACHE, POSE)) or all(find_spec(p) for p in ("torch", "ultralytics")))
 
 
 def frames(path: str, a: float, b: float, skip: int, shape: tuple[int, int]):
@@ -111,10 +128,22 @@ def halves(th: np.ndarray, size: tuple[int, int], most: float) -> list[tuple[np.
 class People:
     """姿勢模型：場上的人。"""
 
-    def __init__(self, dev: str = "cpu"):
-        from .players import model_file, pose
+    def __init__(self, dev: str = "cpu", plain: bool = False):
+        """plain：一定用 PyTorch。"""
+        from .players import CACHE, model_file, pose
 
-        self.net, self.dev = pose(model_file(POSE)), dev
+        self.dev = dev
+        self.quick = fast.load(os.path.join(CACHE, POSE)) if dev == "cpu" and not plain else None
+        self.net = None if self.quick else pose(model_file(POSE))
+
+    def find(self, im: np.ndarray) -> np.ndarray:
+        """一張畫面 → (k, 56)：外框 4、分數、17 個關節 × 3，這張畫面的座標。"""
+        if self.quick:
+            x, was = fast.fit(im)
+            return fast.people(self.quick(x)[0], was, im.shape[1::-1])
+        r = self.net.predict(np.ascontiguousarray(im), classes=[0], conf=fast.SCORE, iou=fast.OVERLAP, imgsz=int(np.ceil(max(im.shape[:2]) / 32)) * 32, verbose=False,
+                             device=self.dev)[0]
+        return np.column_stack([r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(), r.keypoints.data.cpu().numpy().reshape(-1, 51)]) if len(r.boxes) else np.zeros((0, 56))
 
     def __call__(self, frame: np.ndarray, th: np.ndarray, size: tuple[int, int]) -> np.ndarray:
         """frame：原始大小的畫面；th、size：小畫面的相機參數和大小。→ (k, 56)：外框 4、分數、17 個關節 × 3，小畫面的座標。"""
@@ -124,14 +153,11 @@ class People:
             im = frame[y0:y1, x0:x1]
             if k < 0.95 * most:
                 im = cv2.resize(im, None, fx=k / most, fy=k / most, interpolation=cv2.INTER_AREA)
-            r = self.net.predict(np.ascontiguousarray(im), classes=[0], conf=0.15, imgsz=int(np.ceil(max(im.shape[:2]) / 32)) * 32, verbose=False,
-                                 device=self.dev)[0]
-            if not len(r.boxes):
-                continue
+            q = self.find(im)
             z, off = im.shape[1] / (x1 - x0) * most, np.array([x0, y0]) / most
-            kp = r.keypoints.data.cpu().numpy().reshape(-1, 17, 3).copy()
+            kp = q[:, 5:].reshape(-1, 17, 3)
             kp[..., :2] = kp[..., :2] / z + off
-            out.append(np.column_stack([r.boxes.xyxy.cpu().numpy() / z + np.r_[off, off], r.boxes.conf.cpu().numpy(), kp.reshape(len(kp), -1)]))
+            out.append(np.column_stack([q[:, :4] / z + np.r_[off, off], q[:, 4], kp.reshape(-1, 51)]))
         return np.vstack(out).astype(np.float32) if out else np.zeros((0, 56), np.float32)
 
 
@@ -148,6 +174,72 @@ def detections(rows: np.ndarray) -> list[Detection]:
     return _nms(out)
 
 
+class Helper:
+    """在背景做一種工作。排隊的最多 most 件，再多就等（畫面很大，記憶體會爆）。結果照交代的順序。"""
+
+    def __init__(self, do, most: int, pool: ThreadPoolExecutor):
+        self.do, self.room, self.jobs, self.pool, self.bad = do, threading.Semaphore(most), [], pool, False
+
+    def give(self, *what):
+        self.room.acquire()
+        if self.bad:
+            self.results()  # 前面的出錯了：馬上停，不用等整分看完
+        self.jobs.append(self.pool.submit(self._run, what))
+
+    def _run(self, what):
+        try:
+            return self.do(*what)
+        except BaseException:
+            self.bad = True
+            raise
+        finally:
+            self.room.release()
+
+    def results(self) -> list:
+        return [j.result() for j in self.jobs]
+
+
+class Balls:
+    """哪幾張要找球：看得到球場的。每一張要和前後各一張一起看，所以留著最近的幾張小畫面。"""
+
+    def __init__(self, cam: follow.Follower, eye: Helper, many: int):
+        self.cam, self.eye, self.many = cam, eye, many
+        self.near: dict[int, np.ndarray] = {}  # 第幾張 → 小畫面
+        self.wait: deque = deque()  # 還不知道看不看得到球場的：(第幾張, 照哪一張的鏡頭)
+        self.run: list[int] = []  # 要找球、還沒交出去的，連續的幾張
+        self.n = 0
+
+    def feed(self, frame: np.ndarray):
+        self.near[self.n] = frame
+        self.wait.append((self.n, self.cam.keys[-1]))
+        self.n += 1
+        self._sort(self.n - 2)
+
+    def _sort(self, last: int):
+        while self.wait and self.wait[0][0] <= last and self.cam.settled(self.wait[0][1]):
+            i, key = self.wait.popleft()
+            if self.run and (self.cam.th[key] is None or self.run[-1] != i - 1):
+                self._give()
+            if self.cam.th[key] is not None:
+                self.run.append(i)
+                if len(self.run) == self.many:
+                    self._give()
+        first = min([*self.run[:1], *(i for i, _ in list(self.wait)[:1]), self.n]) - 1
+        for i in [i for i in self.near if i < first]:
+            del self.near[i]
+
+    def _give(self):
+        a, b = self.run[0], self.run[-1]
+        self.eye.give(a, [self.near[min(max(i, 0), self.n - 1)] for i in range(a - 1, b + 2)])
+        self.run = []
+
+    def end(self):
+        self.cam._soft = []  # 影片沒有了，不會再往回補
+        self._sort(self.n - 1)
+        if self.run:
+            self._give()
+
+
 class Looker:
     """模型只載入一次，一分一分看。"""
 
@@ -155,36 +247,38 @@ class Looker:
         from . import eye
 
         self.dev = dev or eye.device()
-        self.by = eye.named(self.dev)
         self.eye, self.people, self.library = eye.Eye(dev=self.dev), People(self.dev), follow.Library()
+        quick = bool(self.eye.quick and self.people.quick)
+        self.by = eye.named(self.dev, quick)
+        self.hands = max(os.cpu_count() or 1, 2) if quick else 0  # 幾個執行緒一起跑網路
+
+    def _balls(self, first: int, frames: list[np.ndarray]) -> list[np.ndarray]:
+        return [np.column_stack([np.full(len(q), first + k), q]) for k, q in enumerate(self.eye(frames))]
+
+    def _crowd(self, n: int, big: np.ndarray, th: np.ndarray, size) -> np.ndarray:
+        q = self.people(big, th, size)
+        return np.column_stack([np.full(len(q), n), q])
 
     def __call__(self, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None) -> Raw:
         """a–b：影片的第幾秒。fps、shape：影片的幀率和大小。"""
         skip, size = max(1, round(fps / 30)), (follow.WIDTH, int(round(follow.WIDTH * shape[1] / shape[0] / 2)) * 2)
-        many, cam = BATCH.get(self.dev, 4), follow.Follower(self.library)
-        t, balls, crowd, hold = [], [], [], []
-
-        def ball(least: int):  # hold 前後兩張只是陪襯
-            if len(hold) >= least:
-                for i, q in enumerate(self.eye(hold), len(t) - len(hold) + 1):
-                    balls.append(np.column_stack([np.full(len(q), i), q]))
-                del hold[:-2]
-
-        for n, (at, big) in enumerate(frames(path, a, b, skip, shape)):
-            f = cv2.resize(big, size, interpolation=cv2.INTER_AREA) if big.shape[1] != size[0] else big
-            cam.feed(f, n % EVERY == 0)
-            if n % EVERY == 0 and cam.th[-1] is not None:
-                q = self.people(big, cam.th[-1], size)
-                crowd.append(np.column_stack([np.full(len(q), n), q]))
-            hold += [f, f] if n == 0 else [f]
-            t.append(at)
-            ball(many + 2)
-            if tell and n % 15 == 0:
-                tell((at - a) / max(b - a, 0.1))
-        if hold:
-            hold.append(hold[-1])
-            t.append(0.0)
-            ball(3)
-            t.pop()
-        th, sup, take = cam.result()
-        return Raw(np.array(t), size, th, sup, take, np.vstack(balls).astype(np.float32) if balls else np.zeros((0, 4), np.float32), np.vstack(crowd).astype(np.float32) if crowd else np.zeros((0, 57), np.float32), self.by)
+        cam, t = follow.Follower(self.library), []
+        pools = [ThreadPoolExecutor(self.hands)] * 2 if self.hands else [ThreadPoolExecutor(1), ThreadPoolExecutor(1)]  # PyTorch：一個網路一次只能一個執行緒用
+        eye, crowd = Helper(self._balls, 3 + self.hands, pools[0]), Helper(self._crowd, 6 + self.hands, pools[1])
+        balls = Balls(cam, eye, BATCH.get(self.dev, 4))
+        try:
+            for n, (at, big) in enumerate(frames(path, a, b, skip, shape)):
+                f = cv2.resize(big, size, interpolation=cv2.INTER_AREA) if big.shape[1] != size[0] else big
+                cam.feed(f, n % EVERY == 0)
+                if n % EVERY == 0 and cam.th[-1] is not None:
+                    crowd.give(n, big, cam.th[-1], size)
+                balls.feed(f)
+                t.append(at)
+                if tell and n % 15 == 0:
+                    tell((at - a) / max(b - a, 0.1))
+            balls.end()
+            seen = lambda q, k: np.vstack([np.zeros((0, k)), *q]).astype(np.float32)  # noqa: E731
+            return Raw(np.array(t), size, *cam.result(), seen([q for r in eye.results() for q in r], 4), seen(crowd.results(), 57), self.by)
+        finally:
+            for p in pools:
+                p.shutdown(cancel_futures=True)

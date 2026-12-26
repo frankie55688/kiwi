@@ -79,6 +79,28 @@ def _project(th: np.ndarray, X: np.ndarray, size) -> np.ndarray:
     return np.column_stack([f * x * d + size[0] / 2, f * y * d + size[1] / 2])
 
 
+def _slope(th: np.ndarray, Y: np.ndarray, t: np.ndarray, size) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """投影，和它對每個參數的變化率。Y：右手系的點，相機座標是 R Y + t。
+
+    → 畫面上的點 (n, 2)、對 [ln 焦距, 旋轉 (3), 變形 k1] 的變化率 (n, 2, 5)、對相機座標的變化率 (n, 2, 3)"""
+    R, D = cv2.Rodrigues(th[1:4])
+    q = Y @ R.T + t
+    z = np.where(np.abs(q[:, 2]) < 1e-3, 1e-3, q[:, 2])
+    x, y, f, k = q[:, 0] / z, q[:, 1] / z, np.exp(th[0]), th[7]
+    s = x * x + y * y
+    d = 1 + k * s
+    a, b, c = f * (d + 2 * k * x * x) / z, 2 * f * k * x * y / z, f * (d + 2 * k * y * y) / z
+    Q = np.empty((len(Y), 2, 3))
+    Q[:, 0, 0], Q[:, 0, 1], Q[:, 1, 0], Q[:, 1, 1] = a, b, b, c
+    Q[:, 0, 2], Q[:, 1, 2] = -(a * x + b * y), -(b * x + c * y)
+    J = np.empty((len(Y), 2, 5))
+    J[:, 0, 0], J[:, 1, 0], J[:, 0, 4], J[:, 1, 4] = f * x * d, f * y * d, f * x * s, f * y * s
+    turn = Y @ D.reshape(3, 3, 3).transpose(0, 2, 1)  # (3, n, 3)：對旋轉向量的每一個分量
+    for m in range(3):
+        J[:, :, 1 + m] = (Q * turn[m][:, None]).sum(2)
+    return np.column_stack([J[:, 0, 0] + size[0] / 2, J[:, 1, 0] + size[1] / 2]), J, Q
+
+
 def _theta(cam: Camera) -> np.ndarray:
     R = cam.R * _FLIP  # det = +1
     u, _, vt = np.linalg.svd(R)
@@ -171,17 +193,11 @@ def fit(soft: np.ndarray, th: np.ndarray, reach=(0.02, 0.01, 0.005, 0.004), lens
             m = uv + off[:, None] * n
             wt = np.sqrt(np.clip(con / 25, 0.3, 1)) * np.where(net, 0.5, 1.0) / 0.8  # 網子高度常有誤差，權重較低
 
-            def resid(q):
-                return ((_project(q, X[ok], size) - m[ok]) * n[ok]).sum(1) * wt[ok]
-
+            Y, goal, side, wt = X[ok] * _FLIP, m[ok], n[ok], wt[ok]
             for _ in range(steps):
-                r = resid(th)
-                J = np.empty((len(r), len(free)))
-                for a, p in enumerate(free):
-                    h = 1e-5 * max(1.0, abs(th[p]))
-                    q = th.copy()
-                    q[p] += h
-                    J[:, a] = (resid(q) - r) / h
+                p, turn, move = _slope(th, Y, th[4:7], size)
+                r = ((p - goal) * side).sum(1) * wt
+                J = (np.concatenate([turn[..., :4], move, turn[..., 4:]], 2) * side[:, :, None]).sum(1)[:, free] * wt[:, None]
                 c = max(1.0, 1.5 * 1.4826 * np.median(np.abs(r)), 0.25 * rc_px if it < len(reach) - 1 else 0.0)  # 先寬後嚴
                 g = 1 / (1 + (r / c) ** 2) ** 2  # Geman–McClure：完全忽略離群點
                 A = (J * g[:, None]).T @ J

@@ -1,4 +1,4 @@
-"""Windows 的「開始標記」：安裝的順序、沒有顯卡、驅動程式太舊、更新程式時不動到標記。這裡不是 Windows，安裝的動作是假的。"""
+"""Windows 的「開始標記」：安裝的順序、裝到一半、搬家、更新程式時不動到標記。這裡不是 Windows，安裝的動作是假的。"""
 import importlib.util
 import json
 import os
@@ -21,8 +21,8 @@ def load(name):
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
-    """假的電腦：nvidia-smi 說什麼、哪些安裝會失敗，都可以改。"""
-    s, box = load("start"), SimpleNamespace(card="", fail=lambda a: False, calls=[], cuda=True)
+    """假的電腦：哪些安裝會失敗、硬碟剩多少，都可以改。"""
+    s, box = load("start"), SimpleNamespace(fail=lambda a: False, calls=[])
 
     def place(root):
         app = root / "app"
@@ -34,24 +34,20 @@ def pc(tmp_path, monkeypatch):
     box.place = place
     os.mkdir(s.APP)
     with open(s.NEED, "w") as f:
-        f.write("torch==9\n")
+        f.write("onnxruntime==9\n")
 
     def run(cmd, **more):
         assert not more.get("text") and (not more.get("capture_output") or more.get("errors") == "replace")  # 中文 Windows 的編碼不是 UTF-8
-        tool, args, out = os.path.basename(cmd[0]), cmd[1:], ""
+        args, out = cmd[1:], ""
         box.calls.append(args)
-        if "nvidia-smi" in tool:
-            if not box.card:
-                raise FileNotFoundError
-            out = box.card
-        elif args[0] == "venv":
+        if args[0] == "venv":
             shutil.rmtree(s.VENV, ignore_errors=True)
             os.makedirs(s.BIN)
             open(s.PY, "w").close()
             os.makedirs(os.path.join(s.VENV, "lib/site-packages/imageio_ffmpeg/binaries"))
             open(os.path.join(s.VENV, "lib/site-packages/imageio_ffmpeg/binaries/ffmpeg-win-v9.exe"), "w").close()
         elif args[0] == "-c":
-            out = "9.0 " + ("cuda" if box.cuda else "cpu")
+            out = "處理器（ONNX Runtime 9）\n"
         return SimpleNamespace(returncode=int(box.fail(args)), stdout=out, stderr="DLL load failed: 找不到指定的模組")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -64,26 +60,15 @@ def installs(box):
     return [a for a in box.calls if a[:2] == ["pip", "install"]]
 
 
-def test_without_a_graphics_card(pc, capsys):
-    pc.cuda = False
-    assert pc.s.main() == 0
-    text = capsys.readouterr().out
-    assert "沒有找到 NVIDIA 顯卡" in text and len(installs(pc)) == 1 and "--torch-backend" not in installs(pc)[0]
+def test_the_first_time_and_the_next_time(pc):
+    assert pc.s.main() == 0 and len(installs(pc)) == 1
     assert pc.calls[-1][:4] == ["-m", "pickleball_analyzer", "mark", "--folder"] and os.path.isfile(os.path.join(pc.s.BIN, "ffmpeg"))
+    with open(pc.s.STAMP, encoding="utf-8") as f:
+        assert json.load(f)["by"] == "處理器（ONNX Runtime 9）"
     assert pc.s.main() == 0 and len(installs(pc)) == 1  # 第二次打開：不用再裝
-
-
-def test_with_a_graphics_card(pc, capsys):
-    pc.card = "NVIDIA GeForce RTX 4060 Laptop GPU, 8188\n"
-    assert pc.s.card() == ("NVIDIA GeForce RTX 4060 Laptop GPU", 8188) and pc.s.main() == 0
-    assert "RTX 4060 Laptop GPU（8 GB）" in capsys.readouterr().out and installs(pc)[0][-2:] == ["--torch-backend", "auto"]
-    pc.card = ""  # 換了一台沒有顯卡的電腦：重新裝
-    assert pc.s.main() == 0 and len(installs(pc)) == 2
-
-
-def test_an_old_driver_falls_back_to_the_processor(pc, capsys):
-    pc.card, pc.cuda, pc.fail = "NVIDIA GeForce GTX 960, 2048", False, lambda a: "--torch-backend" in a
-    assert pc.s.main() == 0 and len(installs(pc)) == 2 and "目前不能用來分析" in capsys.readouterr().out
+    with open(pc.s.NEED, "a") as f:
+        f.write("numpy==9\n")
+    assert pc.s.main() == 0 and len(installs(pc)) == 2  # 新版要的東西不一樣：再裝
 
 
 @pytest.mark.parametrize("what, fail, free, want", [

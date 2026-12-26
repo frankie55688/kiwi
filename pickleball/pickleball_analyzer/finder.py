@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import functools
+
 import cv2
 import numpy as np
 
@@ -139,7 +141,18 @@ def _pairs() -> np.ndarray:
     return np.array(out)
 
 
+def _points(H: np.ndarray, P: np.ndarray) -> np.ndarray:
+    """很多個矩陣 (n, 3, 3) 乘很多個點 (m, 3) → (n, m, 3)。排成一次大的矩陣乘法，比 einsum 快很多。"""
+    return (H.reshape(-1, 3) @ P.T).reshape(len(H), 3, len(P)).transpose(0, 2, 1)
+
+
+def _cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    (ax, ay, az), (bx, by, bz) = np.moveaxis(a, -1, 0), np.moveaxis(b, -1, 0)
+    return np.stack([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx], -1)
+
+
 _PAIRS = _pairs()
+_CORNERS = np.einsum("kij,cj->kci", _PAIRS, np.column_stack([COURT_CORNERS, np.ones(4)])).reshape(-1, 3)  # 每一種可能，球場四個角在單位正方形的哪裡
 _FOCAL = np.array([0.4, 0.5, 0.63, 0.8, 1.0, 1.26, 1.6, 2.0, 2.6, 3.4, 4.5, 6.0, 8.0, 12.0])
 
 
@@ -149,18 +162,20 @@ def quads(A: np.ndarray, B: np.ndarray) -> np.ndarray:
     k, l = np.triu_indices(len(B), 1)
     a1, a2 = np.repeat(A[i], len(k), 0), np.repeat(A[j], len(k), 0)
     b1, b2 = np.tile(B[k], (len(i), 1)), np.tile(B[l], (len(i), 1))
-    p = np.stack([np.cross(a1, b1), np.cross(a2, b1), np.cross(a1, b2), np.cross(a2, b2)], 1)
+    p = np.stack([_cross(a1, b1), _cross(a2, b1), _cross(a1, b2), _cross(a2, b2)], 1)
     p = p[(np.abs(p[..., 2]) > 1e-9).all(1)]
     p = p / p[..., 2:]
     e, g = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
     back = e[:, 0] * g[:, 1] - e[:, 1] * g[:, 0] < 0
     p[back] = p[back][:, [2, 3, 0, 1]]  # 相機在地面上方，四個角的順序就一定是順時針
-    M = np.stack([-p[:, 0], p[:, 1], p[:, 2]], 2)
-    ok = np.abs(np.linalg.det(M)) > 1e-6
-    p, M = p[ok], M[ok]
+    m = -p[:, 0], p[:, 1], p[:, 2]  # 解 [m0 m1 m2] q = 第四個角（克拉瑪公式）
+    side = _cross(m[1], m[2]), _cross(m[2], m[0]), _cross(m[0], m[1])
+    det = (m[0] * side[0]).sum(1)
+    ok = np.abs(det) > 1e-6
+    p = p[ok]
     if not len(p):
         return np.zeros((0, 3, 3))
-    q = np.linalg.solve(M, p[:, 3][..., None])[..., 0]
+    q = np.stack([(s[ok] * p[:, 3]).sum(1) for s in side], 1) / det[ok, None]
     ok = (q > 1e-3).all(1)  # 四個角都在鏡頭前面，而且是凸的
     o, x, y = (q[ok, m, None] * p[ok, m] for m in range(3))
     return np.stack([x - o, y - o, o], 2)
@@ -280,15 +295,20 @@ class Lines:
         return self.dist[bins, np.where(ins, y, 0).astype(int), np.where(ins, x, 0).astype(int)], ins
 
     @staticmethod
+    def _ends(H):
+        """八段線的兩端 (n, 8, 2, 3)。"""
+        return _points(H, np.concatenate([_ENDS[..., :2], np.ones((8, 2, 1))], 2).reshape(-1, 3)).reshape(-1, 8, 2, 3)
+
+    @staticmethod
     def _bin(a, b):
         d = b[..., :2] / b[..., 2:] - a[..., :2] / a[..., 2:]
         return np.minimum((np.degrees(np.arctan2(d[..., 1], d[..., 0])) % 180 / (180 / _BINS)).astype(int), _BINS - 1)
 
     def rough(self, H: np.ndarray) -> np.ndarray:
         """快速評分：只看線有沒有對上。"""
-        e = np.einsum("nij,lkj->nlki", H, np.concatenate([_ENDS[..., :2], np.ones((8, 2, 1))], 2))
+        e = self._ends(H)
         g = np.arange(0, len(_DENSE), 4)
-        d, ins = self._at(self._bin(e[:, :, 0], e[:, :, 1])[:, _DID[g]], np.einsum("nij,gj->ngi", H, _flat(_DENSE[g])))
+        d, ins = self._at(self._bin(e[:, :, 0], e[:, :, 1])[:, _DID[g]], _points(H, _flat(_DENSE[g])))
         near, one = np.where(ins, np.exp(-0.5 * (d / 3.5) ** 2), 0), np.eye(8)[_DID[g]]
         per, vis, n = near @ one, ins @ one, ins.sum(1)
         full = ((per > 0.35 * vis) & (vis > 0)).sum(1) / np.maximum((vis > 0).sum(1), 1)
@@ -296,25 +316,25 @@ class Lines:
 
     def rank(self, H: np.ndarray, f: np.ndarray, off: np.ndarray) -> np.ndarray:
         """仔細評分：線、延長線、網子、大小、位置。"""
-        e = np.einsum("nij,lkj->nlki", H, np.concatenate([_ENDS[..., :2], np.ones((8, 2, 1))], 2))
+        e = self._ends(H)
         b = self._bin(e[:, :, 0], e[:, :, 1])
-        d, ins = self._at(b[:, _DID], np.einsum("nij,gj->ngi", H, _flat(_DENSE)))
+        d, ins = self._at(b[:, _DID], _points(H, _flat(_DENSE)))
         near, one = np.where(ins, np.exp(-0.5 * (d / 2.5) ** 2), 0), np.eye(8)[_DID]
         per, vis, n = near @ one, ins @ one, ins.sum(1)
         part = np.sort(np.where(vis > 3, per / np.maximum(vis, 1), np.inf), 1)[:, :2].mean(1)
-        d, ins = self._at(b[:, _RLINE], np.einsum("nij,gj->ngi", H, _flat(_RAY)))
+        d, ins = self._at(b[:, _RLINE], _points(H, _flat(_RAY)))
         seen, hit = ins @ np.eye(16)[_RID], (ins & (d < 1.6)) @ np.eye(16)[_RID]
         over = ((seen >= 3) & (hit >= 0.7 * seen)).sum(1) / np.maximum((seen >= 3).sum(1), 1)
         K = np.stack([1 / f, 1 / f, np.ones(len(f))], 1)
         r1, r2 = H[:, :, 0] * K, H[:, :, 1] * K
         up = -np.cross(r1, r2) / K * (2 / (np.linalg.norm(r1, axis=1) + np.linalg.norm(r2, axis=1)))[:, None]  # 往上一呎
-        t = np.einsum("nij,gj->ngi", H, _TAPE) + 2.9 * up[:, None]
+        t = _points(H, _TAPE) + 2.9 * up[:, None]
         d, ins = self._at(np.repeat(self._bin(t[:, 0], t[:, -1])[:, None], len(_TAPE), 1), t)
         tape = np.where(ins.sum(1) > 6, np.where(ins, np.exp(-0.5 * (d / 3) ** 2), 0).sum(1) / np.maximum(ins.sum(1), 1), 0.5)
-        c = np.einsum("nij,cj->nci", H, _flat(COURT_CORNERS))
+        c = _points(H, _flat(COURT_CORNERS))
         half = np.array([0.5, self.h / self.w / 2])
         size = np.log(np.maximum(_area(np.clip(c[..., :2] / c[..., 2:], -half, half)) * self.w / self.h, 4e-4)) / 2
-        m = np.einsum("nij,j->ni", H, [_W / 2, _N, 1.0])
+        m = H @ np.array([_W / 2, _N, 1.0])
         return np.column_stack([near.sum(1) / np.maximum(n, 1), np.where(np.isfinite(part), part, 0), over, tape, size,
                                 np.abs(m[:, 0] / m[:, 2]), n / len(_DENSE), (off / 0.12) ** 2]) @ _RANK
 
@@ -374,14 +394,20 @@ def candidates(img: np.ndarray, top: int = 8) -> list[tuple[float, float, np.nda
     for a in range(len(groups)):
         for b in range(len(groups)):
             U = quads(eq[groups[a]], eq[groups[b]]) if a != b else np.zeros((0, 3, 3))
-            H = (U[:, None] @ _PAIRS[None]).reshape(-1, 3, 3)
-            c = np.einsum("nij,cj->nci", H, _flat(COURT_CORNERS))
-            ok = (c[..., 2] > 1e-6).all(1)
-            H, c = H[ok], c[ok][..., :2] / c[ok][..., 2:]
-            box = np.ptp(np.clip(c, -half, half), axis=1) if len(c) else np.zeros((0, 2))
-            H = H[(np.abs(c) < 2.5).all((1, 2)) & (box[:, 0] > 0.2) & (box[:, 1] > 0.06) & (_area(c) > 0.012)]
-            if not len(H):
+            if not len(U):
                 continue
+            x, y, z = (U.transpose(1, 0, 2).reshape(-1, 3) @ _CORNERS.T).reshape(3, -1, 4)  # 每一種可能的四個角
+            ends = lambda q: (functools.reduce(np.minimum, q.T), functools.reduce(np.maximum, q.T))  # noqa: E731 — 比 min(1)、max(1) 快
+            i = np.flatnonzero(ends(z)[0] > 1e-6)
+            x, y = x[i] / z[i], y[i] / z[i]
+            (x0, x1), (y0, y1) = ends(x), ends(y)
+            wide, tall = np.minimum(x1, half[0]) - np.maximum(x0, -half[0]), np.minimum(y1, half[1]) - np.maximum(y0, -half[1])
+            ok = (x0 > -2.5) & (y0 > -2.5) & (x1 < 2.5) & (y1 < 2.5) & (wide > 0.2) & (tall > 0.06)
+            i, c = i[ok], np.stack([x[ok], y[ok]], 2)
+            i = i[_area(c) > 0.012]
+            if not len(i):
+                continue
+            H = U[i // len(_PAIRS)] @ _PAIRS[i % len(_PAIRS)]
             off, f = metric(H)
             H, f, off = H[off < 0.2], f[off < 0.2], off[off < 0.2]
             if not len(H):

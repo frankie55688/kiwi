@@ -2,8 +2,8 @@
 
   python windows/pack.py 匹克球標記工具.zip --models 模型資料夾 [--sample 比賽資料夾 [--video 影片檔] [--source 影片連結]]
 
-模型資料夾裡要有 ball_eye.npz 和 yolo26n-pose.pt。ball_eye.npz 是用轉播畫面訓練的，附的比賽也是轉播畫面：
-這個 ZIP 只能私下給人，不能放到公開的地方。
+模型資料夾裡要有 ball_eye.npz、ball_eye.onnx、yolo26n-pose.onnx（.onnx 用 python -m pickleball_analyzer.fast 轉）。
+ball_eye 是用轉播畫面訓練的，附的比賽也是轉播畫面：這個 ZIP 只能私下給人，不能放到公開的地方。
 """
 from __future__ import annotations
 
@@ -23,15 +23,15 @@ from pickleball_analyzer import __version__, marks  # noqa: E402
 
 UV = "0.14.0"
 TOP = "匹克球標記工具"
-MODELS = ("ball_eye.npz", "yolo26n-pose.pt")
+MODELS = ("ball_eye.npz", "ball_eye.onnx", "yolo26n-pose.onnx")
 NOTICE = """這個資料夾裡有別人寫的東西：
 
 uv.exe：Astral Software Inc.，MIT 或 Apache-2.0，https://github.com/astral-sh/uv
-models/yolo26n-pose.pt：Ultralytics，AGPL-3.0，https://github.com/ultralytics/ultralytics
+models/yolo26n-pose.onnx：由 Ultralytics 的 yolo26n-pose.pt 轉成，AGPL-3.0，https://github.com/ultralytics/ultralytics
 web/bc-*.woff2：Barlow Condensed，SIL Open Font License 1.1
 
-第一次打開的時候會從 PyPI 下載：Python（PSF）、numpy（BSD）、opencv-python（Apache-2.0）、openpyxl（MIT）、PyTorch（BSD）、
-ultralytics（AGPL-3.0）、yt-dlp（Unlicense）、Deno（MIT）、imageio-ffmpeg（BSD-2-Clause，裡面的 ffmpeg 是 GPL）、Microsoft Visual C++ 執行檔。
+第一次打開的時候會下載：Python（PSF）、numpy（BSD）、opencv-python-headless（Apache-2.0）、openpyxl（MIT）、ONNX Runtime（MIT）、
+yt-dlp（Unlicense）、Deno（MIT）、imageio-ffmpeg（BSD-2-Clause，裡面的 ffmpeg 是 GPL）、Microsoft Visual C++ 執行檔。
 """
 
 

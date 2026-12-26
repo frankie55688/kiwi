@@ -5,3 +5,4 @@ opencv-python-headless>=4.10
 # ultralytics>=8.4      球員偵測（AGPL-3.0）
 # yt-dlp[default]       從影片連結下載
 # openpyxl>=3.1         標記工具的 Excel
+# onnxruntime>=1.20     標記工具細看每一拍（模型要先轉好，見 MARKING.md）

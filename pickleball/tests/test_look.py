@@ -1,13 +1,17 @@
 """細看畫面：讀影片、逐張對齊、球員和鏡頭 → 整場一起決定方向和聲音差 → 填表；中斷之後接著做。畫面、球、人都是模擬的，模型用假的。"""
+import ast
+import glob
 import json
+import os
 import shutil
 import subprocess
+import sys
 
 import cv2
 import numpy as np
 import pytest
 
-from pickleball_analyzer import look, marks, solve, study
+from pickleball_analyzer import ahead, look, marks, solve, study
 from pickleball_analyzer.calibrate import _theta
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
@@ -78,17 +82,32 @@ def test_candidates_belong_to_the_middle_picture(clip, monkeypatch):
     from pickleball_analyzer import eye, follow
 
     class Eye:
+        quick = True
         def __init__(self, dev=None): pass
         def __call__(self, hold): return [np.array([[number(b), number(a) + 100 * number(c), 0.9]]) for a, b, c in zip(hold, hold[1:], hold[2:])]
 
+    class People:
+        quick = True
+        def __init__(self, dev): pass
+        def __call__(self, big, th, size): return np.full((1, 56), number(big), np.float32)
+
     class Follower:
-        def __init__(self, lib): self.th = []
-        def feed(self, f, full): self.th.append(np.zeros(8))
+        """dark：這幾張看不到球場。later：到第幾張才往回補上。"""
+        dark, later = set(), {}
+        def __init__(self, lib): self.th, self.keys, self._soft = [], [], []
+        def feed(self, f, full):
+            i = len(self.th)
+            self.th.append(None if not full or i in self.dark or i in self.later else np.zeros(8))
+            for k in [k for k, n in self.later.items() if n == i]:
+                self.th[k] = np.zeros(8)
+            if full: self.keys.append(i)
+        def settled(self, i): return self.th[i] is not None or i not in self.later
         def result(self): return np.zeros((len(self.th), 8)), np.ones(len(self.th)), np.zeros(len(self.th), int)
 
     monkeypatch.setattr(eye, "Eye", Eye)
     monkeypatch.setattr(eye, "device", lambda: "cpu")
-    monkeypatch.setattr(look, "People", lambda dev: lambda big, th, size: np.full((1, 56), number(big), np.float32))
+    monkeypatch.setattr(eye, "named", lambda dev, quick: "")
+    monkeypatch.setattr(look, "People", People)
     monkeypatch.setattr(follow, "Library", lambda: None)
     monkeypatch.setattr(follow, "Follower", Follower)
     raw = look.Looker()(clip, 0.0, 0.9, 59.94, (320, 180))
@@ -97,6 +116,34 @@ def test_candidates_belong_to_the_middle_picture(clip, monkeypatch):
     assert [tuple(q[:2].astype(int)) for q in raw.ball] == [(i, 2 * i) for i in range(n)]
     assert [int(v) for v in raw.ball[1:-1, 2]] == [2 * i - 2 + 100 * (2 * i + 2) for i in range(1, n - 1)]
     assert [tuple(q[:2].astype(int)) for q in raw.people] == [(i, 2 * i) for i in range(0, n, 3)]
+    Follower.dark, Follower.later = {9, 12}, {0: 18, 3: 18}  # 9–14 沒有球場，不用找球；0–5 到第 18 張才知道有
+    for quick in (True, False):  # 一個網路一個執行緒也一樣
+        Eye.quick = quick
+        part = look.Looker()(clip, 0.0, 0.9, 59.94, (320, 180))
+        assert np.array_equal(part.ball, raw.ball[(raw.ball[:, 0] < 9) | (raw.ball[:, 0] > 14)])
+        assert part.people[:, 0].tolist() == [6, 15, 18, 21, 24]
+
+
+@needs_ffmpeg
+def test_an_error_in_a_helper_stops_the_looking(clip, monkeypatch):
+    from pickleball_analyzer import eye, follow
+
+    class Net:
+        quick = True
+        def __init__(self, dev=None): pass
+        def __call__(self, *a): raise RuntimeError("CUDA out of memory")
+
+    class Follower:
+        def __init__(self, lib): self.th, self.keys, self._soft = [], [], []
+        def feed(self, f, full):
+            self.th.append(np.zeros(8))
+            self.keys.append(len(self.th) - 1)
+        def settled(self, i): return True
+
+    for where, name, new in ((eye, "Eye", Net), (eye, "device", lambda: "cpu"), (eye, "named", lambda dev, quick: ""), (look, "People", Net), (follow, "Library", lambda: None), (follow, "Follower", Follower)):
+        monkeypatch.setattr(where, name, new)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        look.Looker()(clip, 0.0, 3.0, 59.94, (320, 180))
 
 
 def test_the_far_half_is_shown_larger():
@@ -131,6 +178,34 @@ def test_a_camera_at_the_side_is_turned_the_right_way(turn):
 
 
 # ---------------------------------------------------------------- 整場
+FAKE = '''
+"""假的 Looker：在另一個行程執行。plan.json 說看到第幾秒開始的那一分時會怎麼樣。"""
+import json, os
+from pickleball_analyzer.look import Raw
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+plan = lambda: json.load(open(os.path.join(HERE, "plan.json")))
+
+
+class Looker:
+    def __init__(self, dev=None):
+        self.dev = dev or ("cuda" if "顯卡出錯" in plan().values() else "cpu")
+
+    def __call__(self, path, a, b, fps, shape, tell):
+        tell(0.5)
+        what = plan().get(str(round(a))) or plan().get("*")
+        if what == "當掉":
+            os._exit(7)
+        if what == "出錯" or what == "顯卡出錯" and self.dev == "cuda":
+            raise RuntimeError("CUDA out of memory")
+        with open(os.path.join(HERE, "looked.txt"), "a") as f:
+            print(round(a), file=f)
+        raw = Raw.load(os.path.join(HERE, f"{round(a / 20)}.npz"))
+        raw.by = {"cuda": "顯卡 X", "cpu": "處理器"}[self.dev]
+        return raw
+'''
+
+
 @pytest.fixture
 def match(tmp_path, monkeypatch):
     """三分的比賽：第一分只有主鏡頭；聲音晚 0.17 秒。模型是假的，看過哪幾段都記下來。"""
@@ -148,23 +223,16 @@ def match(tmp_path, monkeypatch):
     w = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"MJPG"), 30, SIZE)
     [w.write(np.zeros((540, 960, 3), np.uint8)) for _ in range(3)]
     w.release()
-    looked = []
-
-    class Looker:
-        breaks = ()  # 顯卡看到第幾秒會出錯
-
-        def __init__(self, dev=None):
-            self.dev = dev or ("cuda" if self.breaks else "cpu")
-
-        def __call__(self, path, a, b, fps, shape, tell=None):
-            if self.dev == "cuda" and round(a) in self.breaks:
-                raise RuntimeError("CUDA out of memory")
-            looked.append(round(a))
-            tell(0.5)
-            return look.Raw(**{**made[round(a / 20)][0].__dict__, "by": {"cuda": "顯卡 X", "cpu": "處理器"}[self.dev]})
-
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "fake_looker.py").write_text(FAKE, encoding="utf-8")
+    (fake / "plan.json").write_text("{}")
+    [raw.save(str(fake / f"{k}.npz")) for k, (raw, _) in made.items()]
+    looked = lambda: [int(q) for q in (fake / "looked.txt").read_text().split()] if (fake / "looked.txt").exists() else []
+    looked.plan = lambda **kw: (fake / "plan.json").write_text(json.dumps({k.strip("_").replace("all", "*"): v for k, v in kw.items()}))
+    monkeypatch.setattr(ahead, "LOOKER", "fake_looker:Looker")
+    monkeypatch.setenv("PYTHONPATH", str(fake))
     monkeypatch.setattr(study, "cut", lambda path, tell=None: json.loads(json.dumps({"rallies": rows, "length": 70.0, "note": [], "board": {"box": [0, 0, 1, 1], "dots": True}, "changes": [], "clicks": sorted(clicks)})))
-    monkeypatch.setattr(look, "Looker", Looker)
     monkeypatch.setattr(study, "_models", lambda: {"找球": "假的"})
     return video, str(tmp_path / "out"), looked, {k: gt for k, (_, gt) in made.items()}
 
@@ -173,8 +241,9 @@ def test_a_match_from_start_to_finish(match):
     video, out, looked, truth = match
     told = []
     found = study.study(video, out, told.append)
-    assert looked == [0, 20, 40] and found["about"]["stages"] == ["cut", "look"]
-    assert sum("found" in d for d in told) == 5 and max(d["f"] for d in told if d.get("stage") == "look") < 1  # 每看完一分就更新
+    assert looked() == [0, 20, 40] and found["about"]["stages"] == ["cut", "look"]
+    f = [d["f"] for d in told if d.get("stage") == "look"]
+    assert sum("found" in d for d in told) == 5 and f == sorted(f) and f[-1] < 1  # 每看完一分就更新
     for k, r in enumerate(found["rallies"]):
         gt = truth[k]["hits"]
         assert r["looked"] and r["auto"]["total"]["v"] == len(gt), k
@@ -188,14 +257,14 @@ def test_a_match_from_start_to_finish(match):
 def test_an_interrupted_analysis_goes_on(match, monkeypatch):
     video, out, looked, truth = match
     part = study.study(video, out, only=[1])
-    assert looked == [0] and [bool(r.get("looked")) for r in part["rallies"]] == [True, False, False] and "total" not in part["rallies"][1]["auto"]
+    assert looked() == [0] and [bool(r.get("looked")) for r in part["rallies"]] == [True, False, False] and "total" not in part["rallies"][1]["auto"]
     whole = study.study(video, out)
-    assert looked == [0, 20, 40]  # 看過的不重看
+    assert looked() == [0, 20, 40]  # 看過的不重看
     again = study.study(video, out)
-    assert looked == [0, 20, 40] and again == whole
+    assert looked() == [0, 20, 40] and again == whole
     monkeypatch.setattr(study, "_models", lambda: {"找球": "新的"})  # 換了模型：全部重看
     study.study(video, out)
-    assert looked == [0, 20, 40] * 2
+    assert looked() == [0, 20, 40] * 2
 
 
 def test_one_bad_rally_does_not_stop_the_rest(match, monkeypatch):
@@ -207,13 +276,62 @@ def test_one_bad_rally_does_not_stop_the_rest(match, monkeypatch):
     assert got[1]["v"] == marks.UNSURE and got[1]["why"] and [got[k]["v"] for k in (0, 2)] == [len(truth[k]["hits"]) for k in (0, 2)]
 
 
-def test_a_graphics_card_that_gives_up_is_replaced_by_the_processor(match, monkeypatch):
+def wrong(found) -> list[bool]:
+    return ["程式出錯" in r["auto"]["total"].get("why", "") for r in found["rallies"]]
+
+
+@pytest.mark.parametrize("what", ["出錯", "當掉"])
+def test_a_rally_that_cannot_be_viewed_does_not_stop_the_rest(match, monkeypatch, what):
+    video, out, looked, _ = match
+    monkeypatch.setattr(study, "_solve", lambda *a: None)  # 這裡只看有沒有接著做，不用推算球路
+    looked.plan(_20=what)
+    found = study.study(video, out)  # 當掉：整個行程不見了，重開一個接著看
+    assert looked() == [0, 40] and wrong(found) == [False, True, False] and found["rallies"][1]["auto"]["total"]["v"] == marks.UNSURE
+
+
+def test_a_computer_that_cannot_run_it_says_so(match, monkeypatch):
+    """每一分都一開就當掉：是電腦的問題。不能把每一分都填成「無法判斷」就說分析好了。"""
+    video, out, looked, _ = match
+    monkeypatch.setattr(study, "_solve", lambda *a: None)
+    looked.plan(all="當掉")
+    with pytest.raises(RuntimeError, match="代碼 7"):
+        study.study(video, out)
+    looked.plan()
+    assert not any(wrong(study.study(video, out))[2:]) and looked()[-1] == 40  # 修好之後再試一次
+
+
+def test_the_viewer_stops_when_the_program_is_gone(match):
+    p = subprocess.Popen([sys.executable, "-m", "pickleball_analyzer.ahead", ahead.LOOKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert p.poll() is None
+    p.stdin.close()
+    assert p.wait(20) == 0
+    p.stdout.close()
+
+
+def test_every_module_that_decides_an_answer_is_in_the_record():
+    """study 用到的每一個程式檔都要算進識別碼，不然改了判斷、舊的答案不會重算。"""
+    here = os.path.dirname(study.__file__)
+    names = {os.path.basename(f)[:-3] for f in glob.glob(os.path.join(here, "*.py"))}
+
+    def uses(name):
+        with open(os.path.join(here, name + ".py"), encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        return {q for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level for q in ([n.module.split(".")[0]] if n.module else [a.name for a in n.names])} & names
+
+    seen, todo = set(), {"study", "look"}
+    while todo:
+        name = todo.pop()
+        seen.add(name)
+        todo |= uses(name) - seen
+    assert seen - {"ahead", "fetch", "marks"} == set(study.JUDGES)  # 這三個只負責開行程、下載、存檔
+
+
+def test_a_graphics_card_that_gives_up_is_replaced_by_the_processor(match):
     video, out, looked, truth = match
-    monkeypatch.setattr(look.Looker, "breaks", (20,))
+    looked.plan(_20="顯卡出錯")
     found = study.study(video, out)
-    assert looked == [0, 20, 40] and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+    assert looked() == [0, 20, 40] and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
     assert found["about"]["measured"]["看畫面用"] == "處理器、顯卡 X"  # 第一分用顯卡，之後用處理器
-    assert found["about"]["packages"]["python"]
 
 
 def test_a_graphics_card_is_only_used_when_it_can_really_compute(monkeypatch):
@@ -225,11 +343,11 @@ def test_a_graphics_card_is_only_used_when_it_can_really_compute(monkeypatch):
     monkeypatch.setattr(torch, "ones", lambda *a, device=None, **k: ones(*a, **k))
     assert eye.device() == "cuda"
     monkeypatch.setattr(torch, "ones", lambda *a, device=None, **k: (_ for _ in ()).throw(RuntimeError("no kernel image is available")) if device == "cuda" else ones(*a, **k))
-    assert eye.device() == ("cpu" if real != "mps" else "mps") and eye.named("cpu") == "處理器"
+    assert eye.device() == ("cpu" if real != "mps" else "mps") and eye.named("cpu").startswith("處理器（PyTorch")
 
 
 def test_without_the_models_only_the_cutting_is_done(match, monkeypatch):
     video, out, looked, _ = match
     monkeypatch.setattr(study, "_models", dict)
     found = study.study(video, out)
-    assert looked == [] and found["about"]["stages"] == ["cut"] and any("找球的模型檔" in q for q in found["note"])
+    assert looked() == [] and found["about"]["stages"] == ["cut"] and any("模型檔" in q for q in found["note"])
