@@ -49,7 +49,7 @@ function summary(rep) {
   for (const [f, q] of Object.entries(rep.fields)) { const r = el('tr'); for (const x of [NAME[f], q.n, pct(q.agree), dec(q.kappa), pct(q.unsure), pct(q.judged.agree), dec(q.judged.kappa)]) r.append(el('td', x === NAME[f] ? '' : 'num', x)); if (q.kappa != null) r.children[3].classList.add(q.kappa >= .8 ? 'hit' : 'miss'); t.append(r) }
   const box = el('div', 'scroll'); box.append(t)
   const d = rep.fields.total && rep.fields.total.diff
-  return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), box,
+  return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (rep.rallies.outside ? `標記表另外有 ${rep.rallies.outside} 分不在這段影片裡，沒有比。` : '') + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), box,
     ...Object.entries(rep.fields).filter(([, q]) => q.table).map(([f, q]) => {
       const e = el('details'), m = el('table'), top = el('tr'); e.append(el('summary', '', NAME[f] + '　混淆矩陣（直的是人，橫的是軟體）')); top.append(el('th', '', '')); q.table.labels.forEach(l => top.append(el('th', '', l))); m.append(top)
       for (const a of q.table.labels) { const r = el('tr'); r.append(el('td', '', a)); for (const b of q.table.labels) { const n = q.table.rows[a][b]; r.append(el('td', 'num ' + (n ? a === b ? 'hit' : 'miss' : ''), n || '')) } m.append(r) } e.append(m); return e

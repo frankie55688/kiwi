@@ -14,12 +14,12 @@ BACK = SynthCamera(position=(10, 57.5, 10.6), target=(10, 18, 0.0), focal=640.0,
 LAG = 0.17
 
 
-def watch(seed, start=0.0, shots=(5, 9)):
-    """模擬的一分 → (解出來的 Scene, 每一段來回, 標準答案)。start：從第幾秒才開始看得到。"""
+def watch(seed, start=0.0, shots=(5, 9), last=np.inf):
+    """模擬的一分 → (解出來的 Scene, 每一段來回, 標準答案)。start：從第幾秒才開始看得到；last：影片到第幾秒就結束。"""
     d = simulate_tracks(seed, n_rallies=1, shots_range=shots, cams=[BACK], foot_noise=0.3)
-    n, fps, hits = len(d["traj"]), d["fps"], np.array([h["t"] for h in d["gt"]["hits"]])
+    n, fps, hits = int(min(len(d["traj"]), last * d["fps"])), d["fps"], np.array([h["t"] for h in d["gt"]["hits"]])
     P = np.repeat(Camera(Court(BACK.corners()), (960, 540)).P[None], n, 0)
-    ball = np.where((np.arange(n) / fps < start)[:, None], np.nan, d["traj"])
+    ball, d["feet"] = np.where((np.arange(n) / fps < start)[:, None], np.nan, d["traj"][:n]), {k: v[:n] for k, v in d["feet"].items()}
     s = solve.Scene(100.0 + np.arange(n) / fps, fps, np.zeros(n, int), P, ball, d["feet"], {}, [], np.inf)
     solve.decode(s, np.sort(np.r_[100.0 + hits + LAG, 100.4, 103.1]), LAG)
     return s, [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies], d["gt"]
@@ -92,6 +92,30 @@ def test_an_unseen_serve_is_counted_from_the_side(seed):
     got, shots = cells.fill(row(team[who[0]], team[gt["rallies"][0]["winner"]]), plays, ("near", 9.0))
     assert got["total"]["v"] == len(who) and got["total"]["c"] == "中" and "沒看到發球" in got["total"]["why"]
     assert shots[0]["c"] == "低" and shots[0]["team"] == team[who[0]] and shots[1]["n"] == 2 and got["start"]["c"] == "中"
+
+
+def test_a_clip_that_ends_in_the_middle_of_a_rally():
+    """影片在打到一半的時候結束：不知道總共幾拍、有沒有到網前，但看得到的那幾拍照樣填。"""
+    _, _, gt = watch(1403, shots=(9, 10))
+    who, team = sides(gt), {"near": "A", "far": "B"}
+    s, plays, gt = watch(1403, shots=(9, 10), last=gt["hits"][5]["t"] + 0.4)
+    r = {"auto": {"serve": cells.cell(team[who[0]], "高"), "winner": cells.cell(UNSURE, "低")}, "edge": [False, True]}
+    got, shots = cells.fill(r, plays, ("near", 9.0), s)
+    assert got["total"]["v"] == UNSURE and "打完之前就結束了" in got["total"]["why"] and "6 拍" in got["total"]["why"], got["total"]
+    assert got["net"]["v"] not in ("沒到", "無") and got["third"]["v"] != EMPTY and len(shots) == 6 and got["end"]["c"] == "低"
+    assert cells.fill({**r, "edge": [False, False]}, plays, ("near", 9.0), s)[0]["total"]["v"] == 6  # 不是影片的結尾：照看到的算
+
+
+def test_a_clip_that_starts_in_the_middle_of_a_rally():
+    _, _, gt = watch(1403, shots=(9, 10))
+    who, team = sides(gt), {"near": "A", "far": "B"}
+    s, plays, gt = watch(1403, start=gt["hits"][3]["t"] + 0.2, shots=(9, 10))
+    for q in (p for x in plays for p in x.shots):
+        q["at"] -= 100.0 + gt["hits"][3]["t"]  # 影片從第 4 拍打完才開始
+    r = {**row(team[who[0]], team[gt["rallies"][0]["winner"]]), "edge": [True, False]}
+    got, shots = cells.fill(r, plays, ("near", 9.0), s)
+    assert all(got[f]["v"] == UNSURE and "一開始就已經在打了" in got[f]["why"] for f in ("total", "second", "third", "fourth", "fifth", "net"))
+    assert all(q["c"] == "低" for q in shots)
 
 
 def test_nothing_to_see():
@@ -168,6 +192,49 @@ def test_the_return_near_the_dividing_line(deep, sd, want):
     assert cells.landed(p, 0, 1, False, s)["v"] == cells.landed(p, 0, 2, True, s)["v"] == "無"  # 發球失誤、接發球失誤
 
 
+# ---------------------------------------------------------------- 第四拍
+def volley(z, came, went, bounce=None, seen=True, wrong=0.0, y=30.0):
+    """近端的人站在 (10, y)，在腳前面 2.3 呎、離地 z 呎的地方碰到球；came、went：進來和出去多快（ft/s）；bounce：幾秒前落地；wrong：球路算出來的位置沿著視線差幾呎。"""
+    p, s = court([(6.0, 6.0)] * 3)
+    s.feet[1][:], s.ball[:] = (10.0, y), 100.0
+    see = lambda X: (lambda q: [*(q[:2] / q[2]), 1.0])(s.P[0] @ np.r_[X, 1.0])
+    body = np.zeros((17, 3))
+    for k, h in {5: 4.7, 6: 4.7, 11: 3.0, 12: 3.0}.items():  # 肩膀、髖關節多高 → 腰是 3.43 呎
+        body[k] = see([10.0 + (0.6 if k % 2 else -0.6), y, h])
+    s.tracks = {1: {i: (10.0, y, None, body) for i in range(0, 360, 3)}}
+    s.joints = {1: {i: body for i in range(0, 360, 3)}} if seen else {}
+    pos = np.array([11.5, y - 2.3, z])
+    ray = pos - np.array(BACK.position)
+    e = Event("hit", 4.0, pos + wrong * ray / np.linalg.norm(ray), np.array([0.0, came, 0.0]), np.array([0.0, -went, 0.0]), 1, "near", pos_sd=np.array([0.2, 1.1, 0.25]), speed_sd=1.5)
+    p.shots = [{**q, "player": 1} for q in p.shots]
+    land = [] if bounce is None else [Event("bounce", 4.0 - bounce, np.array([11.0, y - 4, 0.0]), side="near")]
+    p.raw = RallyTrack(1.0, 10.0, [*land, e], [], 0.5)
+    return p, s
+
+
+@pytest.mark.parametrize("kw, want", [
+    ({"z": 4.6, "came": 50, "went": 45}, ("高", "高")), ({"z": 2.2, "came": 28, "went": 38}, ("低", "高")),
+    ({"z": 4.6, "came": 50, "went": 45, "wrong": 1.5}, ("高", "高")), ({"z": 2.2, "came": 28, "went": 38, "wrong": -1.5}, ("低", "高")),  # 前後的距離算錯一點沒關係
+    ({"z": 4.6, "came": 50, "went": 18}, ("高擋", "中")), ({"z": 2.2, "came": 50, "went": 18}, ("低擋", "中")),  # 只彈回來三成多：球拍沒有動
+    ({"z": 3.45, "came": 50, "went": 45}, (UNSURE, "低")),  # 剛好和腰一樣高
+    ({"z": 2.2, "came": 26, "went": 21}, (UNSURE, "低")),  # 球拍輕輕送一下：是擋還是揮？
+    ({"z": 2.2, "came": 28, "went": 38, "bounce": 0.3}, ("落地", "高")), ({"z": 0.4, "came": 28, "went": 38, "bounce": 0.05}, ("落地", "中")),
+    ({"z": 2.2, "came": 28, "went": 38, "seen": False}, (UNSURE, "低")),
+])
+def test_how_the_fourth_shot_meets_the_ball(kw, want):
+    p, s = volley(**kw)
+    got = cells.contact(p, 3, s)
+    assert (got["v"], got["c"]) == want and (got["c"] == "高" or got["why"]), got
+
+
+def test_the_waist_is_measured_on_the_same_person():
+    p, s = volley(3.0, 30, 30)
+    assert cells.tall(s, 1, 4.0)[0] == pytest.approx(3.0 + 0.25 * 1.7, abs=0.02)
+    assert cells.tall(s, 2, 4.0) is None
+    e = p.raw.events[0]
+    assert cells.push(e)[0] == pytest.approx((30 - cells.KEEP * 30) / (1 + cells.KEEP))
+
+
 # ---------------------------------------------------------------- 到網前
 def court(where, unseen=()):
     """發球方（近端 1、2）在第 5、7、9 拍的時候離網幾公尺；unseen：第幾拍附近看不到 2 號。→ (Play, Scene)"""
@@ -209,6 +276,17 @@ def test_a_missed_shot_makes_the_number_less_sure():
     p.blind = [3]
     got = cells.fill(r, [p], ("near", 9.0), s)[0]
     assert got["net"]["c"] == "中" and got["total"]["c"] == "中"
+
+
+def test_a_ball_hidden_before_the_fourth_shot():
+    r = {"auto": {"serve": cells.cell("A", "高"), "winner": cells.cell("A", "高")}}
+    p, s = volley(2.2, 28, 38)
+    assert cells.fill(r, [p], ("near", 9.0), s)[0]["fourth"] == {"v": "低", "c": "高"}
+    p.blind = [1]
+    got = cells.fill(r, [p], ("near", 9.0), s)[0]["fourth"]
+    assert got["v"] == "低" and got["c"] == "中" and "第幾拍" in got["why"]
+    p.blind = [6]  # 第七拍前面才看不到，和第四拍沒關係
+    assert cells.fill(r, [p], ("near", 9.0), s)[0]["fourth"]["c"] == "高"
 
 
 # ---------------------------------------------------------------- 球的候選

@@ -165,6 +165,26 @@ def test_the_team_on_top_is_found_from_an_old_table():
     assert rep["swapped"] and rep["fields"]["serve"]["agree"] == rep["fields"]["winner"]["agree"] == 1.0
 
 
+def test_a_clip_that_shows_only_part_of_the_match():
+    """影片只有一段：標記表裡沒拍到的不算漏掉，但要說有幾分沒比；影片裡面漏掉的還是要算。"""
+    import random
+
+    dice = random.Random(3)
+    whole = [{"serve": dice.choice("AB"), "winner": dice.choice("AB"), "total": dice.randint(2, 20), "game": 1 + k // 40} for k in range(120)]
+    sheet = lambda rows: table([rally(k, q["serve"], q["winner"], q["total"]) for k, q in enumerate(rows)])
+    for lo, hi in ((0, 15), (50, 70), (100, 120)):
+        rows = [dict(q) for q in whole[lo:hi]]
+        del rows[6]  # 影片裡漏掉一分
+        rep = agree.against(sheet(rows), whole)
+        r = rep["rallies"]
+        assert (r["truth"], r["outside"], r["matched"], len(r["missed"]), len(r["extra"])) == (hi - lo, 120 - (hi - lo), hi - lo - 1, 1, 0), (lo, hi)
+        assert rep["fields"]["total"]["agree"] == 1.0 and "不在這段影片裡" in agree.lines(rep)[0]
+    whole_but_ends = [dict(q) for q in whole[3:115]]  # 開頭漏 3 分、結尾漏 5 分：不能說成影片沒拍到
+    r = agree.against(sheet(whole_but_ends), whole)["rallies"]
+    assert r["outside"] == 0 and len(r["missed"]) == 8
+    assert agree.pool([agree.against(sheet(whole[:15]), whole)] * 2)["rallies"]["outside"] == 210
+
+
 # ---------------------------------------------------------------- Excel
 def test_excel_round_trip(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")

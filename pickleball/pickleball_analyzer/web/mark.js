@@ -76,7 +76,11 @@ function jump(n) {
   const r = R(); if (!r) return
   const s = n === 'last' ? r.shots[r.shots.length - 1] : r.shots.find(s => s.n === n)
   if (!s) return say(r.looked ? `軟體沒有找到第 ${n} 拍` : '這一分還沒有細看完，不能跳到第幾拍')
-  stopAt = Math.max(span(r)[1], s.t + 1); v.playbackRate = slow ? .5 : 1; v.currentTime = Math.max(0, s.t - .7); v.play().catch(() => {})
+  stopAt = Math.max(span(r)[1], s.t + 1); v.playbackRate = slow ? .5 : 1
+  const now = performance.now(), again = jump.k === r.id + n && now - jump.at < 4000 // 再按一次：停在碰到球的那一格
+  jump.k = again ? '' : r.id + n; jump.at = now
+  if (again) { v.pause(); v.currentTime = (Math.floor(s.t * fps()) + .5) / fps(); return say(`停在第 ${s.n} 拍碰到球的那一刻，前後可能差一兩格，用 ← → 調整`) }
+  v.currentTime = Math.max(0, s.t - .7); v.play().catch(() => {})
 }
 const bar = $('#bar')
 let edge = [0, 1]
@@ -230,7 +234,7 @@ function games(s) {
 // ---------------------------------------------------------------- 視窗
 function dialog(...kids) { const d = $('#dlg'), f = el('form'), b = el('button', 'main', '關閉'); f.method = 'dialog'; f.append(b); d.replaceChildren(...kids, f); d.showModal(); v.pause() }
 $('#help').onclick = () => {
-  const dl = el('dl'), rows = [['空白', '播放、暫停'], ['0', '從頭重播這一分'], ['1 2 3 4 5', '跳到第幾拍'], ['6', '跳到最後一拍'], ['S', '0.5 倍速'], ['← →', '退一格、進一格（按住 Shift 是 1 秒）'], ['Enter', '確認，到下一分'], ['⌫', '回上一分'],
+  const dl = el('dl'), rows = [['空白', '播放、暫停'], ['0', '從頭重播這一分'], ['1 2 3 4 5', '跳到第幾拍，從前面一點開始播；再按一次，停在碰到球的那一格'], ['6', '跳到最後一拍'], ['S', '0.5 倍速'], ['← →', '退一格、進一格（按住 Shift 是 1 秒）'], ['Enter', '確認，到下一分'], ['⌫', '回上一分'],
     ['Q W E R T Y U I', '選一個欄位；再按數字選答案。同一個鍵再按一次，換下一個答案'], ['＋ －', '總拍數加一、減一'], ['O', '寫備註'], ['[ ]', '把開始、結束時間設成現在這一刻'], ['Delete', '這不是一分（重播、熱身）；再按一次改回來'], ['N', '軟體漏掉一分：停在發球的那一刻按'], ['G', '從這一分開始是新的一局'], ['Ctrl Z', '復原']]
   for (const [k, t] of rows) { const dt = el('dt'); dt.append(...k.split(' ').map(x => el('kbd', '', x))); dl.append(dt, el('dd', '', t)) }
   dialog(el('h2', '', '按鍵說明'), dl)

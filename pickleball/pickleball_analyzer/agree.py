@@ -12,6 +12,7 @@ from . import marks
 from .marks import EMPTY, FIELDS, JUDGED, UNSURE, other
 
 MISS = 2.2  # 對齊時，漏一分或多切一分的代價
+OUTSIDE = 0.1  # 標記表前後多出來的分超過這個比例，就是影片只有比賽的一部分
 TITLES = {"場次編號": "match", "局": "game", "回合": "n", "發球隊": "serve", "得分隊": "winner", "總拍數": "total", "第三拍選擇": "third", "第三拍球種": "third", "備註": "note",
           "第二拍落點": "second", "第四拍": "fourth", "第五拍球種": "fifth", "第幾拍到網前": "net", "開始時間": "start", "結束時間": "end"}
 
@@ -48,14 +49,32 @@ def _cost(a: dict, b: dict) -> float:
     return c + (0.5 if a.get("game") and b.get("game") and a["game"] != b["game"] else 0.0)
 
 
-def align(auto: list[dict], truth: list[dict]) -> list[tuple[int | None, int | None]]:
-    """照順序把兩邊的每一分配成對：[(軟體的第幾個, 人的第幾個)]。None：漏掉的、多切的。"""
+def _best(auto: list[dict], truth: list[dict], head: float = MISS) -> list[list[float]]:
+    """best[i][j]：軟體的前 i 分和人的前 j 分配起來最少要多少代價。head：人標的開頭每少一分的代價。"""
     n, m = len(auto), len(truth)
-    best = [[(i + j) * MISS for j in range(m + 1)] for i in range(n + 1)]
+    best = [[i * MISS + j * (head if i == 0 else MISS) for j in range(m + 1)] for i in range(n + 1)]
     for i in range(1, n + 1):
         for j in range(1, m + 1):
             best[i][j] = min(best[i - 1][j - 1] + _cost(auto[i - 1], truth[j - 1]), best[i - 1][j] + MISS, best[i][j - 1] + MISS)
-    out, i, j = [], n, m
+    return best
+
+
+def within(auto: list[dict], truth: list[dict]) -> tuple[int, int]:
+    """影片只有比賽的一部分時，標記表的哪一段在影片裡：truth[lo:hi]。
+    開頭或結尾沒對到的比 OUTSIDE 還多，才當成影片沒拍到；沒那麼多的，照樣算漏掉。"""
+    n, m = len(auto), len(truth)
+    if not n:
+        return 0, m
+    end = _best(auto, truth, 0.0)[n]
+    hi = min(range(m + 1), key=lambda j: (end[j], j))
+    top = _best(auto[::-1], truth[:hi][::-1])[n]
+    lo = hi - min(range(hi + 1), key=lambda j: (top[j], j))
+    return lo if lo > OUTSIDE * m else 0, hi if m - hi > OUTSIDE * m else m
+
+
+def align(auto: list[dict], truth: list[dict]) -> list[tuple[int | None, int | None]]:
+    """照順序把兩邊的每一分配成對：[(軟體的第幾個, 人的第幾個)]。None：漏掉的、多切的。"""
+    best, out, i, j = _best(auto, truth), [], len(auto), len(truth)
     while i or j:
         if i and j and best[i][j] == best[i - 1][j - 1] + _cost(auto[i - 1], truth[j - 1]):
             i, j = i - 1, j - 1
@@ -70,7 +89,7 @@ def align(auto: list[dict], truth: list[dict]) -> list[tuple[int | None, int | N
 
 
 def price(auto: list[dict], truth: list[dict]) -> float:
-    return sum(MISS if None in (i, j) else _cost(auto[i], truth[j]) for i, j in align(auto, truth))
+    return _best(auto, truth)[len(auto)][len(truth)]
 
 
 # ---------------------------------------------------------------- 報告
@@ -104,7 +123,8 @@ def pool(reps: list[dict]) -> dict | None:
     reps = [r for r in reps if r["rallies"]["matched"]]
     if not reps:
         return None
-    out = {"rallies": {k: sum(r["rallies"][k] if isinstance(r["rallies"][k], int) else len(r["rallies"][k]) for r in reps) for k in ("auto", "truth", "matched", "missed", "extra")}, "fields": {}}
+    size = lambda v: v if isinstance(v, int) else len(v)
+    out = {"rallies": {k: sum(size(r["rallies"].get(k, 0)) for r in reps) for k in ("auto", "truth", "matched", "missed", "extra", "outside")}, "fields": {}}
     for f in JUDGED:
         q = [tuple(p) for r in reps if f in r["fields"] for p in r["fields"][f]["pairs"]]
         if q:
@@ -178,9 +198,11 @@ def against(sheet: dict, truth: list[dict]) -> dict:
     auto, ways = flat(sheet), [truth, swap(truth)]
     if not any("start" in t for t in truth):
         auto = [{k: v for k, v in r.items() if k not in ("start", "end")} for r in auto]
-    k = min((0, 1), key=lambda k: price(auto, ways[k]))
-    pairs = align(auto, ways[k])
-    return {**compare(auto, ways[k], pairs=pairs), "pairs": pairs, "swapped": bool(k), "truth": ways[k]}
+    seen = [way[slice(*within(auto, way))] for way in ways]
+    k = min((0, 1), key=lambda k: price(auto, seen[k]))
+    pairs, rep = align(auto, seen[k]), compare(auto, seen[k])
+    rep["rallies"]["outside"] = len(truth) - len(seen[k])
+    return {**rep, "pairs": pairs, "swapped": bool(k), "truth": seen[k]}
 
 
 def lines(rep: dict) -> list[str]:
@@ -188,7 +210,8 @@ def lines(rep: dict) -> list[str]:
     pct = lambda v: "—" if v is None else f"{100 * v:.0f}%"
     dec = lambda v: "—" if v is None else f"{v:.2f}"
     r = rep["rallies"]
-    out = [f"回合：人標 {r['truth']} 個，軟體切出 {r['auto']} 個；漏掉 {len(r['missed'])} 個，多切 {len(r['extra'])} 個"]
+    size = lambda v: v if isinstance(v, int) else len(v)
+    out = [f"回合：人標 {r['truth']} 個，軟體切出 {r['auto']} 個；漏掉 {size(r['missed'])} 個，多切 {size(r['extra'])} 個" + (f"（標記表另外有 {r['outside']} 個不在這段影片裡，沒有比）" if r.get("outside") else "")]
     for f, q in rep["fields"].items():
         out.append(f"{FIELDS[f][0]}：{q['n']} 個，一致 {pct(q['agree'])}，kappa {dec(q['kappa'])}，無法判斷 {pct(q['unsure'])}；只看有判斷的 {q['judged']['n']} 個：一致 {pct(q['judged']['agree'])}，kappa {dec(q['judged']['kappa'])}")
         if q.get("diff"):

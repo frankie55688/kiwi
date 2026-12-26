@@ -8,7 +8,7 @@
   * 輸出回合 (rally) 勝負、比分、每位球員統計與熱區圖
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .court import Court, COURT_WIDTH, COURT_LENGTH, NET_Y, NVZ_DEPTH  # noqa: F401
 from .camera import Camera  # noqa: F401

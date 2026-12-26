@@ -29,6 +29,7 @@ from .marks import UNSURE
 STAGES = ("cut", "look")  # 目前做到哪些階段；多一個階段，舊的結果就會重算
 LOOK = 1  # 細看畫面的做法改了就加一：以前存的要重看
 ROOM = 2.0  # 細看之後，播放時前後各留幾秒
+JUDGES = ("analytics", "ball", "board", "calibrate", "camera", "cells", "court", "cut", "decoder", "events", "eye", "follow", "look", "physics", "players", "rallies", "solve", "sound", "study")
 
 
 def _save(path: str, value: dict):
@@ -48,6 +49,15 @@ def _versions() -> dict:
         except PackageNotFoundError:
             pass
     return out
+
+
+def _code() -> str:
+    """判斷用到的程式的識別碼。改了任何一個判斷，舊的答案就會重算（看過的畫面不重看）；也查得到論文裡的答案是哪一版算的。"""
+    h = hashlib.sha256()
+    for name in JUDGES:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"), "rb") as f:
+            h.update(f.read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:8]
 
 
 def _models() -> dict:
@@ -191,7 +201,8 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
     if not os.path.isfile(path):
         raise ValueError(f"找不到影片檔：{path}")
     store, models = os.path.join(folder, "found.json"), _models()
-    about = {"version": __version__, "stages": list(STAGES if models else STAGES[:1]), "packages": _versions(), "models": models, "video": {"name": os.path.basename(path), "bytes": os.path.getsize(path)}}
+    about = {"version": __version__, "code": _code(), "stages": list(STAGES if models else STAGES[:1]), "packages": _versions(), "models": models, "settings": cells.settings() if models else {},
+             "video": {"name": os.path.basename(path), "bytes": os.path.getsize(path)}}
     try:
         with open(store, encoding="utf-8") as f:
             found = json.load(f)

@@ -23,6 +23,8 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
 
   const s = await row(1)
   await keys(p, 'Digit3'); await p.waitForTimeout(150); assert.ok(Math.abs(await at() - (s.shots[2].t - .7)) < .5, '跳到第 3 拍')
+  await keys(p, 'Digit3'); await p.waitForTimeout(150); assert.ok(await p.evaluate(() => document.querySelector('#v').paused) && Math.abs(await at() - s.shots[2].t) <= .06, '再按一次，停在碰到球的那一格')
+  await keys(p, 'Digit3'); await p.waitForTimeout(100); assert.ok(!await p.evaluate(() => document.querySelector('#v').paused), '第三次又從前面播')
   await keys(p, 'KeyS'); assert.equal(await p.evaluate(() => document.querySelector('#v').playbackRate), .5)
   await keys(p, 'Space'); const t = await at(); await keys(p, 'ArrowRight', 'ArrowRight', 'ArrowRight'); await p.waitForTimeout(150)
   assert.ok(Math.abs(await at() - t - 3 / 10) < .11, `逐格：${await at() - t}`)

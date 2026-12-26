@@ -123,6 +123,16 @@ FT = 0.3048
 SIDES = {"near": "近端", "far": "遠端"}
 
 
+def settings() -> dict[str, str]:
+    """判斷用的分界（寫進 Excel 的紀錄，論文要用）。"""
+    return {"第二拍落點": f"第一次落地離底線 {DEEP * FT:.2f} 公尺以內是「後」，其餘是「中」",
+            "第三拍和第五拍球種": f"三項平均：球速是「剛好吊進非截擊區」的幾倍（分界 {FLAT[0][0]}）、落地角度（分界 {FLAT[1][0]:.0f} 度）、會落在離網多遠（分界 {FLAT[2][0] * FT:.1f} 公尺）；"
+                         f"最高點超過 {LOB_FT * FT:.1f} 公尺又打得深是「其他」；第五拍已經站在網前打的軟球也是「其他」",
+            "第四拍高低": f"碰球點和同一個人的腰比，腰＝髖關節往肩膀 {WAIST:.0%} 的高度",
+            "第四拍擋": f"碰到球的時候球拍往前不到約 {PUSH * 0.6818:.0f} mph 算「擋」（由球進來和出去的速度推算）",
+            "到網前": f"兩腳中間離非截擊區線 {(NEAR_NET - KITCHEN) * FT:.1f} 公尺以內，發球方兩個人都要到"}
+
+
 def main_play(plays: list[Play], serve: str | None) -> Play | None:
     """這一段影片裡，哪一段來回才是這一分（前面可能有撿球、試打，後面可能有人把球打回去）。serve：發球的那一邊。"""
     def worth(p):
@@ -148,6 +158,13 @@ def missing(p: Play, serve: str | None) -> tuple[int, str]:
     home = lambda e: (e.pos[1] > 22) == (first == NEAR)
     toss = came.kind == "start" and home(came) and came.v_out is not None and abs(came.v_out[1]) < 12  # 球本來就在這一邊、幾乎不動：拋起來或讓它落地再發
     return (0, "") if toss and abs(hit.pos[1] - 22) > 18.5 else (2, "沒看到發球和接發球")
+
+
+def halved(r: dict, p: Play, lost: int, scene) -> tuple[bool, bool]:
+    """影片的頭尾是不是把這一分切斷了：(一開始就已經在打, 還沒打完影片就結束)。"""
+    head, tail = r.get("edge") or (False, False)
+    left = scene.t[-1] - p.over if scene is not None and len(scene.t) else 9.0
+    return bool(head and lost and p.shots[0]["at"] < 2.5), bool(tail and p.winner is None and left < (0.4 if p.reason == "line" else 2.0))
 
 
 def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) -> tuple[dict, list[dict]]:
@@ -188,13 +205,16 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     out = {"total": cell(total, level, "；".join(w for _, w in doubt))}
     if scene and serve and total >= 5:
         out["net"] = arrive(p, lost, serve, scene)
-        if (lost > 1 or p.blind) and out["net"]["v"] not in (UNSURE, "沒到") and out["net"]["c"] == "高":  # 前面可能漏了一拍，那「第幾拍」就會跟著差
-            out["net"].update(c="中", why="前面有一段看不到球，第幾拍可能會差")
     if scene:
         out["second"] = landed(p, lost, total, bool(winner and winner == serve), scene)
         for f, n in (("third", 3), ("fifth", 5)):
             if total >= n:
                 out[f] = stroke(p, n - 1 - lost, scene, n == 5)
+        if total >= 4:
+            out["fourth"] = contact(p, 3 - lost, scene)
+        for f, n in (("third", 3), ("fourth", 4), ("fifth", 5), ("net", total)):  # 前面可能漏了一拍，那「第幾拍」就會跟著差
+            if (lost > 1 or any(b + lost + 1 <= n for b in p.blind)) and out.get(f, {}).get("c") == "高" and out[f]["v"] != "沒到":
+                out[f].update(c="中", why="前面有一段看不到球，第幾拍可能會差")
     for f, v in implied(total, board["serve"], board["winner"]).items():
         out[f] = cell(v, level, "照總拍數推的")
     shots = []
@@ -211,6 +231,17 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     shots = [{k: v for k, v in s.items() if v is not None} for s in shots]
     out["start"] = cell(shots[0]["t"], "高" if not lost else "低" if lost > 1 else "中", why if lost else "")
     out["end"] = cell(round(p.over, 2), "高" if p.winner else "中", "" if p.winner else "看不出死球的那一刻")
+    began, broke = halved(r, p, lost, scene)
+    if broke:
+        why = "影片在這一分打完之前就結束了"
+        out["total"], out["end"] = cell(UNSURE, "低", f"{why}，到那時候已經打了 {total} 拍"), cell(round(p.over, 2), "低", why)
+        for f, v in (("net", "沒到"), ("fourth", "結束"), ("fifth", "無"), ("net", "無")):  # 後面還會不會有，不知道
+            if out.get(f, {}).get("v") == v:
+                out[f] = cell(UNSURE, "低", why)
+    if began:
+        why = "影片一開始就已經在打了，不知道前面打了幾拍"
+        out.update({f: cell(UNSURE, "低", why) for f in ("second", "third", "fourth", "fifth", "net", "total")}, start=cell(out["start"]["v"], "低", why))
+        shots = [{**s, "c": "低", "why": why} for s in shots[lost:]]
     return out, shots
 
 
@@ -287,6 +318,89 @@ def stroke(p: Play, k: int, scene, dinks: bool) -> dict:
     if c < 0.6:
         return cell(UNSURE, "低", ("球速和弧線剛好在吊球和抽球中間" if 0.25 < drive < 0.75 else "剛好站在離非截擊區線 1 公尺的地方，分不出是吊球還是網前的丁克") + f"（{how}）")
     return cell(v, "高" if c >= 0.88 and not few else "中" if c >= 0.75 else "低", (how + ("，飛行中有一段看不到" if few else "，不是很明顯")) if c < 0.88 or few else "")
+
+
+# ---------------------------------------------------------------- 第四拍：碰到球的那一刻
+WAIST = 0.25  # 腰在髖關節往肩膀的幾分之幾（約肚臍的高度）
+REACH, REACH_SD, WIDE_SD = 2.3, 1.0, 2.5  # 擊球點在腳前面多遠（ft）：場邊鏡頭看得最準，實測 49 拍的中位數和標準差；左右差多少
+BODY_SD = 0.22  # 用關節量腰的高度，差多少（ft）
+KEEP, KEEP_SD = 0.35, 0.08  # 球撞上不動的球拍，彈回來剩幾成的速度
+PUSH, PUSH_SD = 9.0, 3.0  # 球拍碰球時多快（ft/s）算有揮拍：約 6 以下幾乎不動，15 以上看得出揮拍
+
+
+def tall(scene, player: int, t: float) -> tuple[float, float] | None:
+    """這個人第 t 秒的腰離地多高：(ft, 離最近一次看到他幾秒)。人站在哪裡知道，畫面上的高度就能換成實際的高度。"""
+    out, f = [], t * scene.fps
+    J = scene.joints.get(player, {})
+    for i in sorted((i for i in J if abs(i - f) <= LOOK_S * scene.fps and J[i][[5, 6, 11, 12], 2].min() > 0.3), key=lambda i: abs(i - f))[:2]:
+        P, xy = scene.P[i], np.array(scene.tracks[player][i][:2])
+        a, b = P[:, :2] @ xy + P[:, 3], P[:, 2]
+        hip, top = ((a[1] - v * a[2]) / (v * b[2] - b[1]) for v in (J[i][[11, 12], 1].mean(), J[i][[5, 6], 1].mean()))
+        out.append((hip + WAIST * (top - hip), 1 / (abs(i - f) + 0.5), abs(i - f) / scene.fps))
+    if not out:
+        return None
+    h, w, gap = np.array(out).T
+    return float(h @ w / w.sum()), float(gap[0])
+
+
+def met(e, scene, player: int) -> tuple[float, float]:
+    """碰球點離地多高：(ft, 標準差)。球路算出來的位置，沿著視線的方向最不準；用「通常在腳前面多遠」一起決定。"""
+    i = int(np.clip(round(e.t * scene.fps), 0, len(scene.P) - 1))
+    eye = -np.linalg.solve(scene.P[i][:, :3], scene.P[i][:, 3])
+    ray = (e.pos - eye) / np.linalg.norm(e.pos - eye)
+    x, y = (np.interp(e.t * scene.fps, np.arange(len(scene.feet[player])), scene.feet[player][:, k]) for k in (0, 1))
+    front = -1.0 if y > 22 else 1.0
+    sd = float(np.linalg.norm(e.pos_sd)) if e.pos_sd is not None else 1.5
+    rows = np.array([[1 / sd, 0.0], [front * ray[1] / REACH_SD, (REACH - front * (e.pos[1] - y)) / REACH_SD], [ray[0] / WIDE_SD, (x - e.pos[0]) / WIDE_SD]])
+    s = float(rows[:, 0] @ rows[:, 1] / (rows[:, 0] @ rows[:, 0]))
+    return float(e.pos[2] + s * ray[2]), float(math.hypot(ray[2] / math.sqrt(rows[:, 0] @ rows[:, 0]), 0.08))
+
+
+def push(e) -> tuple[float, float]:
+    """碰球那一刻球拍往前多快：(ft/s, 標準差)。球拍不動的話，球只會彈回來幾成；多出來的速度都是球拍給的。"""
+    turn = e.v_out - e.v_in
+    n = turn / max(float(np.linalg.norm(turn)), 1e-6)
+    came, went = -float(e.v_in @ n), float(e.v_out @ n)
+    v = (went - KEEP * came) / (1 + KEEP)
+    return v, math.hypot((e.speed_sd or 3.0) / (1 + KEEP), KEEP_SD * (came + v) / (1 + KEEP))
+
+
+def contact(p: Play, k: int, scene) -> dict:
+    """第四拍：先落地才打是「落地」；不然看碰到球的瞬間比同一個人的腰高還是低，球拍幾乎沒動的是「擋」。k：看得到的第幾拍。"""
+    if k < 0:
+        return cell(UNSURE, "低", "沒拍到這一拍")
+    ev, at, who = p.raw.events, p.shots[k]["t"], p.shots[k].get("player")
+    i = min((i for i, e in enumerate(ev) if e.kind == "hit"), key=lambda i: abs(ev[i].t - at), default=None)
+    if i is None or ev[i].v_in is None or ev[i].v_out is None or p.raw.rmse_px > 3.0:
+        return cell(UNSURE, "低", "看不出這一拍的球路")
+    e, before = ev[i], ev[i - 1] if i else None
+    f = int(round(e.t * scene.fps))
+    hidden = np.isfinite(scene.ball[max(0, f - 2):f + 3, 0]).sum() < 2 or k in p.blind
+    late = "碰到球的那一刻球被擋住，是用前後的球路算的" if hidden else ""
+    if before is not None and before.kind == "bounce" and e.t - before.t > 0.09:
+        return cell("落地", "中" if hidden else "高", late)
+    waist = tall(scene, who, e.t) if who in scene.feet else None
+    if waist is None:
+        return cell(UNSURE, "低", "打球的人被擋住，看不出腰的高度")
+    z, sd = met(e, scene, who)
+    phi = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))
+    short = 0.9 if before is not None and before.kind == "bounce" else phi((0.5 - z) / 0.25)  # 貼著地面碰到球：多半是剛彈起來
+    high = phi((z - waist[0]) / math.hypot(sd, BODY_SD, 1.5 * waist[1]))
+    v, vs = push(e)
+    held = phi((PUSH - v) / math.hypot(PUSH_SD, vs))
+    chance = {"落地": short, "高": (1 - short) * high * (1 - held), "低": (1 - short) * (1 - high) * (1 - held),
+              "高擋": (1 - short) * high * held, "低擋": (1 - short) * (1 - high) * held}
+    v_, c = max(chance.items(), key=lambda q: q[1])
+    gap, mph = (z - waist[0]) * FT * 100, v * 0.6818
+    if c < 0.7:
+        why = [w for w, q in (("碰球的高度和腰幾乎一樣" if abs(gap) < 2 else f"碰球的高度和腰只差約 {abs(gap):.0f} 公分", high), (f"球拍只有輕輕動（約 {max(mph, 0):.0f} mph），分不出是擋還是揮", held),
+                              ("球幾乎貼著地面，分不出是不是先落地了", short)) if 0.15 < q < 0.85]
+        return cell(UNSURE, "低", "；".join(why) or "分不清楚")
+    air = v_ != "落地"
+    why = "；".join(w for w, q in ((late, hidden), ("球幾乎一落地就被打到", not air and c < 0.95), (f"碰球點只比腰{'高' if gap > 0 else '低'}約 {abs(gap):.0f} 公分", air and max(high, 1 - high) < 0.97),
+                                 ("球拍幾乎沒動", "擋" in v_), (f"球拍碰球時約 {max(mph, 0):.0f} mph，也可能算{'有揮拍' if '擋' in v_ else '擋'}", air and 0.04 < held < 0.96)) if q)
+    level = "高" if c >= 0.95 and not hidden and "擋" not in v_ else "中" if c >= 0.85 else "低"
+    return cell(v_, level, "" if level == "高" else why)
 
 
 # ---------------------------------------------------------------- 球員在哪裡

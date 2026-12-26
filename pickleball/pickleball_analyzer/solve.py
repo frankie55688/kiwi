@@ -221,6 +221,7 @@ class Scene:
     tracks: dict[int, dict]  # 球員 → {第幾張: (x, y, 外框, 關節)}
     shots: list[Shot]
     sure: float  # 場邊鏡頭的方向有多確定（對數勝算，最不確定的那一台）
+    joints: dict[int, dict[int, np.ndarray]] = field(default_factory=dict)  # 球員 → {第幾張: 17 個關節在虛擬相機裡的 (x, y, 分數)}
     rallies: list[RallyTrack] = field(default_factory=list)
 
 
@@ -232,7 +233,7 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     n, fps = len(raw.t), raw.fps
     cam, P, ball = np.full(n, -1), np.zeros((n, 3, 4)), np.full((n, 2), np.nan)
     frame = raw.ball[:, 0].astype(int) if len(raw.ball) else np.zeros(0, int)
-    dets, courts, sure = {}, {}, np.inf
+    dets, courts, sure, moves = {}, {}, np.inf, {}
     for k, s in enumerate(cut):
         j = where.of(s.spot)
         turn = s.turn ^ (where.turn[j] if j >= 0 else False)
@@ -240,6 +241,7 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
         p, _, move = follow.virtual(s.th, raw.size)
         P[s.rows], cam[s.rows] = p @ _TURN if turn else p, k
         a, b = s.rows[0], s.rows[-1] + 1
+        moves.update({int(i): (move, m) for m, i in enumerate(s.rows)})
         cands = [np.zeros((0, 3))] * (b - a)
         for m, i in enumerate(s.rows):
             q = raw.ball[frame == i, 1:]
@@ -253,7 +255,14 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     P = P[seen[np.argmin(np.abs(np.arange(n)[:, None] - seen[None]), axis=1)]]
     tracks = associate(dets, courts, fps, 2)
     feet = {p: fill(t, n, fps, cam)[0] for p, t in tracks.items()}
-    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure)
+    joints = {p: {f: _moved(v[3], *moves[f]) for f, v in t.items() if v[3] is not None and f in moves} for p, t in tracks.items()}
+    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints)
+
+
+def _moved(kp: np.ndarray, move, m: int) -> np.ndarray:
+    kp = np.array(kp, float).reshape(-1, 3)
+    kp[:, :2] = move(m, kp[:, :2])
+    return kp
 
 
 HEAR, SPREAD = 0.8, 0.045  # 擊球聲聽得到的比例；聲音比畫面晚多少，每一拍差幾秒（實測）

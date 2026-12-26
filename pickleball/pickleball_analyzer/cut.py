@@ -163,6 +163,8 @@ def cut(path: str, box=None, tell=None) -> dict:
             rows.append(_row(i, None, Span(r["first"], r["last"], [], 0.0, (r["start"], r["end"])), r["start"], r["end"]))
     if e is None:
         note.append("這支影片沒有聲音，每一分的起點、終點只能看計分板。")
+    for r in rows:  # 一直看到影片的最前面、最後面：可能只拍到半分
+        r["edge"] = [r["play"][0] < 0.05, r["play"][1] > length - 0.5]
     return {"rallies": rows, "length": round(length, 2), "note": note,
             "board": {"box": [round(v / board.WIDE, 4) if k % 2 == 0 else round(v / (board.WIDE * board.H / board.W), 4) for k, v in enumerate(b.box)], "dots": b.dots} if b else None,
             "changes": [[round(p.before, 2), round(p.after, 2) if np.isfinite(p.after) else None] for p in points],

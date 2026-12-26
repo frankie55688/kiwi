@@ -1,7 +1,11 @@
 @font-face{font-family:"Barlow Condensed";font-weight:600;font-display:swap;src:url(/static/bc-SemiBold.woff2) format("woff2")}
 @font-face{font-family:"Barlow Condensed";font-weight:700;font-display:swap;src:url(/static/bc-Bold.woff2) format("woff2")}
-:root{--bg:#12151a;--panel:#1b2028;--raise:#28303b;--line:#353f4d;--ink:#f4f6f8;--mute:#aeb9c6;--pick:#d6f24b;--on-pick:#171c00;--a:#ff9b7a;--b:#6fd3e8;--hi:#7fd6a0;--mid:#ffc857;--low:#ff8a80;--num:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;color-scheme:dark}
+:root{--z:1;--bg:#12151a;--panel:#1b2028;--raise:#28303b;--line:#353f4d;--ink:#f4f6f8;--mute:#aeb9c6;--pick:#d6f24b;--on-pick:#171c00;--a:#ff9b7a;--b:#6fd3e8;--hi:#7fd6a0;--mid:#ffc857;--low:#ff8a80;--num:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;color-scheme:dark}
 *{box-sizing:border-box;margin:0}
+/* 大螢幕：整個畫面一起放大，字才夠大 */
+@media(min-width:1700px) and (min-height:860px){:root{--z:1.18}}
+@media(min-width:2300px) and (min-height:1150px){:root{--z:1.5}}
+body{zoom:var(--z)}
 html,body{height:100%}
 body{background:var(--bg);color:var(--ink);font:18px/1.5 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif}
 button,input,select{font:inherit;color:inherit}
@@ -18,7 +22,7 @@ input[type=text],input[type=number],select{background:#0d1014;border:1px solid v
 .quiet{background:none}.quiet:hover{background:var(--raise)}
 /* 上面一排 */
 #top{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
-#top h1{font-size:18px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:24vw}
+#top h1{font-size:18px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:calc(24vw/var(--z))}
 #top .sp{flex:1}
 #top a{text-decoration:none}
 #work{color:var(--mute);font-size:16px;white-space:nowrap}
@@ -27,14 +31,15 @@ input[type=text],input[type=number],select{background:#0d1014;border:1px solid v
 .sw input:after{content:"";position:absolute;width:17px;height:17px;border-radius:50%;left:3px;top:3px;background:var(--mute);transition:left .12s}
 .sw input:checked{background:var(--pick);border-color:var(--pick)}.sw input:checked:after{left:22px;background:var(--on-pick)}
 /* 兩欄 */
-#desk{display:grid;grid-template-columns:minmax(0,1fr) max(640px,42vw);height:calc(100vh - 59px)}
+#desk{display:grid;grid-template-columns:minmax(0,1fr) max(640px,42vw/var(--z));height:calc(100vh/var(--z) - 59px)}
 #left{display:flex;flex-direction:column;gap:8px;padding:12px 14px;min-height:0;overflow:auto}
 #right{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
-#screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/9;flex:none;max-height:calc(100vh - 336px);min-height:200px}
+#screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/9;flex:none;max-height:calc(100vh/var(--z) - 336px);min-height:200px}
 #screen video{width:100%;height:100%;display:block;object-fit:contain}
-#shot{position:absolute;left:12px;bottom:12px;padding:3px 13px;border-radius:8px;background:rgba(10,12,15,.78);font-weight:700;font-size:24px}
+#tags{position:absolute;right:10px;top:10px;display:flex;align-items:center;gap:8px;pointer-events:none} /* 右上角通常是觀眾席；計分板、球員都不在那裡 */
+#shot{padding:1px 12px;border-radius:8px;background:rgba(10,12,15,.78);font-weight:700;font-size:23px}
 #shot i{font-style:normal;font-size:18px;margin-left:7px}
-#slow{position:absolute;right:12px;top:12px;padding:2px 11px;border-radius:8px;background:var(--pick);color:var(--on-pick);font-weight:700}
+#slow{padding:2px 11px;border-radius:8px;background:var(--pick);color:var(--on-pick);font-weight:700}
 #wait{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#000;color:var(--mute)}
 #bar{position:relative;height:42px;border-radius:8px;background:#0d1014;cursor:pointer;touch-action:none;flex:none;overflow:hidden}
 #bar .in{position:absolute;top:0;bottom:0;background:#222a34}
@@ -87,9 +92,9 @@ input[type=text],input[type=number],select{background:#0d1014;border:1px solid v
 #foot>div{display:flex;gap:8px;align-items:center}
 #foot .main{flex:1;min-height:52px;font-size:20px;display:flex;align-items:center;justify-content:center;gap:10px}#foot .main kbd{background:#aac22f;border-color:#8fa522;color:#171c00}
 #times{color:var(--mute);font-size:16px;flex-wrap:wrap}#times .num{font-size:20px;color:var(--ink)}#times button{min-height:34px;padding:0 9px;font-size:16px;display:flex;gap:6px;align-items:center}
-#toast{position:fixed;left:calc((100vw - max(640px,42vw))/2);top:74px;transform:translateX(-50%);background:#f4f6f8;color:#12151a;padding:10px 20px;border-radius:10px;font-weight:600;max-width:min(620px,80vw);z-index:9}
+#toast{position:fixed;left:calc((100vw/var(--z) - max(640px,42vw/var(--z)))/2);bottom:14px;transform:translateX(-50%);background:#f4f6f8;color:#12151a;padding:10px 20px;border-radius:10px;font-weight:600;max-width:min(620px,80vw/var(--z));z-index:9}
 #lost{position:fixed;inset:0 0 auto;background:#8d2018;color:#fff;padding:12px 20px;font-weight:600;text-align:center;z-index:10}
-dialog{margin:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px 26px;max-width:min(980px,94vw);max-height:90vh;overflow:auto}
+dialog{margin:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:22px 26px;max-width:min(980px,94vw/var(--z));max-height:calc(90vh/var(--z));overflow:auto}
 dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog h2{font-size:23px;margin-bottom:10px}dialog h3{font-size:19px;margin:18px 0 6px}dialog p{color:var(--mute);max-width:44em}
 dialog dl{display:grid;grid-template-columns:auto 1fr;gap:7px 16px;align-items:center}dialog dt{display:flex;gap:4px;flex-wrap:wrap}dialog dd{margin:0}
