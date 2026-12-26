@@ -1,0 +1,65 @@
+'use strict'
+const $ = s => document.querySelector(s), el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e }
+const NAME = { serve: '發球隊', second: '第二拍落點', third: '第三拍球種', fourth: '第四拍', fifth: '第五拍球種', net: '第幾拍到網前', total: '總拍數', winner: '得分隊' }
+const post = async (url, body, head = {}) => { const r = await fetch(url, { method: 'POST', headers: { 'X-App': 'pickle.replay', ...head }, body }), d = await r.json(); if (!r.ok) throw Error(d.error); return d }
+const ask = (url, d) => post(url, JSON.stringify(d || {}))
+let all = [], picked = new Set(JSON.parse(localStorage.getItem('test') || '[]'))
+const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
+
+async function load() {
+  try { all = (await (await fetch('/api/matches')).json()).matches } catch { return }
+  $('#box').hidden = $('#trust').hidden = !all.length
+  if (!$('#list').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') $('#list').replaceChildren(...all.map(card))
+  const now = all.map(m => m.id + m.title).join(); if ($('#pick').dataset.k !== now) {
+    $('#pick').dataset.k = now; $('#pick').replaceChildren(...all.map(m => { const l = el('label', 'sw'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(m.id); i.onchange = () => { i.checked ? picked.add(m.id) : picked.delete(m.id); localStorage.setItem('test', JSON.stringify([...picked])) }; l.append(i, m.title || m.source); l.style.margin = '6px 0'; return l }))
+  }
+}
+function card(m) {
+  const d = el('div', 'match'), left = el('div'), act = el('div', 'act'), busy = m.state === 'running' || m.state === 'queued'
+  left.append(el('h3', '', m.title || m.source))
+  const p = el('p', m.state === 'error' ? 'bad' : '', m.state === 'error' ? m.message : m.state === 'stopped' ? m.message : m.state === 'queued' ? '排隊等分析' : busy ? `${m.stage_name || '準備中'}${m.of ? `：${m.done} / ${m.of} 分` : `：${Math.round(100 * m.progress)}%`}${m.rallies ? '，已經可以開始確認' : ''}` : `分析好了，${mmss(m.length)}，${m.rallies} 分`)
+  left.append(p); if (m.rallies) left.append(el('p', '', `已看 ${m.seen} / ${m.rallies} 分${m.sample ? `　信度抽樣標完 ${m.sample.done} / ${m.sample.n} 分` : ''}`))
+  const b = (t, fn, cls) => { const e = el('button', cls || '', t); e.onclick = fn; return e }
+  if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b('繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
+  act.append(b('刪除', () => sure(m), 'quiet'))
+  if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a) }
+  d.append(left, act); if (busy) { const pb = el('div', 'pb'), i = el('i'); i.style.width = 100 * (m.of ? m.done / m.of : m.progress) + '%'; pb.append(i); d.append(pb) }
+  return d
+}
+function sure(m) {
+  const d = $('#dlg'), f = el('form'), no = el('button', '', '不要刪'), yes = el('button', 'main', '刪除'); f.method = 'dialog'; f.append(no, yes); f.style.gap = '10px'
+  yes.onclick = () => ask(`/api/m/${m.id}/delete`).then(load); d.replaceChildren(el('h2', '', `刪除「${m.title}」？`), el('p', '', '影片和標記會搬到標記工具資料夾裡的「已刪除」，沒有真的消失，需要時可以搬回來。'), f); d.showModal()
+}
+const tell = (e, t, bad) => { e.textContent = t; e.className = bad ? 'bad' : '' }
+$('#add').onsubmit = async e => { e.preventDefault(); try { await ask('/api/matches', { source: $('#src').value }); $('#src').value = ''; tell($('#msg'), '加進去了，正在分析。'); load() } catch (x) { tell($('#msg'), x.message, true) } }
+$('#file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return
+  const x = new XMLHttpRequest(); x.open('POST', '/api/upload'); x.setRequestHeader('X-App', 'pickle.replay'); x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
+  x.upload.onprogress = p => tell($('#msg'), `正在放進來：${Math.round(100 * p.loaded / p.total)}%`)
+  x.onload = () => { const ok = x.status < 300; tell($('#msg'), ok ? '加進去了，正在分析。' : (JSON.parse(x.responseText || '{}').error || '沒有成功'), !ok); load() }
+  x.onerror = () => tell($('#msg'), '中斷了，請再試一次', true); x.send(f); e.target.value = ''
+}
+$('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return tell($('#msg2'), '請先在上面選要抽哪幾場', true); try { const d = await ask('/api/draw', { ids: [...picked], n: +$('#n').value }); tell($('#msg2'), `從 ${d.of} 分裡抽了 ${d.n} 分（亂數種子 ${d.seed}）。打開那幾場，上面選「抽樣的」，再打開「隱藏軟體答案」就可以開始標。`); load() } catch (x) { tell($('#msg2'), x.message, true) } }
+
+// ---------------------------------------------------------------- 一致性報告
+const pct = v => v == null ? '—' : Math.round(100 * v) + '%', dec = v => v == null ? '—' : v.toFixed(2)
+function summary(rep) {
+  const t = el('table'), h = el('tr'), len = q => Array.isArray(q) ? q.length : q
+  for (const x of ['欄位', '幾分', '一致', 'kappa', '無法判斷', '只看有判斷的：一致', 'kappa']) h.append(el('th', '', x)); t.append(h)
+  for (const [f, q] of Object.entries(rep.fields)) { const r = el('tr'); for (const x of [NAME[f], q.n, pct(q.agree), dec(q.kappa), pct(q.unsure), pct(q.judged.agree), dec(q.judged.kappa)]) r.append(el('td', x === NAME[f] ? '' : 'num', x)); if (q.kappa != null) r.children[3].classList.add(q.kappa >= .8 ? 'hit' : 'miss'); t.append(r) }
+  const box = el('div', 'scroll'); box.append(t)
+  const d = rep.fields.total && rep.fields.total.diff
+  return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), box,
+    ...Object.entries(rep.fields).filter(([, q]) => q.table).map(([f, q]) => {
+      const e = el('details'), m = el('table'), top = el('tr'); e.append(el('summary', '', NAME[f] + '　混淆矩陣（直的是人，橫的是軟體）')); top.append(el('th', '', '')); q.table.labels.forEach(l => top.append(el('th', '', l))); m.append(top)
+      for (const a of q.table.labels) { const r = el('tr'); r.append(el('td', '', a)); for (const b of q.table.labels) { const n = q.table.rows[a][b]; r.append(el('td', 'num ' + (n ? a === b ? 'hit' : 'miss' : ''), n || '')) } m.append(r) } e.append(m); return e
+    })]
+}
+$('#rep').onclick = async () => {
+  const d = await (await fetch('/api/report?' + [...picked].join())).json(), box = $('#report'); box.hidden = false
+  const up = d.matches.map(m => { const l = el('div', 'add'), f = el('label', '', `${m.title}：放舊標記表（Excel）`), i = el('input'), w = el('input'); w.type = 'text'; w.placeholder = '場次編號，例如 S1（只有一場就空著）'; i.type = 'file'; i.accept = '.xlsx'; i.onchange = async () => { try { await post(`/api/m/${m.id}/old?${encodeURIComponent(w.value.trim())}`, i.files[0]); $('#rep').click() } catch (x) { tell($('#msg2'), x.message, true) } }; f.append(i); l.append(w, f); return l })
+  box.replaceChildren(el('h2', '', '一致性報告'), el('p', '', 'kappa 達到 .80 的欄位（綠色），軟體先填、你確認；沒達到的（紅色），到標記畫面的「設定」關掉，由你自己標。「無法判斷」算不一致，漏掉的分另外列。'),
+    el('h3', '', '和你隱藏答案時標的比'), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h3', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')]), ...up)
+  box.scrollIntoView({ behavior: 'smooth' })
+}
+load(); setInterval(load, 2500)

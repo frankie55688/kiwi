@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>匹克球標記工具</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/mark.css">
+</head>
+<body>
+<div class="home">
+  <header><h1>匹克球標記工具</h1><p>軟體先切出每一分、填好標記表，你只要確認和修正。</p></header>
+  <section class="card">
+    <h2>加一場比賽</h2>
+    <form class="add" id="add"><input type="text" id="src" placeholder="貼上影片連結，或影片檔在電腦裡的位置" autocomplete="off" aria-label="影片連結或檔案位置"><button class="main">加入</button><label>選影片檔<input type="file" id="file" accept="video/*,.mkv,.ts"></label></form>
+    <p id="msg">影片檔已經在這台電腦裡的話，在檔案上按右鍵選「複製為路徑」再貼上，就不會多佔一份空間。</p>
+  </section>
+  <section class="card" id="box" hidden><h2>比賽</h2><div id="list"></div></section>
+  <section class="card" id="trust" hidden>
+    <h2>信度：軟體標得準不準</h2>
+    <p>從選好的幾場隨機抽幾分，你用「隱藏軟體答案」先標，標完才看得到軟體的答案，再算一致性。用來測試的比賽，不要拿來調整程式。</p>
+    <div id="pick"></div>
+    <form class="add" id="draw"><label style="background:none;padding:0">抽</label><input type="number" id="n" value="60" min="1" style="width:110px;height:52px" aria-label="抽幾分"><label style="background:none;padding:0">分</label><button>隨機抽</button><button type="button" class="main" id="rep">看一致性報告</button></form>
+    <p id="msg2"></p>
+  </section>
+  <section class="card" id="report" hidden></section>
+</div>
+<dialog id="dlg"></dialog>
+<script src="/static/desk.js"></script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+"""切出每一分：整場比賽有哪幾分、各從第幾秒打到第幾秒。
+
+計分板每打完一分剛好變一次（見 board.py），所以總共幾分、誰發球、誰得分由計分板決定，和聲音完全獨立。
+每一分的起點、終點聽擊球聲：兩次變動之間，挑一串最像來回的擊球聲。所有的分一起挑，才不會把前一分的最後幾拍算進下一分。
+讀不到計分板時只聽聲音，信心一律是「低」。
+
+這裡只求快（整場約一兩分鐘），時間差個一兩秒沒關係；之後逐分細看畫面（study.py）再修準。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import board, rallies
+from .marks import TEAMS, UNSURE
+
+LATE = 3.0  # 計分板最晚在下一分開始之後幾秒才變
+REST = 2.0  # 上一分的最後一拍到下一分發球，最少隔幾秒
+DEAF = 2.5  # 這一分一拍都沒聽到的代價
+EARLY, TAIL = 8.5, 1.0  # 播放時，前後多留幾秒
+OVER = 0.9  # 最後一拍之後，大約幾秒球才死
+
+
+@dataclass
+class Span:
+    """一分在哪裡。hits：聽到的每一拍。"""
+
+    first: float
+    last: float
+    hits: list[float]
+    score: float
+    play: tuple[float, float]  # 播放時從哪裡到哪裡
+
+
+def _gain(c: np.ndarray, frames, cuts: np.ndarray) -> np.ndarray:
+    """每一聲像不像擊球（對數機率）。同 rallies._search 的看法。"""
+    t, q, db = c[:, 0] / 1000, c[:, 1], c[:, 2]
+    sure = np.sort(db[q > 1.5])
+    loud = sure[-max(1, len(sure) // 5)] if len(sure) else db.max()
+    g = 1.3 * np.clip((q - 1.15) / 0.5, 0, 1) - np.clip((loud - 22 - db) / 6, 0, 1.5)
+    if len(cuts):
+        _, share = rallies.look(*frames)
+        g = g - 0.5 * (share[np.maximum(np.searchsorted(frames[0], t, "right") - 1, 0)] < 0.04)
+    return g
+
+
+def spans(points: list, c: np.ndarray, frames=None, end: float = float("inf")) -> list[Span | None]:
+    """points：計分板說的每一分（board.Point）。c：每一聲 [毫秒, 分數, 響度]。→ 每一分在哪裡；一拍都沒聽到的是 None。"""
+    n, m = len(points), len(c)
+    if not n or not m:
+        return [None] * n
+    cuts = rallies.look(*frames)[0] if frames is not None and len(frames[0]) > 3 else np.zeros((0, 2))
+    t, gain = c[:, 0] / 1000, _gain(c, frames, cuts)
+
+    def crossed(a: float, b: float) -> float:
+        if not len(cuts):
+            return 0.0
+        return float(min(1.0, (np.clip(np.minimum(cuts[:, 1], b) - np.maximum(cuts[:, 0], a), 0, None) / np.maximum(cuts[:, 1] - cuts[:, 0], 1e-3)).max()))
+
+    # done[i][j]：前 i 分都放好了，而且最後一拍不晚於第 j 聲之前 → 最好的分數
+    done = np.zeros((n + 1, m + 1))
+    best, back, close = [np.full(m, -np.inf) for _ in range(n)], [np.full(m, -1) for _ in range(n)], [np.full(m, -np.inf) for _ in range(n)]
+    for i, p in enumerate(points):
+        a = (points[i - 1].before if i else 0.0) - LATE
+        b = p.after if np.isfinite(p.after) else end
+        for j in np.where((t > a) & (t < b - 0.1))[0]:
+            k = int(np.searchsorted(t, t[j] - REST))  # 上一分最晚結束在哪一聲之前
+            rested = t[j] - (points[i - 1].after if i else -9.0)  # 計分板變了之後過了多久才發球
+            v, w = done[i][k] - 1.2 * float(np.clip((2.0 - rested) / 3.0, 0, 1)), -1
+            for h in range(j - 1, -1, -1):
+                g = t[j] - t[h]
+                if g > rallies.LONGEST or t[h] <= a:
+                    break
+                if g < 0.28:
+                    continue
+                z = np.log(g / rallies.RHYTHM) / (rallies.FAST if g < rallies.RHYTHM else rallies.SLOW)
+                u = best[i][h] - 0.5 * z * z
+                if u > v:
+                    u -= rallies.SWITCH * crossed(t[h], t[j]) if g > 0.5 else 0.0
+                    if u > v:
+                        v, w = u, h
+            best[i][j], back[i][j] = v + gain[j], w
+            close[i][j] = best[i][j] - 0.15 * max(0.0, b - t[j] - 6.0 if np.isfinite(p.after) else 0.0)
+        done[i + 1] = done[i] - DEAF
+        run = np.maximum.accumulate(np.r_[-np.inf, close[i]])
+        done[i + 1] = np.maximum(done[i + 1], run)
+    out, j = [None] * n, m
+    for i in range(n - 1, -1, -1):
+        if done[i + 1][j] <= done[i][j] - DEAF + 1e-9:
+            continue
+        k = int(np.argmax(close[i][:j]))
+        hits = [k]
+        while back[i][hits[-1]] >= 0:
+            hits.append(int(back[i][hits[-1]]))
+        hits.reverse()
+        first = float(t[hits[0]])
+        j = int(np.searchsorted(t, first - REST))
+        out[i] = Span(first, float(t[k]), [float(x) for x in t[hits]], float(best[i][k] - done[i][j]), (0.0, 0.0))
+    for i, s in enumerate(out):
+        p = points[i]
+        lo = max((points[i - 1].before if i else 0.0) - LATE, (out[i - 1].last + 0.5) if i and out[i - 1] else 0.0, 0.0)
+        hi = min(p.after if np.isfinite(p.after) else end, end)
+        if s is None:
+            continue
+        # 發球那一聲常常聽不到（實測有四成晚了 2 秒以上），所以多往前放一點，寧可多看幾秒也不要漏掉發球
+        s.play = max(lo, s.first - EARLY), min(max(hi, s.last + TAIL), s.last + 4.0, end)
+    return out
+
+
+def _cell(v, c: str, why: str = "") -> dict:
+    return {"v": v, "c": c, **({"why": why} if why else {})}
+
+
+def _row(k: int, p, s: Span | None, lo: float, hi: float) -> dict:
+    """一分 → 標記表的一列（只有這一步知道的欄位）。"""
+    if s is None:  # 整段都放給人看
+        start, end, play = _cell(round(lo, 2), "低", "這一分沒有聽到擊球聲，先給整段"), _cell(round(hi, 2), "低", "這一分沒有聽到擊球聲，先給整段"), (lo, hi)
+    else:
+        c = "中" if s.score >= 0.55 * len(s.hits) and len(s.hits) >= 4 else "低"
+        why = "用擊球聲找的，還沒有細看畫面"
+        start, end, play = _cell(round(s.first, 2), c, why), _cell(round(s.last + OVER, 2), c, why), s.play
+    auto = {"start": start, "end": end}
+    if p is not None:
+        auto["serve"] = _cell(TEAMS[p.row], p.sure, p.why) if p.row >= 0 else _cell(UNSURE, "低", p.why)
+        auto["winner"] = _cell(TEAMS[p.won], p.sure, p.why) if p.won >= 0 else _cell(UNSURE, "低", p.why or "計分板沒有更新")
+        auto["new_game"] = _cell(bool(p.new_game), p.sure)
+    else:
+        auto["serve"] = auto["winner"] = _cell(UNSURE, "低", "讀不到計分板")
+    return {"id": f"r{round(10 * (s.first if s else lo)):06d}", "auto": auto, "shots": [], "play": [round(play[0], 2), round(play[1], 2)], "heard": [round(h, 2) for h in s.hits] if s else []}
+
+
+def cut(path: str, box=None, tell=None) -> dict:
+    """影片 → {"rallies": 每一分, "board": 計分板在哪裡或 None, "length": 秒, "note": 要告訴人的話}。tell(0–1)：做到哪裡。"""
+    say = (lambda a, b: lambda f: tell(a + (b - a) * min(max(f, 0.0), 1.0))) if tell else (lambda a, b: None)
+    e = rallies.energy(path)
+    frames = rallies.shots(path)
+    length = max(len(e) / 1000 if e is not None else 0.0, float(frames[0][-1]) if frames else 0.0)
+    step = say(0.15, 0.85)
+    b = board.read(path, box, (lambda k, t: step((k + t / max(length, 1.0)) / 2)) if step else None)
+    points = board.decode(b.looks, b.dots) if b else []
+    if points:
+        board.sharpen(path, b, points)
+    if tell:
+        tell(0.95)
+    c = rallies.clicks(e) if e is not None else np.zeros((0, 3))
+    note, rows = [], []
+    if len(points) > 1:
+        real = [p for p in points if p.row >= 0]  # 規則不允許的跳動：不是一分
+        got = spans(real, c, frames, length)
+        for i, (p, s) in enumerate(zip(real, got)):
+            lo, hi = real[i - 1].after if i else 0.0, min(p.after, length)
+            if p.won < 0 and (s is None or s.score < 2.0):  # 影片最後：計分板還沒變，也聽不出在打球
+                continue
+            rows.append(_row(i, p, s, lo, hi))
+        if len(real) < len(points):
+            note.append(f"計分板有 {len(points) - len(real)} 次跳到規則不允許的樣子（可能是裁判改分），請檢查前後那幾分。")
+        if not b.dots:
+            note.append("計分板上找不到發球的圓點，發球隊是用分數推的。")
+    else:
+        note.append("讀不到計分板：只用擊球聲切，發球隊和得分隊要自己標。")
+        for i, r in enumerate(rallies.find(e, frames) if e is not None else []):
+            rows.append(_row(i, None, Span(r["first"], r["last"], [], 0.0, (r["start"], r["end"])), r["start"], r["end"]))
+    if e is None:
+        note.append("這支影片沒有聲音，每一分的起點、終點只能看計分板。")
+    return {"rallies": rows, "length": round(length, 2), "note": note,
+            "board": {"box": [round(v / board.WIDE, 4) if k % 2 == 0 else round(v / (board.WIDE * board.H / board.W), 4) for k, v in enumerate(b.box)], "dots": b.dots} if b else None,
+            "changes": [[round(p.before, 2), round(p.after, 2) if np.isfinite(p.after) else None] for p in points]}

@@ -1,0 +1,143 @@
+"""標記工具的伺服器：真的開起來，加一場合成的比賽，等它切好，改幾格，關掉再開。"""
+import http.client
+import json
+import shutil
+import threading
+import time
+from urllib.parse import quote
+
+import pytest
+
+pytest.importorskip("PIL")
+openpyxl = pytest.importorskip("openpyxl")
+if shutil.which("ffmpeg") is None:
+    pytest.skip("沒有 ffmpeg", allow_module_level=True)
+
+from broadcast import make  # noqa: E402
+
+from pickleball_analyzer.desk import Desk, Page  # noqa: E402
+from pickleball_analyzer.serve import Server  # noqa: E402
+
+
+class Client:
+    def __init__(self, folder):
+        self.desk = Desk(str(folder))
+        self.server = Server(("127.0.0.1", 0), type("P", (Page,), {"desk": self.desk}))
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def raw(self, method, path, body=None, **head):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request(method, path, body, {"X-App": "pickle.replay", **{k.replace("_", "-"): v for k, v in head.items()}} if method == "POST" else {k.replace("_", "-"): v for k, v in head.items()})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r, data
+
+    def get(self, path):
+        r, data = self.raw("GET", path)
+        assert r.status == 200, (r.status, data[:200])
+        return json.loads(data)
+
+    def post(self, path, value=None, status=200):
+        r, data = self.raw("POST", path, json.dumps(value or {}).encode())
+        assert r.status == status, (r.status, data.decode()[:200])
+        return json.loads(data)
+
+    def wait(self, i, seconds=90):
+        for _ in range(seconds * 5):
+            m = self.get(f"/api/m/{i}")
+            if m["match"]["state"] not in ("queued", "running"):
+                return m
+            time.sleep(0.2)
+        raise AssertionError(m["match"])
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    d = tmp_path_factory.mktemp("desk")
+    return d, make(d / "我的 比賽.mp4", n=6, seed=11)
+
+
+def test_from_a_video_file_to_a_marked_table(made):
+    d, truth = made
+    c = Client(d / "matches")
+    c.post("/api/matches", {"source": "沒有這個檔.mp4"}, 400)
+    i = c.post("/api/matches", {"source": f'"{d / "我的 比賽.mp4"}"'}, 201)["id"]  # Windows「複製為路徑」會加引號
+    m = c.wait(i)
+    assert m["match"]["state"] == "done", m["match"]
+    rows = m["sheet"]["rallies"]
+    assert m["match"]["title"] == "我的 比賽" and len(rows) == len(truth)
+    assert [r["final"]["serve"] for r in rows] == ["AB"[q["row"]] for q in truth]
+
+    a, b = rows[0]["id"], rows[1]["id"]
+    s = c.post(f"/api/m/{i}/edit", {"ops": [{"do": "set", "id": a, "field": "third", "value": "抽球"}, {"do": "state", "id": a, "state": "done"}, {"do": "place", "place": {"id": b}}]})
+    assert s["sheet"]["rallies"][0]["final"]["third"] == "抽球" and s["match"]["seen"] == 1
+    c.post(f"/api/m/{i}/edit", {"ops": [{"do": "set", "id": a, "field": "third", "value": "亂寫"}]}, 400)
+    r, data = c.raw("GET", f"/m/{i}/video", Range="bytes=0-99")
+    assert r.status == 206 and len(data) == 100
+    r, data = c.raw("GET", f"/m/{i}/sheet.xlsx")
+    assert r.status == 200 and data[:2] == b"PK"
+    c.close()
+
+    c = Client(d / "matches")  # 關掉再開：接著做
+    m = c.get(f"/api/m/{i}")
+    assert m["sheet"]["place"] == {"id": b} and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"}
+    c.post(f"/api/m/{i}/start")  # 重新分析，自己標的不會不見
+    m = c.wait(i)
+    assert m["match"]["state"] == "done" and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"}
+
+    # 信度：抽樣 → 隱藏答案 → 標完 → 報告
+    draw = c.post("/api/draw", {"ids": [i], "n": 3, "seed": 7})
+    assert draw == {"seed": 7, "n": 3, "of": len(truth)} and len(c.get(f"/api/m/{i}")["sheet"]["sample"]["ids"]) == 3
+    for k in c.get(f"/api/m/{i}")["sheet"]["sample"]["ids"]:
+        q = truth[[r["id"] for r in rows].index(k)]
+        s = c.post(f"/api/m/{i}/edit", {"ops": [{"do": "blind", "on": True}, {"do": "set", "id": k, "field": "serve", "value": "AB"[q["row"]]}, {"do": "state", "id": k, "state": "done"}]})
+    c.post("/api/draw", {"ids": [i], "n": 2}, 400)  # 開始標了就不能重抽
+    rep = c.get(f"/api/report?{i}")
+    assert rep["blind"]["fields"]["serve"]["n"] == 3 and rep["blind"]["fields"]["serve"]["agree"] == 1.0
+
+    # 舊標記表（寫的是勝隊、負隊）
+    wb = openpyxl.Workbook()
+    wb.active.title = "回合記錄"
+    wb.active.append(["場次編號", "局", "回合", "發球隊", "得分隊", "總拍數", "第三拍選擇", "備註"])
+    for k, q in enumerate(truth, 1):
+        wb.active.append(["T1-測試", 1, k, "負勝"[q["row"]] + "隊", "負勝"[q["won"]] + "隊", len(q["hits"]), "吊球", ""])
+    wb.save(d / "old.xlsx")
+    r, data = c.raw("POST", f"/api/m/{i}/old?{quote('T1')}", (d / "old.xlsx").read_bytes())
+    old = json.loads(data)
+    assert r.status == 200 and old["swapped"] and old["fields"]["serve"]["agree"] == 1.0 and old["fields"]["winner"]["agree"] == 1.0
+    r, _ = c.raw("POST", f"/api/m/{i}/old?S9", (d / "old.xlsx").read_bytes())
+    assert r.status == 400
+
+    c.post(f"/api/m/{i}/delete")  # 不真的刪：搬走
+    assert c.get("/api/matches") == {"matches": []} and (d / "matches" / "已刪除" / i / "marks.json").exists()
+    c.close()
+
+
+def test_upload_and_safety(made):
+    d, truth = made
+    c = Client(d / "up")
+    data = (d / "我的 比賽.mp4").read_bytes()
+    r, got = c.raw("POST", "/api/upload", data[: len(data) // 2], X_File_Name=quote("半支.mp4"))
+    assert r.status == 201
+    i = json.loads(got)["id"]
+    c.post(f"/api/m/{i}/stop")
+    assert c.get(f"/api/m/{i}")["match"]["state"] in ("stopped", "error")
+    r, _ = c.raw("POST", "/api/upload", b"x", X_File_Name="a.exe")
+    assert r.status == 415
+    con = http.client.HTTPConnection("127.0.0.1", c.port, timeout=10)  # 別的網站不能借道
+    con.request("POST", f"/api/m/{i}/delete", b"{}")
+    assert con.getresponse().status == 403
+    con = http.client.HTTPConnection("127.0.0.1", c.port, timeout=10)
+    con.request("GET", "/api/matches", headers={"Host": "evil.example"})
+    assert con.getresponse().status == 403
+    for path in ("/static/../marks.py", "/m/none/", f"/m/{i}/../../x", "/static/desk.py"):
+        assert c.raw("GET", path)[0].status == 404
+    for path in ("/", f"/m/{i}/", "/static/mark.js", "/static/desk.js"):
+        assert c.raw("GET", path)[0].status == 200
+    c.close()

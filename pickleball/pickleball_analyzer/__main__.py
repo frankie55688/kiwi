@@ -1,4 +1,5 @@
 """命令列：
+  python -m pickleball_analyzer mark                                      # 標記工具：軟體先切出每一分、填好標記表，人來確認和修正
   python -m pickleball_analyzer serve --lan                               # 打開網頁：貼連結或上傳影片（手機也能用）
   python -m pickleball_analyzer analyze VIDEO -o out/                     # 影片檔，球場自動校正
   python -m pickleball_analyzer analyze https://youtu.be/… --start 1:20 --end 1:50 -o out/
@@ -223,6 +224,31 @@ def cmd_serve(a):
     serve(a.folder, a.port, a.lan, a.cookies, not a.no_browser)
 
 
+def cmd_mark(a):
+    from .desk import run
+
+    run(a.folder, a.port, a.cookies, not a.no_browser)
+
+
+def cmd_study(a):
+    from .fetch import FetchError
+    from .serve import MARK
+    from .study import study
+
+    tell = (lambda d: print(MARK + json.dumps(d), flush=True)) if a.progress else None
+    try:
+        found = study(a.video, a.out, tell, a.cookies, only=a.only)
+    except FetchError as e:
+        sys.exit(f"{e}\n（{e.detail[:300]}）" if e.detail and not a.progress else str(e))
+    except (RuntimeError, ValueError) as e:  # 訊息本身就是給人看的
+        sys.exit(str(e))
+    if not a.progress:
+        for i, r in enumerate(found["rallies"], 1):
+            q = r["auto"]
+            get = lambda f: "—" if f not in q else f"{q[f]['v']}（{q[f]['c']}）"
+            print(f"第 {i} 分　{_clock(q['start']['v'])}–{_clock(q['end']['v'])}　發球 {get('serve')}　得分 {get('winner')}　總拍數 {get('total')}　第三拍 {get('third')}")
+
+
 def cmd_synth(a):
     from .synthetic import generate
 
@@ -305,6 +331,19 @@ def main(argv=None):
     s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
     s.add_argument("--no-browser", action="store_true", help="不要自動打開瀏覽器")
     s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("mark", help="標記工具：軟體先切出每一分、填好標記表，在網頁上確認和修正")
+    s.add_argument("--port", type=int, default=8010)
+    s.add_argument("--folder", default="matches", help="影片與標記存放的資料夾")
+    s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
+    s.add_argument("--no-browser", action="store_true", help="不要自動打開瀏覽器")
+    s.set_defaults(fn=cmd_mark)
+    s = sub.add_parser("study", help="不開網頁，只做標記工具的分析：切出每一分、填標記表（結果在 found.json）")
+    s.add_argument("video", help="影片檔或影片連結")
+    s.add_argument("-o", "--out", default="out_study")
+    s.add_argument("--only", type=int, nargs="+", metavar="N", help="只細看第幾分（試做用）")
+    s.add_argument("--cookies", help="需要登入的網站：cookies.txt 路徑（給下載器使用）")
+    s.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_study)
     s = sub.add_parser("synth", help="產生合成比賽影片與標準答案")
     s.add_argument("video")
     s.add_argument("--gt")

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>標記</title>
+<link rel="icon" href="/static/icon.png">
+<link rel="stylesheet" href="/static/mark.css">
+</head>
+<body>
+<div id="top">
+  <a href="/">← 所有比賽</a>
+  <h1 id="title"></h1>
+  <span id="work"></span>
+  <span class="sp"></span>
+  <select id="filter" aria-label="要看哪些分"></select>
+  <label class="sw"><input type="checkbox" id="blind">隱藏軟體答案</label>
+  <a href="sheet.xlsx" class="btn">匯出 Excel</a>
+  <button type="button" class="quiet" id="more">設定</button>
+  <button type="button" class="quiet" id="help">按鍵說明 <kbd>?</kbd></button>
+</div>
+<div id="desk">
+  <section id="left">
+    <div id="screen"><video id="v" playsinline preload="auto"></video><div id="slow" hidden>0.5 倍速</div><div id="shot" hidden></div><div id="wait" hidden></div></div>
+    <div id="bar" role="slider" aria-label="這一分的時間"></div>
+    <div class="keys">
+      <button type="button" data-k="Space" id="play"><kbd>空白</kbd><span>播放</span></button>
+      <button type="button" data-k="Digit0"><kbd>0</kbd>重播這一分</button>
+      <button type="button" data-k="ArrowLeft"><kbd>←</kbd>退一格</button>
+      <button type="button" data-k="ArrowRight"><kbd>→</kbd>進一格</button>
+      <button type="button" data-k="KeyS" id="half"><kbd>S</kbd>0.5 倍速</button>
+    </div>
+    <div class="keys" id="jump"></div>
+    <div id="games"></div>
+    <div class="key" id="legend"><span><i class="cell"></i>還沒看</span><span><i class="cell seen"></i>看過了</span><span><i class="cell mid"></i>有中信心</span><span><i class="cell low"></i>有低信心或無法判斷</span></div>
+  </section>
+  <section id="right">
+    <div id="head"><h2 id="which"></h2><span id="pts" class="num"></span><span id="state"></span></div>
+    <div id="hid" hidden></div>
+    <div id="clash" hidden></div>
+    <div id="rows"></div>
+    <div id="auto"></div>
+    <div id="foot">
+      <div id="times"></div>
+      <div><button type="button" data-k="Backspace"><kbd>⌫</kbd> 上一分</button><button type="button" class="main" data-k="Enter" id="ok"><span></span><kbd>Enter</kbd></button></div>
+    </div>
+  </section>
+</div>
+<div id="toast" role="status" hidden></div>
+<div id="lost" hidden>存不進去：標記工具的黑色視窗可能被關掉了。請重新打開它，這裡會自動把還沒存的補上。</div>
+<dialog id="dlg"></dialog>
+<script src="/static/mark.js"></script>
+</body>
+</html>

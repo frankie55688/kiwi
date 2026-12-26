@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pickleball-analyzer"
-version = "0.3.0"
+dynamic = ["version"]
 description = "匹克球比賽分析：影片 → 貼在實際影片上的球路與即時數據、每個回合的戰術紀錄、可旋轉的 3D 動畫"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.26", "opencv-python-headless>=4.10"]
+dependencies = ["numpy>=1.26", "opencv-python-headless>=4.10", "openpyxl>=3.1"]
 
 [project.optional-dependencies]
 players = ["ultralytics>=8.4"]  # 真人影片的球員偵測（AGPL-3.0）
@@ -22,8 +22,11 @@ pickleball-analyzer = "pickleball_analyzer.__main__:main"
 [tool.setuptools]
 packages = ["pickleball_analyzer"]
 
+[tool.setuptools.dynamic]
+version = {attr = "pickleball_analyzer.__version__"}
+
 [tool.setuptools.package-data]
-pickleball_analyzer = ["web/*"]
+pickleball_analyzer = ["web/*", "digits.npz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
