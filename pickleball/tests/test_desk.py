@@ -114,6 +114,14 @@ def test_from_a_video_file_to_a_marked_table(made):
     r, _ = c.raw("POST", f"/api/m/{i}/old?S9", (d / "old.xlsx").read_bytes())
     assert r.status == 400
 
+    rep = c.get("/api/report")
+    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None}
+    c.post(f"/api/m/{i}/tuned", {"on": True})  # 拿來調整過程式的比賽：數字分開放，不和測試的混在一起
+    rep = c.get("/api/report")
+    assert rep["old"] is rep["blind"] is None and rep["tuned"]["old"]["fields"]["serve"]["n"] == len(truth) and rep["matches"][0]["tuned"]
+    c.post(f"/api/m/{i}/tuned", {"on": False})
+    assert c.get("/api/matches")["matches"][0]["tuned"] is False
+
     c.post(f"/api/m/{i}/delete")  # 不真的刪：搬走
     assert c.get("/api/matches") == {"matches": []} and (d / "matches" / "已刪除" / i / "marks.json").exists()
     c.close()

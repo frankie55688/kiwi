@@ -30,6 +30,14 @@ STAGES = {"download": "下載影片", "cut": "切出每一分", "look": "細看�
 FILES = {"video", "desk.js", "mark.js", "mark.css", "icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2"}
 
 
+def _awake(on: bool):
+    """分析的時候不讓 Windows 自己睡著（螢幕照樣會關）。這個設定跟著執行緒走，開和關要在同一個執行緒。"""
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
 @dataclass
 class Match:
     """一場比賽。"""
@@ -48,6 +56,7 @@ class Match:
     fps: float = 0.0
     done: int = 0  # 細看完幾分
     of: int = 0
+    tuned: bool = False  # 拿來調整過程式：和它比出來的數字一定偏高，不能算準確率
 
 
 class Desk:
@@ -190,11 +199,12 @@ class Desk:
         return {k: v for k, v in rep.items() if k in ("rallies", "fields", "swapped")}
 
     def report(self, ids: list[str]) -> dict:
-        """幾場合起來的一致性：隱藏答案時自己標的，和舊標記表，都和軟體原本的答案比。"""
+        """幾場合起來的一致性：隱藏答案時自己標的，和舊標記表，都和軟體原本的答案比。拿來調整過程式的那幾場分開算（tuned）。"""
         with self.lock:
             ms = [self.matches[i] for i in ids if i in self.matches] or list(self.matches.values())
-            return {"blind": agree.pool([agree.blind(self.sheet(m)) for m in ms]), "old": agree.pool([q for m in ms if (q := self.against(m))]),
-                    "matches": [{"id": m.id, "title": m.title, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
+            both = lambda q: {"blind": agree.pool([agree.blind(self.sheet(m)) for m in q]), "old": agree.pool([r for m in q if (r := self.against(m))])}
+            return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]),
+                    "matches": [{"id": m.id, "title": m.title, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
 
     # ---------------------------------------------------------------- 背景執行緒
     def _work(self):
@@ -204,10 +214,13 @@ class Desk:
                 continue
             self.set(m, state="running")
             try:
+                _awake(True)
                 self._run(m)
             except Exception as e:  # noqa: BLE001 — 背景執行緒不能死掉
                 if m.state == "running":
                     self.set(m, state="error", message=f"分析失敗：{e}"[:400])
+            finally:
+                _awake(False)
 
     def _run(self, m: Match):
         folder = self.path(m.id)
@@ -319,7 +332,7 @@ class Page(Handler):
                 return self._add(data)
             if path == "/api/draw":
                 return self._json(self.desk.draw([str(i) for i in data.get("ids") or []], int(data.get("n") or 0), data.get("seed")))
-            if m := re.fullmatch(r"/api/m/([\w-]+)/(edit|start|stop|delete|title)", path):
+            if m := re.fullmatch(r"/api/m/([\w-]+)/(edit|start|stop|delete|title|tuned)", path):
                 q = self._match(m[1])
                 if q is None:
                     return
@@ -327,6 +340,8 @@ class Page(Handler):
                     return self._json({"sheet": self.desk.edit(q, data["ops"]), "match": self.desk.view(q)})
                 if m[2] == "title":
                     self.desk.set(q, title=str(data.get("title") or "")[:120])
+                elif m[2] == "tuned":
+                    self.desk.set(q, tuned=data.get("on") is True)
                 elif m[2] == "start":
                     if q.state in ("error", "stopped", "done"):
                         self.desk.start(q)

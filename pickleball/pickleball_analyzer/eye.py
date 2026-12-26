@@ -30,9 +30,28 @@ def available() -> bool:
 
 
 def device() -> str:
+    """用什麼算：cuda（NVIDIA 顯卡）、mps（Mac）或 cpu（處理器）。
+
+    顯卡要真的算得動才用：太舊的顯卡，PyTorch 會說找得到，一算就出錯。"""
     import torch
 
-    return "cuda" if torch.cuda.is_available() else "mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu"
+    mps = getattr(torch.backends, "mps", None)
+    for name, there in (("cuda", torch.cuda.is_available()), ("mps", mps is not None and mps.is_available())):
+        if there:
+            try:
+                x = torch.ones(1, 1, 8, 8, device=name)
+                if float(torch.nn.functional.conv2d(x, x[..., :3, :3]).sum()) == 324.0:
+                    return name
+            except Exception:  # noqa: BLE001 — 什麼原因都一樣：這張顯卡不能用
+                pass
+    return "cpu"
+
+
+def named(dev: str) -> str:
+    """寫在紀錄裡的名字。"""
+    import torch
+
+    return f"顯卡 {torch.cuda.get_device_name(0)}" if dev == "cuda" else "處理器" if dev == "cpu" else dev
 
 
 def _net():

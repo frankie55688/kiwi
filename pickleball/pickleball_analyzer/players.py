@@ -39,6 +39,15 @@ def model_file(name: str) -> str:
     return path
 
 
+def pose(path: str):
+    """ultralytics 的姿勢模型。它預設會把使用情形回報給開發的公司，缺東西時會自己安裝：兩個都關掉。"""
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+    from ultralytics import YOLO  # 延遲匯入：沒裝也能使用其他偵測器
+
+    return YOLO(path)
+
+
 @dataclass
 class Detection:
     x1: float
@@ -65,9 +74,7 @@ class YoloDetector:
 
     def __init__(self, court: Court, weights: str | None = None, model=None):
         if model is None:
-            from ultralytics import YOLO  # 延遲匯入：沒裝也能使用其他偵測器
-
-            model = YOLO(weights or os.environ.get("PICKLEBALL_YOLO") or model_file("yolo26n-pose.pt"))
+            model = pose(weights or os.environ.get("PICKLEBALL_YOLO") or model_file("yolo26n-pose.pt"))
         self.model, self.court, self.size = model, court, None
 
     def _input_size(self, w: int, h: int) -> int:

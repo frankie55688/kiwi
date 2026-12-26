@@ -121,6 +121,7 @@ def ends(rows: list[dict], switch: float = 5.0) -> list[tuple[str | None, float]
 # ---------------------------------------------------------------- 填表
 FT = 0.3048
 SIDES = {"near": "近端", "far": "遠端"}
+SHOTS = ("total", "second", "third", "fourth", "fifth", "net")  # 要看每一拍才填得出來的格子
 
 
 def settings() -> dict[str, str]:
@@ -176,7 +177,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     serve, winner = where.get(board["serve"]), where.get(board["winner"])
     p = main_play(plays, serve)
     if p is None:
-        return {"total": cell(UNSURE, "低", "這一段看不出球路")}, []
+        return {f: cell(UNSURE, "低", "這一段看不出球路") for f in SHOTS}, []
     doubt: list[tuple[float, str]] = []
     if winner and p.winner and winner != p.winner:  # 對不上：最後碰的那一下，可能是球死了之後順手碰的
         q = without_last(p, scene.feet, scene.fps, scene.t, scene.ball) if scene else None
@@ -203,8 +204,9 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     total, bad = lost + len(p.shots), sum(d for d, _ in doubt)
     level = "高" if bad < 0.5 else "中" if bad < 1.4 else "低"
     out = {"total": cell(total, level, "；".join(w for _, w in doubt))}
-    if scene and serve and total >= 5:
-        out["net"] = arrive(p, lost, serve, scene)
+    if scene and total >= 5:  # 讀不到計分板：看到誰發球，就是誰
+        first = p.shots[0]["side"]
+        out["net"] = arrive(p, lost, serve or (other_side(first) if lost % 2 else first), scene)
     if scene:
         out["second"] = landed(p, lost, total, bool(winner and winner == serve), scene)
         for f, n in (("third", 3), ("fifth", 5)):
@@ -213,7 +215,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         if total >= 4:
             out["fourth"] = contact(p, 3 - lost, scene)
         for f, n in (("third", 3), ("fourth", 4), ("fifth", 5), ("net", total)):  # 前面可能漏了一拍，那「第幾拍」就會跟著差
-            if (lost > 1 or any(b + lost + 1 <= n for b in p.blind)) and out.get(f, {}).get("c") == "高" and out[f]["v"] != "沒到":
+            if (lost > (1 if serve else 0) or any(b + lost + 1 <= n for b in p.blind)) and out.get(f, {}).get("c") == "高" and out[f]["v"] != "沒到":
                 out[f].update(c="中", why="前面有一段看不到球，第幾拍可能會差")
     for f, v in implied(total, board["serve"], board["winner"]).items():
         out[f] = cell(v, level, "照總拍數推的")

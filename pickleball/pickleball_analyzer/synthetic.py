@@ -736,6 +736,6 @@ def generate(video_path: str, gt_path: str | None = None, n_rallies: int = 4, se
     tl = simulate_match(n_rallies=n_rallies, seed=seed, shots_range=shots_range)
     gt = render_video(tl, video_path, fps=fps, seed=seed)
     if gt_path:
-        with open(gt_path, "w") as f:
+        with open(gt_path, "w", encoding="utf-8") as f:
             json.dump(gt, f, indent=1)
     return gt

@@ -120,7 +120,7 @@ def test_a_clip_that_starts_in_the_middle_of_a_rally():
 
 def test_nothing_to_see():
     got, shots = cells.fill(row("A", "B"), [], ("near", 9.0))
-    assert got["total"]["v"] == UNSURE and got["total"]["why"] and shots == []
+    assert shots == [] and all(got[f]["v"] == UNSURE and got[f]["why"] for f in cells.SHOTS)  # 每一格都寫原因，不會空著
 
 
 def test_short_rallies_decide_the_later_cells():
@@ -276,6 +276,15 @@ def test_a_missed_shot_makes_the_number_less_sure():
     p.blind = [3]
     got = cells.fill(r, [p], ("near", 9.0), s)[0]
     assert got["net"]["c"] == "中" and got["total"]["c"] == "中"
+
+
+def test_without_a_scoreboard_the_server_is_whoever_serves():
+    p, s = court([(6.0, 6.0), (2.0, 2.0), (2.0, 2.0)])
+    got, shots = cells.fill({"auto": {}}, [p], (None, 0.0), s)
+    assert got["net"] == {"v": 7, "c": "高"} and [q.get("team") for q in shots] == [None] * 9 and shots[0]["side"] == "近端"
+    p.served, p.shots = False, p.shots[1:]  # 沒看到發球：看到的第一拍是接發球，發球的是對面
+    got = cells.fill({"auto": {}}, [p], (None, 0.0), s)[0]
+    assert got["net"]["v"] == 7 and got["net"]["c"] == "中" and got["total"]["v"] == 9 and got["total"]["c"] != "高"
 
 
 def test_a_ball_hidden_before_the_fourth_shot():

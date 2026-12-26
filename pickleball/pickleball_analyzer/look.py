@@ -38,6 +38,7 @@ class Raw:
     take: np.ndarray  # (n,) 第幾個連續鏡頭
     ball: np.ndarray  # (m, 4) 第幾張、x、y、分數
     people: np.ndarray  # (k, 57) 第幾張、外框 4、分數、17 個關節 × 3
+    by: str = ""  # 用什麼看的：處理器或哪一張顯卡
 
     @property
     def fps(self) -> float:
@@ -50,7 +51,7 @@ class Raw:
     def load(cls, path: str) -> "Raw":
         with np.load(path) as d:
             q = {k: d[k] for k in d.files}
-        return cls(**{**q, "size": tuple(int(v) for v in q["size"])})
+        return cls(**{**q, "size": tuple(int(v) for v in q["size"]), "by": str(q.get("by", ""))})
 
 
 def frames(path: str, a: float, b: float, skip: int, shape: tuple[int, int]):
@@ -111,11 +112,9 @@ class People:
     """姿勢模型：場上的人。"""
 
     def __init__(self, dev: str = "cpu"):
-        from ultralytics import YOLO
+        from .players import model_file, pose
 
-        from .players import model_file
-
-        self.net, self.dev = YOLO(model_file(POSE)), dev
+        self.net, self.dev = pose(model_file(POSE)), dev
 
     def __call__(self, frame: np.ndarray, th: np.ndarray, size: tuple[int, int]) -> np.ndarray:
         """frame：原始大小的畫面；th、size：小畫面的相機參數和大小。→ (k, 56)：外框 4、分數、17 個關節 × 3，小畫面的座標。"""
@@ -156,6 +155,7 @@ class Looker:
         from . import eye
 
         self.dev = dev or eye.device()
+        self.by = eye.named(self.dev)
         self.eye, self.people, self.library = eye.Eye(dev=self.dev), People(self.dev), follow.Library()
 
     def __call__(self, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None) -> Raw:
@@ -187,4 +187,4 @@ class Looker:
             ball(3)
             t.pop()
         th, sup, take = cam.result()
-        return Raw(np.array(t), size, th, sup, take, np.vstack(balls).astype(np.float32) if balls else np.zeros((0, 4), np.float32), np.vstack(crowd).astype(np.float32) if crowd else np.zeros((0, 57), np.float32))
+        return Raw(np.array(t), size, th, sup, take, np.vstack(balls).astype(np.float32) if balls else np.zeros((0, 4), np.float32), np.vstack(crowd).astype(np.float32) if crowd else np.zeros((0, 57), np.float32), self.by)

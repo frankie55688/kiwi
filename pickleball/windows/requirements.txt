@@ -1,0 +1,10 @@
+# 和開發時跑的一樣的版本（論文要記錄）。torch 有 NVIDIA 顯卡時由 start.py 換成能用顯卡的同一版。
+numpy==2.5.3
+opencv-python==5.1.0.95
+openpyxl==3.1.5
+torch==2.16.0
+torchvision==0.29.2
+ultralytics==8.4.253
+imageio-ffmpeg==0.8.2
+msvc-runtime==14.51.36231; sys_platform == "win32"
+yt-dlp[default,deno]

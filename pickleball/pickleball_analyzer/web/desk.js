@@ -19,6 +19,8 @@ function card(m) {
   left.append(el('h3', '', m.title || m.source))
   const p = el('p', m.state === 'error' ? 'bad' : '', m.state === 'error' ? m.message : m.state === 'stopped' ? m.message : m.state === 'queued' ? '排隊等分析' : busy ? `${m.stage_name || '準備中'}${m.of ? `：${m.done} / ${m.of} 分` : `：${Math.round(100 * m.progress)}%`}${m.rallies ? '，已經可以開始確認' : ''}` : `分析好了，${mmss(m.length)}，${m.rallies} 分`)
   left.append(p); if (m.rallies) left.append(el('p', '', `已看 ${m.seen} / ${m.rallies} 分${m.sample ? `　信度抽樣標完 ${m.sample.done} / ${m.sample.n} 分` : ''}`))
+  for (const x of m.note) left.append(el('p', 'warn', x))
+  if (m.rallies) { const l = el('label', 'sw small'), i = el('input'); i.type = 'checkbox'; i.checked = m.tuned; i.onchange = () => ask(`/api/m/${m.id}/tuned`, { on: i.checked }).then(load); l.append(i, '拿來調整程式的（不算準確率）'); left.append(l) }
   const b = (t, fn, cls) => { const e = el('button', cls || '', t); e.onclick = fn; return e }
   if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b('繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
   act.append(b('刪除', () => sure(m), 'quiet'))
@@ -42,24 +44,29 @@ $('#file').onchange = e => {
 $('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return tell($('#msg2'), '請先在上面選要抽哪幾場', true); try { const d = await ask('/api/draw', { ids: [...picked], n: +$('#n').value }); tell($('#msg2'), `從 ${d.of} 分裡抽了 ${d.n} 分（亂數種子 ${d.seed}）。打開那幾場，上面選「抽樣的」，再打開「隱藏軟體答案」就可以開始標。`); load() } catch (x) { tell($('#msg2'), x.message, true) } }
 
 // ---------------------------------------------------------------- 一致性報告
+const FEW = 60  // 少於這麼多分，kappa 晃得太厲害，不能用來決定
 const pct = v => v == null ? '—' : Math.round(100 * v) + '%', dec = v => v == null ? '—' : v.toFixed(2)
 function summary(rep) {
   const t = el('table'), h = el('tr'), len = q => Array.isArray(q) ? q.length : q
   for (const x of ['欄位', '幾分', '一致', 'kappa', '無法判斷', '只看有判斷的：一致', 'kappa']) h.append(el('th', '', x)); t.append(h)
-  for (const [f, q] of Object.entries(rep.fields)) { const r = el('tr'); for (const x of [NAME[f], q.n, pct(q.agree), dec(q.kappa), pct(q.unsure), pct(q.judged.agree), dec(q.judged.kappa)]) r.append(el('td', x === NAME[f] ? '' : 'num', x)); if (q.kappa != null) r.children[3].classList.add(q.kappa >= .8 ? 'hit' : 'miss'); t.append(r) }
-  const box = el('div', 'scroll'); box.append(t)
+  for (const [f, q] of Object.entries(rep.fields)) { const r = el('tr'); for (const x of [NAME[f], q.n, pct(q.agree), dec(q.kappa), pct(q.unsure), pct(q.judged.agree), dec(q.judged.kappa)]) r.append(el('td', x === NAME[f] ? '' : 'num', x)); if (q.kappa != null && q.n >= FEW) r.children[3].classList.add(q.kappa >= .8 ? 'hit' : 'miss'); t.append(r) }
+  const box = el('div', 'scroll'); box.append(t); const few = Object.values(rep.fields).some(q => q.n < FEW)
   const d = rep.fields.total && rep.fields.total.diff
-  return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (rep.rallies.outside ? `標記表另外有 ${rep.rallies.outside} 分不在這段影片裡，沒有比。` : '') + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), box,
+  return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (rep.rallies.outside ? `標記表另外有 ${rep.rallies.outside} 分不在這段影片裡，沒有比。` : '') + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), ...(few ? [el('p', 'warn', `不到 ${FEW} 分的欄位沒有上顏色：太少，數字會晃得很厲害，還不能用來決定。`)] : []), box,
     ...Object.entries(rep.fields).filter(([, q]) => q.table).map(([f, q]) => {
       const e = el('details'), m = el('table'), top = el('tr'); e.append(el('summary', '', NAME[f] + '　混淆矩陣（直的是人，橫的是軟體）')); top.append(el('th', '', '')); q.table.labels.forEach(l => top.append(el('th', '', l))); m.append(top)
       for (const a of q.table.labels) { const r = el('tr'); r.append(el('td', '', a)); for (const b of q.table.labels) { const n = q.table.rows[a][b]; r.append(el('td', 'num ' + (n ? a === b ? 'hit' : 'miss' : ''), n || '')) } m.append(r) } e.append(m); return e
     })]
 }
+function part(title, why, d) {
+  return [el('h3', '', title), ...(why ? [el('p', '', why)] : []), el('h4', '', '和你隱藏答案時標的比'), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h4', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')])]
+}
 $('#rep').onclick = async () => {
   const d = await (await fetch('/api/report?' + [...picked].join())).json(), box = $('#report'); box.hidden = false
   const up = d.matches.map(m => { const l = el('div', 'add'), f = el('label', '', `${m.title}：放舊標記表（Excel）`), i = el('input'), w = el('input'); w.type = 'text'; w.placeholder = '場次編號，例如 S1（只有一場就空著）'; i.type = 'file'; i.accept = '.xlsx'; i.onchange = async () => { try { await post(`/api/m/${m.id}/old?${encodeURIComponent(w.value.trim())}`, i.files[0]); $('#rep').click() } catch (x) { tell($('#msg2'), x.message, true) } }; f.append(i); l.append(w, f); return l })
+  const of = on => d.matches.filter(m => m.tuned === on).map(m => m.title).join('、')
   box.replaceChildren(el('h2', '', '一致性報告'), el('p', '', 'kappa 達到 .80 的欄位（綠色），軟體先填、你確認；沒達到的（紅色），到標記畫面的「設定」關掉，由你自己標。「無法判斷」算不一致，漏掉的分另外列。'),
-    el('h3', '', '和你隱藏答案時標的比'), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h3', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')]), ...up)
+    ...(of(false) ? part('測試的比賽：' + of(false), '', d) : []), ...(of(true) ? part('調整程式用的比賽：' + of(true), '程式就是看著這幾場調整的，數字一定偏高。只能參考，不能當成準確率。', d.tuned) : []), ...up)
   box.scrollIntoView({ behavior: 'smooth' })
 }
 load(); setInterval(load, 2500)

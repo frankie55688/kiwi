@@ -110,6 +110,7 @@ def test_stored_and_read_back(tmp_path):
     raw, _ = rally(1400, 5.0)
     raw.save(str(tmp_path / "a.npz"))
     back = look.Raw.load(str(tmp_path / "a.npz"))
+    assert back.by == raw.by == "" and look.Raw(**{**raw.__dict__, "by": "顯卡 X"}).save(str(tmp_path / "b.npz")) is None and look.Raw.load(str(tmp_path / "b.npz")).by == "顯卡 X"
     assert back.size == SIZE and all(np.array_equal(getattr(raw, k), getattr(back, k)) for k in ("t", "th", "ball", "people", "take"))
 
 
@@ -150,10 +151,17 @@ def match(tmp_path, monkeypatch):
     looked = []
 
     class Looker:
+        breaks = ()  # 顯卡看到第幾秒會出錯
+
+        def __init__(self, dev=None):
+            self.dev = dev or ("cuda" if self.breaks else "cpu")
+
         def __call__(self, path, a, b, fps, shape, tell=None):
+            if self.dev == "cuda" and round(a) in self.breaks:
+                raise RuntimeError("CUDA out of memory")
             looked.append(round(a))
             tell(0.5)
-            return made[round(a / 20)][0]
+            return look.Raw(**{**made[round(a / 20)][0].__dict__, "by": {"cuda": "顯卡 X", "cpu": "處理器"}[self.dev]})
 
     monkeypatch.setattr(study, "cut", lambda path, tell=None: json.loads(json.dumps({"rallies": rows, "length": 70.0, "note": [], "board": {"box": [0, 0, 1, 1], "dots": True}, "changes": [], "clicks": sorted(clicks)})))
     monkeypatch.setattr(look, "Looker", Looker)
@@ -197,6 +205,27 @@ def test_one_bad_rally_does_not_stop_the_rest(match, monkeypatch):
     found = study.study(video, out)
     got = [r["auto"]["total"] for r in found["rallies"]]
     assert got[1]["v"] == marks.UNSURE and got[1]["why"] and [got[k]["v"] for k in (0, 2)] == [len(truth[k]["hits"]) for k in (0, 2)]
+
+
+def test_a_graphics_card_that_gives_up_is_replaced_by_the_processor(match, monkeypatch):
+    video, out, looked, truth = match
+    monkeypatch.setattr(look.Looker, "breaks", (20,))
+    found = study.study(video, out)
+    assert looked == [0, 20, 40] and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+    assert found["about"]["measured"]["看畫面用"] == "處理器、顯卡 X"  # 第一分用顯卡，之後用處理器
+    assert found["about"]["packages"]["python"]
+
+
+def test_a_graphics_card_is_only_used_when_it_can_really_compute(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from pickleball_analyzer import eye
+
+    real, ones = eye.device(), torch.ones
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "ones", lambda *a, device=None, **k: ones(*a, **k))
+    assert eye.device() == "cuda"
+    monkeypatch.setattr(torch, "ones", lambda *a, device=None, **k: (_ for _ in ()).throw(RuntimeError("no kernel image is available")) if device == "cuda" else ones(*a, **k))
+    assert eye.device() == ("cpu" if real != "mps" else "mps") and eye.named("cpu") == "處理器"
 
 
 def test_without_the_models_only_the_cutting_is_done(match, monkeypatch):

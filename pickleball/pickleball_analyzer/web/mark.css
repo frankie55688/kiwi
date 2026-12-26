@@ -105,14 +105,14 @@ td.hit{background:#2f5a41}td.miss{background:#4c2b2b}
 /* 首頁 */
 .home{max-width:1000px;margin:0 auto;padding:34px 20px 80px;display:grid;gap:26px}.home h1{font-size:34px;line-height:1.25}.home>header p{color:var(--mute)}
 .card{background:var(--panel);border-radius:14px;padding:20px 22px;display:grid;gap:12px}
-.card h2{font-size:22px}.card p{color:var(--mute)}
+.card h2{font-size:22px}.card h3{font-size:20px;margin-top:10px}.card h4{font-size:18px;font-weight:600}.card p{color:var(--mute)}.warn{color:var(--mid)!important}
 .add{display:flex;gap:10px;flex-wrap:wrap}.add input[type=text]{flex:1;min-width:280px;height:52px}.add button,.add label{min-height:52px;font-size:19px;padding:0 20px}
 .add label{background:var(--raise);border-radius:8px;display:grid;place-items:center;cursor:pointer}.add label:hover{background:#343e4c}.add label:focus-within{outline:3px solid var(--pick);outline-offset:2px}.add input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 .match{display:grid;grid-template-columns:1fr auto;gap:4px 18px;align-items:center;padding:16px 0;border-top:1px solid var(--line)}.match:first-child{border-top:0;padding-top:4px}
 .match h3{font-size:20px;overflow-wrap:anywhere}.match p{font-size:17px}.match .act{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .match a.main{display:grid;place-items:center;min-height:46px;padding:0 20px;border-radius:8px;text-decoration:none}
 .pb{height:8px;border-radius:4px;background:#0d1014;overflow:hidden;grid-column:1/-1}.pb i{display:block;height:100%;background:var(--pick)}
-.bad{color:var(--low)!important}
+.bad{color:var(--low)!important}.sw.small{font-size:16px;color:var(--mute);margin-top:6px;width:max-content;max-width:100%;white-space:normal}
 @media(max-width:1180px){#desk{grid-template-columns:1fr;height:auto}#right{border-left:0;border-top:1px solid var(--line)}#screen{max-height:none}}
 #auto{padding:7px 18px 5px;color:var(--mute);font-size:16px;display:flex;flex-wrap:wrap;gap:0 22px}#auto b{color:var(--ink);font-weight:600}
 #pts b{margin:0 5px}#pts .A{color:var(--a)}#pts .B{color:var(--b)}

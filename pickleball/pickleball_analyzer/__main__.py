@@ -288,7 +288,7 @@ def cmd_evaluate(a):
                   detector="motion", annotate=a.annotate, names=a.names.split(",") if a.names else None)
     _print_summary(res)
     rep = evaluate(res, gt)
-    with open(os.path.join(a.out, "evaluation.json"), "w") as f:
+    with open(os.path.join(a.out, "evaluation.json"), "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=1, ensure_ascii=False)
     _print_report(rep)
 

@@ -17,7 +17,7 @@
 
 不需要在球場裝任何設備，一台相機就夠；轉播會切換的多個機位也支援。
 
-## 四種用法
+## 五種用法
 
 ### 1. 只用手機（不必開電腦，影片不上傳）
 
@@ -84,6 +84,14 @@ result = analyze("match.mp4")
 for rally in result["rallies"]:
     print(rally["winner"], rally["reason"], [(s["player"], s["type"], s["speed_mph"]) for s in rally["shots"]])
 ```
+
+### 5. 標記工具（做研究用）
+
+```bash
+python -m pickleball_analyzer mark
+```
+
+軟體先看完整場比賽、切出每一分、填好標記表（發球隊、第二拍落點、第三拍球種、第四拍高低、第五拍球種、第幾拍到網前、總拍數、得分隊），人只要確認和修正。每一格都有信心程度和理由，看不出來就填「無法判斷」；有「隱藏軟體答案」模式和一致性報告（一致百分比、Cohen's kappa、混淆矩陣），可以輸出 Excel。怎麼判斷、需要什麼、做不到什麼，寫在 [MARKING.md](MARKING.md)。Windows 有點兩下就能用的安裝包（`windows/`）。
 
 ## 戰術紀錄
 

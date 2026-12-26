@@ -43,7 +43,7 @@ def _versions() -> dict:
     from importlib.metadata import PackageNotFoundError, version
 
     out = {"python": platform.python_version()}
-    for name in ("numpy", "opencv-python-headless", "ultralytics", "torch"):
+    for name in ("numpy", "opencv-python", "opencv-python-headless", "ultralytics", "torch"):
         try:
             out[name] = version(name)
         except PackageNotFoundError:
@@ -126,6 +126,20 @@ def _fill(rows: list[dict], seen: dict[str, Seen]):
         r["play"] = [round(a, 2), round(b, 2)]
 
 
+def _watch(looker, *what):
+    """看一分 → (看到的, 之後要用的 Looker)。顯卡算到一半不行了（記憶體不夠、驅動程式出錯）就改用處理器：慢，但看得完。"""
+    from .look import Looker
+
+    try:
+        return looker(*what), looker
+    except Exception:  # noqa: BLE001
+        if getattr(looker, "dev", "cpu") == "cpu":
+            raise
+        traceback.print_exc()
+        slow = Looker("cpu")
+        return slow(*what), slow  # 處理器也出錯：不是顯卡的問題，下一分還是用顯卡
+
+
 def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | None, progress, tell):
     """一分一分細看。每看完一分就存檔、告訴畫面。"""
     from .look import Looker, Raw
@@ -158,7 +172,7 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
                 raw = Raw.load(file)
             except (OSError, ValueError, KeyError):
                 looker = looker or Looker()
-                raw = looker(path, a, b, found["fps"], tuple(found["size"]), step)
+                raw, looker = _watch(looker, path, a, b, found["fps"], tuple(found["size"]), step)
                 raw.save(file)
             shots = solve.shots(raw)
             w = Seen(raw, shots, solve.evidence(raw, shots))
@@ -168,7 +182,7 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
             _fill(rows, seen)
         except Exception:  # noqa: BLE001 — 一分看不出來，不能讓整場停下來
             traceback.print_exc()
-            r["auto"]["total"] = {"v": UNSURE, "c": "低", "why": "細看這一分的時候程式出錯了"}
+            r["auto"].update({f: {"v": UNSURE, "c": "低", "why": "細看這一分的時候程式出錯了"} for f in cells.SHOTS})
         r["looked"] = True
         tell()
     if seen:  # 前面幾分算的時候，還不知道整場的鏡頭方向和聲音差
@@ -176,7 +190,8 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
         for w in seen.values():
             _solve(w, stand, clicks, lag)
         _fill(rows, seen)
-        found["about"]["measured"] = {"聲音比畫面晚": "聽不出來，沒有用聲音" if lag is None else f"{lag:.2f} 秒", "鏡頭": f"{len(stand.spots)} 個位置"}
+        found["about"]["measured"] = {"聲音比畫面晚": "聽不出來，沒有用聲音" if lag is None else f"{lag:.2f} 秒", "鏡頭": f"{len(stand.spots)} 個位置",
+                                      "看畫面用": "、".join(sorted({w.raw.by for w in seen.values() if w.raw.by})) or "沒有記錄"}
         tell()
 
 
