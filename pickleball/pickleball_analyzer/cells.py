@@ -20,6 +20,7 @@ from .marks import UNSURE, implied
 SERVE_S = 1.25  # 發球到接發球大約多久（看不到發球的時候往回推）
 JOIN_S = 2.6  # 中間被特寫或重播切斷，多久以內當成同一分
 BLIND_S = 0.45  # 兩拍之間這麼久看不到球：可能漏了一拍
+HIDDEN, AWAY = "重播遮住", "切鏡頭"  # 備註要寫的字（標記規則）
 
 
 def cell(v, c: str, why: str = "") -> dict:
@@ -161,11 +162,37 @@ def missing(p: Play, serve: str | None) -> tuple[int, str]:
     return (0, "") if toss and abs(hit.pos[1] - 22) > 18.5 else (2, "沒看到發球和接發球")
 
 
-def halved(r: dict, p: Play, lost: int, scene) -> tuple[bool, bool]:
-    """影片的頭尾是不是把這一分切斷了：(一開始就已經在打, 還沒打完影片就結束)。"""
-    head, tail = r.get("edge") or (False, False)
-    left = scene.t[-1] - p.over if scene is not None and len(scene.t) else 9.0
-    return bool(head and lost and p.shots[0]["at"] < 2.5), bool(tail and p.winner is None and left < (0.4 if p.reason == "line" else 2.0))
+def covered(p: Play, lost: int, scene) -> str:
+    """重播擋住了這一分的哪裡："start" 前面幾拍、"middle" 中間、""：沒有。"""
+    first, last = p.shots[0]["at"], p.shots[-1]["at"]
+    runs = scene.replays if scene is not None else []
+    if lost and any(a < first and b > first - SERVE_S * lost - 0.4 for a, b in runs):
+        return "start"
+    return "middle" if any(a > first and b < last for a, b in runs) else ""
+
+
+def remark(p: Play | None, lost: int, replay: str, scene) -> str:
+    """備註：影片裡真的沒拍到的才寫。拍到了、只是軟體看不清楚的，寫在那一格的理由裡，不寫在備註。"""
+    if replay or (p is None and scene is not None and scene.replays):
+        return HIDDEN
+    if p is None or scene is None or not lost:
+        return ""
+    i = int(np.clip(np.searchsorted(scene.t, p.shots[0]["at"] - SERVE_S * lost), 0, len(scene.t) - 1))
+    return f"{AWAY}，沒拍到{'發球' if lost == 1 else '發球和接發球'}" if scene.cam[i] < 0 else ""
+
+
+def broken(p: Play, lost: int, scene, soon: float = 2.5) -> tuple[bool, bool]:
+    """看的這一段是不是把這一分切斷了：(一開始就已經在打, 看到最後還在打)。soon：開始之後多久以內就看到第一拍。"""
+    t = scene.t if scene is not None and len(scene.t) else np.array([0.0, p.over + 9.0])
+    return bool(lost and p.shots[0]["at"] - t[0] < soon), bool(p.winner is None and t[-1] - p.over < (0.4 if p.reason == "line" else 2.0))
+
+
+def short(r: dict, plays: list[Play], end: tuple[str | None, float], scene) -> tuple[bool, bool]:
+    """要不要再往前、往後多看一點：這一分被切斷了，或整段都沒看到球。"""
+    serve = r["auto"].get("serve", {}).get("v")
+    side = None if end[0] is None or serve not in ("A", "B") else end[0] if serve == "A" else other_side(end[0])
+    p = main_play(plays, side)
+    return (True, True) if p is None else broken(p, missing(p, side)[0], scene, 5.0)
 
 
 def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) -> tuple[dict, list[dict]]:
@@ -177,7 +204,8 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     serve, winner = where.get(board["serve"]), where.get(board["winner"])
     p = main_play(plays, serve)
     if p is None:
-        return {f: cell(UNSURE, "低", "這一段看不出球路") for f in SHOTS}, []
+        note = remark(p, 0, "", scene)
+        return {**{f: cell(UNSURE, "低", "這一段看不出球路" + (f"（{note}）" if note else "")) for f in SHOTS}, **({"note": cell(note, "中")} if note else {})}, []
     doubt: list[tuple[float, str]] = []
     if winner and p.winner and winner != p.winner:  # 對不上：最後碰的那一下，可能是球死了之後順手碰的
         q = without_last(p, scene.feet, scene.fps, scene.t, scene.ball) if scene else None
@@ -191,14 +219,17 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     if p.touch:
         doubt.append((1.0, "最後一球落地之後跟丟了，旁邊就有人，可能有人碰到（那就要多一拍）"))
     lost, why = missing(p, serve)
+    replay, back = covered(p, lost, scene), bool(scene and lost == 1 and serve and _as_return(p, scene))
+    if replay == "start":
+        why = f"{HIDDEN}，{why}"
     if lost:
-        doubt.append(((0.3 if scene and _as_return(p, scene) else 0.6) if lost == 1 and serve else 1.5, why))
+        doubt.append(((0.3 if back else 0.6) if lost == 1 and serve else 1.5, why))
     if serve is None:
         doubt.append((0.6, "還不能確定發球隊在畫面的哪一邊"))
     elif end[1] < 2.0:
         doubt.append((0.6, "發球隊在哪一邊不太確定"))
     if p.blind:
-        doubt.append((0.5 * len(p.blind), f"第 {'、'.join(str(k + lost + 1) for k in p.blind)} 拍之前有一段看不到球"))
+        doubt.append((0.5 * len(p.blind), f"第 {'、'.join(str(k + lost + 1) for k in p.blind)} 拍之前有一段看不到球" + (f"（{HIDDEN}）" if replay == "middle" else "")))
     if p.raw is not None and p.raw.rmse_px > 3.0:
         doubt.append((2.0, "算出來的球路和畫面對不起來"))
     total, bad = lost + len(p.shots), sum(d for d, _ in doubt)
@@ -233,15 +264,18 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     shots = [{k: v for k, v in s.items() if v is not None} for s in shots]
     out["start"] = cell(shots[0]["t"], "高" if not lost else "低" if lost > 1 else "中", why if lost else "")
     out["end"] = cell(round(p.over, 2), "高" if p.winner else "中", "" if p.winner else "看不出死球的那一刻")
-    began, broke = halved(r, p, lost, scene)
+    (head, tail), (began, broke) = r.get("edge") or (False, False), broken(p, lost, scene)
+    began, broke = began and head, broke and tail  # 影片只拍到半分
     if broke:
         why = "影片在這一分打完之前就結束了"
         out["total"], out["end"] = cell(UNSURE, "低", f"{why}，到那時候已經打了 {total} 拍"), cell(round(p.over, 2), "低", why)
         for f, v in (("net", "沒到"), ("fourth", "結束"), ("fifth", "無"), ("net", "無")):  # 後面還會不會有，不知道
             if out.get(f, {}).get("v") == v:
                 out[f] = cell(UNSURE, "低", why)
-    if began:
-        why = "影片一開始就已經在打了，不知道前面打了幾拍"
+    if note := remark(p, lost, replay, scene):
+        out["note"] = cell(note, "高" if replay else "中")
+    if began or (replay == "start" and not back):  # 只看到後半段，不知道第一個看到的是第幾拍：不猜
+        why = "影片一開始就已經在打了，不知道前面打了幾拍" if began else f"{HIDDEN}，不知道前面打了幾拍"
         out.update({f: cell(UNSURE, "低", why) for f in ("second", "third", "fourth", "fifth", "net", "total")}, start=cell(out["start"]["v"], "低", why))
         shots = [{**s, "c": "低", "why": why} for s in shots[lost:]]
     return out, shots

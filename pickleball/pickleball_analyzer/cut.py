@@ -18,8 +18,10 @@ from .marks import TEAMS, UNSURE
 LATE = 3.0  # 計分板最晚在下一分開始之後幾秒才變
 REST = 2.0  # 上一分的最後一拍到下一分發球，最少隔幾秒
 DEAF = 2.5  # 這一分一拍都沒聽到的代價
-EARLY, TAIL = 8.5, 1.0  # 播放時，前後多留幾秒
+EARLY, TAIL = 8.5, 1.0  # 聽到的第一拍之前、最後一拍之後，至少留幾秒
+REACH, AFTER = 25.0, 8.0  # 聲音可能只聽到後面的雜音：計分板變之前這麼多秒都要看；最後一拍之後最多再看幾秒
 OVER = 0.9  # 最後一拍之後，大約幾秒球才死
+STEADY = 0.6  # 計分板有這麼多時間都在畫面上，才能說「不在的時候就是重播」
 
 
 @dataclass
@@ -31,6 +33,7 @@ class Span:
     hits: list[float]
     score: float
     play: tuple[float, float]  # 播放時從哪裡到哪裡
+    room: tuple[float, float] = (0.0, 0.0)  # 這一分最早、最晚可能在哪裡：前一次到這一次計分板變動之間
 
 
 def _gain(c: np.ndarray, frames, cuts: np.ndarray) -> np.ndarray:
@@ -103,8 +106,8 @@ def spans(points: list, c: np.ndarray, frames=None, end: float = float("inf")) -
         hi = min(p.after if np.isfinite(p.after) else end, end)
         if s is None:
             continue
-        # 發球那一聲常常聽不到（實測有四成晚了 2 秒以上），所以多往前放一點，寧可多看幾秒也不要漏掉發球
-        s.play = max(lo, s.first - EARLY), min(max(hi, s.last + TAIL), s.last + 4.0, end)
+        # 發球那一聲常常聽不到（實測有四成晚了 2 秒以上，也有整分都沒聽到、只聽到打完之後的雜音），所以寧可多看幾秒，也不要漏掉發球
+        s.room, s.play = (lo, hi), (max(lo, min(s.first - EARLY, hi - REACH)), min(max(hi, s.last + TAIL), s.last + AFTER, end))
     return out
 
 
@@ -115,23 +118,30 @@ def _cell(v, c: str, why: str = "") -> dict:
 def _row(k: int, p, s: Span | None, lo: float, hi: float) -> dict:
     """一分 → 標記表的一列（只有這一步知道的欄位）。"""
     if s is None:  # 整段都放給人看
-        start, end, play = _cell(round(lo, 2), "低", "這一分沒有聽到擊球聲，先給整段"), _cell(round(hi, 2), "低", "這一分沒有聽到擊球聲，先給整段"), (lo, hi)
+        start, end, play, room = _cell(round(lo, 2), "低", "這一分沒有聽到擊球聲，先給整段"), _cell(round(hi, 2), "低", "這一分沒有聽到擊球聲，先給整段"), (lo, hi), (lo, hi)
     else:
         c = "中" if s.score >= 0.55 * len(s.hits) and len(s.hits) >= 4 else "低"
         why = "用擊球聲找的，還沒有細看畫面"
-        start, end, play = _cell(round(s.first, 2), c, why), _cell(round(s.last + OVER, 2), c, why), s.play
+        start, end, play, room = _cell(round(s.first, 2), c, why), _cell(round(s.last + OVER, 2), c, why), s.play, s.room
     auto = {"start": start, "end": end}
     if p is not None:
-        auto["serve"] = _cell(TEAMS[p.row], p.sure, p.why) if p.row >= 0 else _cell(UNSURE, "低", p.why)
+        auto["serve"] = _cell(TEAMS[p.row], p.sure, p.why if p.sure != "高" else "") if p.row >= 0 else _cell(UNSURE, "低", p.why)
         auto["winner"] = _cell(TEAMS[p.won], p.sure, p.why) if p.won >= 0 else _cell(UNSURE, "低", p.why or "計分板沒有更新")
         auto["new_game"] = _cell(bool(p.new_game), p.sure)
     else:
-        auto["serve"] = auto["winner"] = _cell(UNSURE, "低", "讀不到計分板")
-    return {"id": f"r{round(10 * (s.first if s else lo)):06d}", "auto": auto, "shots": [], "play": [round(play[0], 2), round(play[1], 2)], "heard": [round(h, 2) for h in s.hits] if s else []}
+        auto["serve"] = auto["winner"] = _cell(UNSURE, "低", "計分板看不出來")
+    return {"id": f"r{round(10 * (s.first if s else lo)):06d}", "auto": auto, "shots": [], "play": [round(v, 2) for v in play], "room": [round(v, 2) for v in room], "heard": [round(h, 2) for h in s.hits] if s else []}
 
 
-def cut(path: str, box=None, tell=None) -> dict:
-    """影片 → {"rallies": 每一分, "board": 計分板在哪裡或 None, "length": 秒, "note": 要告訴人的話, "clicks": 每一聲像擊球的聲音在第幾秒}。tell(0–1)：做到哪裡。"""
+def edge(play: list[float], length: float) -> list[bool]:
+    """這一段是不是一直到影片的最前面、最後面：可能只拍到半分。"""
+    return [play[0] < 0.05, play[1] > length - 0.5]
+
+
+def cut(path: str, box=None, tell=None, face: str | None = None) -> dict:
+    """影片 → {"rallies": 每一分, "board": 計分板在哪裡或 None, "length": 秒, "note": 要告訴人的話, "clicks": 每一聲像擊球的聲音在第幾秒}。
+
+    tell(0–1)：做到哪裡。face：計分板平常的樣子存到這個檔案（細看的時候，用它認出重播）；沒有計分板，或它常常不在，就不存。"""
     say = (lambda a, b: lambda f: tell(a + (b - a) * min(max(f, 0.0), 1.0))) if tell else (lambda a, b: None)
     e = rallies.energy(path)
     frames = rallies.shots(path)
@@ -139,6 +149,9 @@ def cut(path: str, box=None, tell=None) -> dict:
     step = say(0.15, 0.85)
     b = board.read(path, box, (lambda k, t: step((k + t / max(length, 1.0)) / 2)) if step else None)
     points = board.decode(b.looks, b.dots) if b else []
+    steady = bool(b) and np.mean([q.seen for q in b.looks]) >= STEADY
+    if face and steady:
+        b.face.save(face)
     if points:
         board.sharpen(path, b, points)
     if tell:
@@ -156,15 +169,19 @@ def cut(path: str, box=None, tell=None) -> dict:
         if len(real) < len(points):
             note.append(f"計分板有 {len(points) - len(real)} 次跳到規則不允許的樣子（可能是裁判改分），請檢查前後那幾分。")
         if not b.dots:
-            note.append("計分板上找不到發球的圓點，發球隊是用分數推的。")
+            note.append("計分板上找不到發球的圓點：換發球、沒有得分的那幾分看不出來，很可能漏掉幾分，發球隊也只是用分數推的，請從頭檢查。")
+        if not steady:
+            note.append("計分板常常不在畫面上，所以分不出哪些是重播：重播也可能被當成這一分，看的時候請留意。")
     else:
-        note.append("讀不到計分板：只用擊球聲切，發球隊和得分隊要自己標。")
+        note.append(("計分板從頭到尾都沒有變，看不出是誰發球、誰得分" if points else "讀不到計分板") + "：只用擊球聲切，發球隊和得分隊要自己標。")
         for i, r in enumerate(rallies.find(e, frames) if e is not None else []):
             rows.append(_row(i, None, Span(r["first"], r["last"], [], 0.0, (r["start"], r["end"])), r["start"], r["end"]))
+        for i, r in enumerate(rows):  # 沒有計分板：到前後那兩分為止
+            r["room"] = [rows[i - 1]["play"][1] if i else 0.0, rows[i + 1]["play"][0] if i + 1 < len(rows) else round(length, 2)]
     if e is None:
         note.append("這支影片沒有聲音，每一分的起點、終點只能看計分板。")
-    for r in rows:  # 一直看到影片的最前面、最後面：可能只拍到半分
-        r["edge"] = [r["play"][0] < 0.05, r["play"][1] > length - 0.5]
+    for r in rows:
+        r["edge"] = edge(r["play"], length)
     return {"rallies": rows, "length": round(length, 2), "note": note,
             "board": {"box": [round(v / board.WIDE, 4) if k % 2 == 0 else round(v / (board.WIDE * board.H / board.W), 4) for k, v in enumerate(b.box)], "dots": b.dots} if b else None,
             "changes": [[round(p.before, 2), round(p.after, 2) if np.isfinite(p.after) else None] for p in points],

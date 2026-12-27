@@ -44,6 +44,16 @@ class Ahead:
         except OSError:  # 一開就停了：wait 會發現
             pass
 
+    def add(self, n: int, job: dict):
+        """再多交代一件，排在最後面。"""
+        self.jobs[n] = job
+        if self.p:
+            try:
+                self.p.stdin.write(json.dumps({"n": n, **job}) + "\n")
+                self.p.stdin.flush()
+            except OSError:  # 剛好停了：wait 會重開，重新交代還沒做的
+                pass
+
     @staticmethod
     def _listen(p, mail):
         for line in p.stdout:
@@ -110,7 +120,7 @@ def main(name: str):
         j = jobs.get()
         try:
             looker = looker or getattr(importlib.import_module(module), cls)()
-            raw, looker = watch(looker, j["path"], j["a"], j["b"], j["fps"], tuple(j["size"]), lambda x: say(n=j["n"], f=round(min(max(float(x), 0.0), 1.0), 4)))
+            raw, looker = watch(looker, j["path"], j["a"], j["b"], j["fps"], tuple(j["size"]), lambda x: say(n=j["n"], f=round(min(max(float(x), 0.0), 1.0), 4)), j.get("board"))
             raw.save(j["file"])
             say(n=j["n"])
         except Exception as e:  # noqa: BLE001 — 一分看不成，不能讓整場停下來

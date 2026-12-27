@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import pytest
 
-from pickleball_analyzer import ahead, look, marks, solve, study
+from pickleball_analyzer import ahead, cells, look, marks, solve, study
 from pickleball_analyzer.calibrate import _theta
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
@@ -161,6 +161,121 @@ def test_stored_and_read_back(tmp_path):
     assert back.size == SIZE and all(np.array_equal(getattr(raw, k), getattr(back, k)) for k in ("t", "th", "ball", "people", "take"))
 
 
+@needs_ffmpeg
+def test_it_notes_when_the_scoreboard_is_away(tmp_path, monkeypatch):
+    """計分板 1.0–1.6 秒不在畫面上：每一張都要記對。"""
+    from pickleball_analyzer import eye, follow
+    from pickleball_analyzer.board import Face
+
+    rng, path, face = np.random.default_rng(1), str(tmp_path / "a.mp4"), str(tmp_path / "face.npz")
+    card, crop = rng.integers(0, 255, (5, 12, 3), np.uint8).repeat(6, 0).repeat(6, 1), lambda f: f[6:48, 12:102]
+    scene = lambda k: np.roll(cv2.resize(rng.integers(0, 255, (9, 16, 3), np.uint8), (320, 180), interpolation=cv2.INTER_CUBIC), k, 1)  # noqa: E731
+    pictures = [scene(k) for k in range(60)]
+    for k, f in enumerate(pictures):
+        if not 30 <= k < 48:
+            f[12:42, 20:92] = card
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "320x180", "-r", "30", "-i", "-", "-c:v", "libx264", "-qp", "10", "-pix_fmt", "yuv420p", path], input=b"".join(f.tobytes() for f in pictures), check=True)
+    g = np.stack([cv2.resize(cv2.cvtColor(crop(f), cv2.COLOR_BGR2GRAY), (45, 21), interpolation=cv2.INTER_AREA) for f in pictures]).astype(np.float32)
+    Face.of(g, (12 / 320, 6 / 180, 102 / 320, 48 / 180)).save(face)
+
+    class Blind:
+        quick = True
+        def __init__(self, dev=None): pass
+        def __call__(self, *a): return np.zeros((0, 56), np.float32) if len(a) == 3 else [np.zeros((0, 3))] * (len(a[0]) - 2)
+
+    class Follower:
+        def __init__(self, lib): self.th, self.keys, self._soft = [], [], []
+        def feed(self, f, full):
+            self.th.append(np.zeros(8))
+            self.keys += [len(self.th) - 1] * full
+        def settled(self, i): return True
+        def result(self): return np.zeros((len(self.th), 8)), np.ones(len(self.th)), np.zeros(len(self.th), int)
+
+    for where, name, new in ((eye, "Eye", Blind), (eye, "device", lambda: "cpu"), (eye, "named", lambda dev, quick: ""), (look, "People", Blind), (follow, "Library", lambda: None), (follow, "Follower", Follower)):
+        monkeypatch.setattr(where, name, new)
+    raw = look.Looker()(path, 0.0, 2.0, 30.0, (320, 180), board=face)
+    assert raw.off.tolist() == [30 <= k < 48 for k in range(60)]
+    assert look.Looker()(path, 0.0, 0.5, 30.0, (320, 180)).off is None  # 這一場沒有計分板
+
+
+# ---------------------------------------------------------------- 重播：計分板不在畫面上
+def join(*parts):
+    """幾段 Raw 接成一段；每一段是一個（或好幾個）新的鏡頭。"""
+    out = parts[0]
+    for q in parts[1:]:
+        n, k = len(out.t), out.take[-1] + 1
+        shift = lambda v, m: v + np.r_[m, np.zeros(v.shape[1] - 1)].astype(np.float32)  # noqa: E731
+        out = look.Raw(np.r_[out.t, out.t[-1] + 1 / out.fps + q.t - q.t[0]], out.size, np.vstack([out.th, q.th]), np.r_[out.support, q.support], np.r_[out.take, q.take + k],
+                       np.vstack([out.ball, shift(q.ball, n)]), np.vstack([out.people, shift(q.people, n)]), "", np.r_[out.off, q.off])
+    return out
+
+
+def cut_out(raw, a, b, off=False):
+    """第 a–b 張。off：計分板不在。"""
+    pick = lambda v: (v[(v[:, 0] >= a) & (v[:, 0] < b)] - np.r_[a, np.zeros(v.shape[1] - 1)]).astype(np.float32)  # noqa: E731
+    b = min(b, len(raw.t))
+    return look.Raw(raw.t[a:b], raw.size, raw.th[a:b], raw.support[a:b], raw.take[a:b] - raw.take[a], pick(raw.ball), pick(raw.people), "", np.full(b - a, off))
+
+
+def answers(raw, gt):
+    """這一段 → (填好的格子, 每一拍)。計分板和發球那一邊都照標準答案。"""
+    team = {"near": "A", "far": "B"}
+    s = solve.scene(raw)
+    solve.decode(s)
+    side = "near" if gt["hits"][0]["pid"] < 3 else "far"
+    r = {"auto": {"serve": cells.cell(team[side], "高"), "winner": cells.cell(team[gt["rallies"][0]["winner"]], "高")}}
+    return cells.fill(r, [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies], ("near", 9.0), s)
+
+
+def test_what_counts_as_a_replay():
+    raw, _ = rally(1400, 0.0)
+    n, mark = len(raw.t), lambda take, off: look.Raw(**{**raw.__dict__, "take": take, "off": off})
+    at = np.arange(n) / raw.fps
+    one, two = np.zeros(n, int), (at >= 2.0).astype(int)
+    assert raw.live().all() and mark(two, np.ones(n, bool)).live().all()  # 沒有記錄；從頭到尾都沒有計分板
+    assert mark(one, at < 2.0).live().all() and mark(one, (at > 2.0) & (at < 4.0)).live().all()  # 沒有切鏡頭，只是計分板晚一點出現、或暫時不見
+    for off in (at < 2.0, at < 1.8):  # 整個鏡頭都沒有；快切走的時候計分板先回來了
+        assert (mark(two, off).live() == (at >= 2.0)).all()
+
+
+def test_a_replay_is_not_part_of_the_rally():
+    """現場之前、之後都插播重播：同樣的鏡頭、同樣在打球，只有計分板不在。"""
+    (raw, gt), (other, _) = rally(1400, 20.0), rally(1403, 0.0)
+    n, m = len(raw.t), len(other.t)
+    got, shots = answers(cut_out(raw, 0, n), gt)
+    want = [s["side"] for s in shots]
+    assert want == sides(gt) and got["total"]["v"] == len(want) and "note" not in got
+    long = join(cut_out(other, 0, m, off=True), cut_out(raw, 0, n), cut_out(other, 0, m, off=True))
+    got, shots = answers(long, gt)
+    assert [s["side"] for s in shots] == want and got["total"]["v"] == len(want) and "note" not in got
+    long.off = None  # 不知道那是重播，就會看錯：真的要靠計分板
+    assert len(solve.scene(long).shots) == 3
+
+
+def test_a_replay_over_the_first_shots_is_not_guessed(monkeypatch):
+    raw, gt = rally(1403, 20.0)
+    n, hit = len(raw.t), [h["t"] for h in gt["hits"]]
+    until = lambda k: int(raw.fps * (hit[k - 1] + hit[k]) / 2)  # noqa: E731 — 第 k 拍打完之後才回到現場
+    got, shots = answers(join(cut_out(raw, 0, until(3), off=True), cut_out(raw, until(3), n)), gt)
+    assert got["note"]["v"] == "重播遮住" and all(got[f]["v"] == marks.UNSURE and "重播遮住" in got[f]["why"] for f in cells.SHOTS), got
+    assert [s["side"] for s in shots] == sides(gt)[3:] and {s["c"] for s in shots} == {"低"}
+    got, shots = answers(join(cut_out(raw, 0, until(1), off=True), cut_out(raw, until(1), n)), gt)  # 只遮住發球：後面都看得到
+    assert got["note"]["v"] == "重播遮住" and got["total"]["v"] == len(hit) and shots[0]["c"] == "低", got["total"]
+
+
+def test_the_note_says_when_the_camera_was_elsewhere():
+    raw, gt = rally(1403, 20.0)
+    k = int(raw.fps * (gt["hits"][0]["t"] + gt["hits"][1]["t"]) / 2)
+    away = cut_out(raw, 0, len(raw.t))
+    away.th[:k], away.off = np.nan, None  # 還在拍別的地方
+    away.ball, away.people = (v[v[:, 0] >= k] for v in (away.ball, away.people))
+    got, _ = answers(away, gt)
+    assert got["note"]["v"] == "切鏡頭，沒拍到發球" and got["total"]["v"] == len(gt["hits"])
+    away.th[:k] = away.th[k]  # 拍到了，只是軟體沒看到球：那是軟體的問題，不寫進備註
+    got, _ = answers(away, gt)
+    assert "note" not in got and "沒看到發球" in got["total"]["why"]
+
+
 # ---------------------------------------------------------------- 鏡頭的方向、球員
 @pytest.mark.parametrize("turn", [False, True])
 def test_a_camera_at_the_side_is_turned_the_right_way(turn):
@@ -181,6 +296,7 @@ def test_a_camera_at_the_side_is_turned_the_right_way(turn):
 FAKE = '''
 """假的 Looker：在另一個行程執行。plan.json 說看到第幾秒開始的那一分時會怎麼樣。"""
 import json, os
+import numpy as np
 from pickleball_analyzer.look import Raw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -191,8 +307,10 @@ class Looker:
     def __init__(self, dev=None):
         self.dev = dev or ("cuda" if "顯卡出錯" in plan().values() else "cpu")
 
-    def __call__(self, path, a, b, fps, shape, tell):
+    def __call__(self, path, a, b, fps, shape, tell, board):
         tell(0.5)
+        with open(os.path.join(HERE, "boards.txt"), "a") as f:
+            print(board, file=f)
         what = plan().get(str(round(a))) or plan().get("*")
         if what == "當掉":
             os._exit(7)
@@ -201,8 +319,9 @@ class Looker:
         with open(os.path.join(HERE, "looked.txt"), "a") as f:
             print(round(a), file=f)
         raw = Raw.load(os.path.join(HERE, f"{round(a / 20)}.npz"))
-        raw.by = {"cuda": "顯卡 X", "cpu": "處理器"}[self.dev]
-        return raw
+        i = np.where((raw.t > a - 0.02) & (raw.t < b + 0.02))[0]  # 只看得到交代的那一段
+        only = lambda v: (v[(v[:, 0] >= i[0]) & (v[:, 0] <= i[-1])] - np.r_[i[0], np.zeros(v.shape[1] - 1)]).astype(np.float32)
+        return Raw(raw.t[i], raw.size, raw.th[i], raw.support[i], raw.take[i], only(raw.ball), only(raw.people), {"cuda": "顯卡 X", "cpu": "處理器"}[self.dev])
 '''
 
 
@@ -232,7 +351,7 @@ def match(tmp_path, monkeypatch):
     looked.plan = lambda **kw: (fake / "plan.json").write_text(json.dumps({k.strip("_").replace("all", "*"): v for k, v in kw.items()}))
     monkeypatch.setattr(ahead, "LOOKER", "fake_looker:Looker")
     monkeypatch.setenv("PYTHONPATH", str(fake))
-    monkeypatch.setattr(study, "cut", lambda path, tell=None: json.loads(json.dumps({"rallies": rows, "length": 70.0, "note": [], "board": {"box": [0, 0, 1, 1], "dots": True}, "changes": [], "clicks": sorted(clicks)})))
+    monkeypatch.setattr(study, "cut", lambda path, tell=None, face=None: json.loads(json.dumps({"rallies": rows, "length": 70.0, "note": [], "board": {"box": [0, 0, 1, 1], "dots": True}, "changes": [], "clicks": sorted(clicks)})))
     monkeypatch.setattr(study, "_models", lambda: {"找球": "假的"})
     return video, str(tmp_path / "out"), looked, {k: gt for k, (_, gt) in made.items()}
 
@@ -252,6 +371,59 @@ def test_a_match_from_start_to_finish(match):
     assert found["about"]["measured"]["聲音比畫面晚"] in ("0.16 秒", "0.17 秒", "0.18 秒")
     sheet = marks.refresh(marks.fresh(), found["rallies"], found["about"], found["teams"])
     assert [r["final"]["total"] for r in marks.shown(sheet)["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+
+
+def test_the_viewer_is_told_what_the_scoreboard_looks_like(match, monkeypatch):
+    """切分的時候存下計分板的樣子，細看的時候要用；重新切分又找不到計分板，就不能用舊的。"""
+    video, out, looked, _ = match
+    monkeypatch.setattr(study, "_solve", lambda *a: None)
+    cut, told = study.cut, os.path.join(os.path.dirname(video), "fake", "boards.txt")
+
+    def with_board(path, tell=None, face=None):
+        with open(face, "wb") as f:
+            f.write(b"x")
+        return cut(path)
+
+    monkeypatch.setattr(study, "cut", with_board)
+    study.study(video, out)
+    where = os.path.join(out, study.BOARD)
+    assert open(told).read().split("\n")[:-1] == [os.path.abspath(where)] * 3
+    monkeypatch.setattr(study, "cut", cut)
+    monkeypatch.setattr(study, "_models", lambda: {"找球": "新的"})
+    study.study(video, out)
+    assert open(told).read().split("\n")[3:-1] == ["None"] * 3 and not os.path.exists(where)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_rally_the_window_cuts_off_is_looked_at_again(match, monkeypatch, stop):
+    """聲音只聽到一半，要看的那一段前後都太短：看完發現被切斷了，就放大範圍再看一次。stop：再看之前程式被關掉，下次接著做。"""
+    video, out, looked, truth = match
+    cut, h = study.cut, [20 + q["t"] for q in truth[1]["hits"]]
+
+    def narrow(path, tell=None, face=None):
+        d = cut(path)
+        r = d["rallies"][1]
+        r["room"], r["play"] = r["play"], [round((h[1] + h[2]) / 2, 2), round((h[-3] + h[-2]) / 2, 2)]
+        return d
+
+    monkeypatch.setattr(study, "cut", narrow)
+    if stop:
+        real = study._wider
+        monkeypatch.setattr(study, "_wider", lambda r, *a: real(r, *a) and (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            study.study(video, out)
+        monkeypatch.setattr(study, "_wider", real)
+    found = study.study(video, out)
+    assert sorted(looked()) == sorted([0, round((h[1] + h[2]) / 2), 40, 20]) and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+    r = found["rallies"][1]
+    assert r["again"] == 1 and r["window"] == r["room"] and all(q["looked"] for q in found["rallies"])
+
+
+def test_looking_wider_comes_to_an_end():
+    r = {"window": [100.0, 120.0], "room": [70.5, 300.0]}
+    assert not study._wider(r, (False, False), 600.0) and study._wider(r, (True, False), 600.0) and r["window"] == [80.0, 120.0]
+    assert study._wider(r, (True, True), 600.0) and r["window"] == [70.5, 160.0] and not study._wider(r, (True, True), 600.0)
+    assert not study._wider({"window": [71.0, 299.5], "room": [70.5, 300.0]}, (True, True), 300.0)  # 已經沒有地方可以多看
 
 
 def test_an_interrupted_analysis_goes_on(match, monkeypatch):

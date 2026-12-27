@@ -1,6 +1,8 @@
 """計分板 → 每一分誰發球、誰得分；加上擊球聲 → 每一分的時間。影片是合成的（broadcast.py）。"""
 import shutil
+import sys
 
+import cv2
 import numpy as np
 import pytest
 
@@ -102,6 +104,56 @@ def test_a_referee_correction_is_flagged():
         x.points = (max(0, x.points[0] - 2), x.points[1])
     got = board.decode(q)
     assert any(p.row < 0 for p in got) or any(p.sure == "低" for p in got)
+
+
+def test_the_serving_dots_are_the_ones_that_take_turns():
+    """隊名裡一直亮著的圓點不是發球的圓點；影片再短也一樣。"""
+    dot = lambda x, y: board.Mark(int(x) - 6, int(y) - 6, int(x) + 6, int(y) + 6, np.ones((12, 12)))
+    rows, logo = (62.0, 96.0), dot(206, 96)
+    serve = lambda r, n: [dot((347, 412)[r] + 16 * j, rows[r]) for j in range(n)]
+    turns = [(0, 2)] * 3 + [(1, 1)] * 4 + [(1, 2)] * 3
+    got, lanes, _ = board._serving({k: [logo, *serve(r, n)] for k, (r, n) in enumerate(turns)}, rows, 21.0)
+    assert [got[k] for k in range(len(turns))] == turns and [round(x) for x in lanes] == [347, 412]
+    got, lanes, _ = board._serving({k: [logo, *serve(1, 1)] for k in range(9)}, rows, 21.0)
+    assert got == {}  # 只有一隊發球的一小段：分不出哪一個才是，不猜
+    got, lanes, _ = board._serving({k: [logo, *serve(0, 1 + (k > 4))] for k in range(9)}, rows, 21.0)
+    assert [got[k] for k in range(9)] == [(0, 1 + (k > 4)) for k in range(9)]  # 中途換成第二位發球員：認得出來
+
+
+def test_a_change_after_the_last_key_frame_still_counts(tmp_path, monkeypatch):
+    """影片在最後一分的計分板剛變之後就結束：那幾秒沒有關鍵幀，也要看到。"""
+    truth = make(tmp_path / "m.mp4", n=5, seed=9, gap=5, tail=1.2)
+    assert truth[-1]["change"] % 5 + 1.2 < 5  # 最後一次變動之後真的沒有關鍵幀
+    monkeypatch.setattr(sys.modules["pickleball_analyzer.cut"], "STEADY", 1.1)  # 順便看：計分板常常不在的話，不能拿它認重播，也要說清楚
+    got = cut(str(tmp_path / "m.mp4"), face=str(tmp_path / "face.npz"))
+    assert [(r["auto"]["serve"]["v"], r["auto"]["winner"]["v"]) for r in got["rallies"]] == [("AB"[q["row"]], "AB"[q["won"]]) for q in truth]
+    assert len(got["note"]) == 1 and "重播" in got["note"][0] and not (tmp_path / "face.npz").exists()
+
+
+@pytest.mark.parametrize("seed, more", [(4, {"rest": 25.0}), (7, {"rest": 25.0, "grow": True}), (3, {"grow": True, "replay": (2, 6)})])
+def test_games_end_in_different_ways(tmp_path, seed, more):
+    """一局打完：計分板停在最後的比分才歸零（不能多算一分）；每局往右多一欄（要跟著看新的那一欄）；插播重播。"""
+    truth = make(tmp_path / "m.mp4", n=9, seed=seed, points=(9, 9), **more)
+    assert sum(bool(q["final"]) for q in truth) == 1  # 真的有換局
+    got = cut(str(tmp_path / "m.mp4"), face=str(tmp_path / "face.npz"))
+    rows = got["rallies"]
+    assert [(r["auto"]["serve"]["v"], r["auto"]["winner"]["v"]) for r in rows] == [("AB"[q["row"]], "AB"[q["won"]]) for q in truth] and got["note"] == []
+    assert [bool(r["auto"]["new_game"]["v"]) for r in rows[1:]] == [a["game"] != b["game"] for a, b in zip(truth, truth[1:])]
+    assert all(r["play"][0] < q["hits"][0] and r["play"][1] > q["hits"][-1] for r, q in zip(rows, truth))
+    face = board.Face.load(str(tmp_path / "face.npz"))
+    cap = cv2.VideoCapture(str(tmp_path / "m.mp4"))
+    for k, q in enumerate(truth):
+        cap.set(cv2.CAP_PROP_POS_MSEC, 1000 * (q["hits"][-1] + 4.0))
+        assert face.there(cap.read()[1]) == (k not in more.get("replay", ()))
+
+
+def test_the_end_of_a_match_is_not_another_rally():
+    rng = np.random.default_rng(3)
+    truth = rules(40, rng, points=(8, 8))
+    end = next(k for k, q in enumerate(truth) if q["final"])
+    q = looks(truth[: end + 1], rng)[:-3] + [board.Look(900.0 + 2 * k, True, None, None, truth[end]["final"][2], 0.95) for k in range(5)]
+    got = board.decode(q)
+    assert len(got) == end + 1 and got[-1].won == truth[end]["won"] and got[-1].sure == "高"
 
 
 def test_nothing_to_read():

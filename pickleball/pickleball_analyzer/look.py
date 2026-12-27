@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from . import fast, follow
+from .board import Face
 from .calibrate import _FLIP, _project
 from .players import Detection, _nms
 
@@ -43,14 +44,21 @@ class Raw:
     ball: np.ndarray  # (m, 4) 第幾張、x、y、分數
     people: np.ndarray  # (k, 57) 第幾張、外框 4、分數、17 個關節 × 3
     by: str = ""  # 用什麼看的：處理器或哪一張顯卡
+    off: np.ndarray | None = None  # (n,) 計分板不在畫面上
 
     @property
     def fps(self) -> float:
         return 1.0 / float(np.median(np.diff(self.t))) if len(self.t) > 2 else 30.0
 
+    def live(self) -> np.ndarray:
+        """每一張是不是現場畫面。重播、廣告、過場一定會切鏡頭，所以整個鏡頭一起看：幾乎從頭到尾都沒有計分板的才是。"""
+        if self.off is None or self.off.mean() > 0.7:  # 這一分從頭到尾都沒有：是這一段沒有顯示計分板，不是重播
+            return np.ones(len(self.t), bool)
+        return (np.bincount(self.take, self.off) / np.maximum(np.bincount(self.take), 1) < 0.8)[self.take]
+
     def save(self, path: str):
         with open(path + ".tmp", "wb") as f:
-            np.savez_compressed(f, **{k: np.asarray(v) for k, v in self.__dict__.items()})
+            np.savez_compressed(f, **{k: np.asarray(v) for k, v in self.__dict__.items() if v is not None})
         os.replace(path + ".tmp", path)  # 存到一半被關掉，不會留下壞的檔案
 
     @classmethod
@@ -259,17 +267,20 @@ class Looker:
         q = self.people(big, th, size)
         return np.column_stack([np.full(len(q), n), q])
 
-    def __call__(self, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None) -> Raw:
-        """a–b：影片的第幾秒。fps、shape：影片的幀率和大小。"""
+    def __call__(self, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None, board: str | None = None) -> Raw:
+        """a–b：影片的第幾秒。fps、shape：影片的幀率和大小。board：計分板平常的樣子（board.Face 的檔案），用來認出重播。"""
         skip, size = max(1, round(fps / 30)), (follow.WIDTH, int(round(follow.WIDTH * shape[1] / shape[0] / 2)) * 2)
         cam, t = follow.Follower(self.library), []
         pools = [ThreadPoolExecutor(self.hands)] * 2 if self.hands else [ThreadPoolExecutor(1), ThreadPoolExecutor(1)]  # PyTorch：一個網路一次只能一個執行緒用
         eye, crowd = Helper(self._balls, 3 + self.hands, pools[0]), Helper(self._crowd, 6 + self.hands, pools[1])
         balls = Balls(cam, eye, BATCH.get(self.dev, 4))
+        face, off = Face.load(board) if board else None, []
         try:
             for n, (at, big) in enumerate(frames(path, a, b, skip, shape)):
                 f = cv2.resize(big, size, interpolation=cv2.INTER_AREA) if big.shape[1] != size[0] else big
                 cam.feed(f, n % EVERY == 0)
+                if face:
+                    off.append(not face.there(big) if n % EVERY == 0 else off[-1])
                 if n % EVERY == 0 and cam.th[-1] is not None:
                     crowd.give(n, big, cam.th[-1], size)
                 balls.feed(f)
@@ -278,7 +289,7 @@ class Looker:
                     tell((at - a) / max(b - a, 0.1))
             balls.end()
             seen = lambda q, k: np.vstack([np.zeros((0, k)), *q]).astype(np.float32)  # noqa: E731
-            return Raw(np.array(t), size, *cam.result(), seen([q for r in eye.results() for q in r], 4), seen(crowd.results(), 57), self.by)
+            return Raw(np.array(t), size, *cam.result(), seen([q for r in eye.results() for q in r], 4), seen(crowd.results(), 57), self.by, np.array(off, bool) if face else None)
         finally:
             for p in pools:
                 p.shutdown(cancel_futures=True)

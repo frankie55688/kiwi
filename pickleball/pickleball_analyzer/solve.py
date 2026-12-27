@@ -37,8 +37,9 @@ class Shot:
 
 
 def shots(raw: Raw) -> list[Shot]:
+    """每一個連續鏡頭。重播不算。"""
     out = []
-    for k in np.unique(raw.take):
+    for k in np.unique(raw.take[raw.live()]):
         i = np.where((raw.take == k) & np.isfinite(raw.th[:, 0]))[0]
         if len(i) < 6:
             continue
@@ -222,6 +223,7 @@ class Scene:
     shots: list[Shot]
     sure: float  # 場邊鏡頭的方向有多確定（對數勝算，最不確定的那一台）
     joints: dict[int, dict[int, np.ndarray]] = field(default_factory=dict)  # 球員 → {第幾張: 17 個關節在虛擬相機裡的 (x, y, 分數)}
+    replays: list[tuple[float, float]] = field(default_factory=list)  # 哪幾段是重播、廣告（計分板不在畫面上）：影片的第幾秒到第幾秒
     rallies: list[RallyTrack] = field(default_factory=list)
 
 
@@ -256,7 +258,12 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     tracks = associate(dets, courts, fps, 2)
     feet = {p: fill(t, n, fps, cam)[0] for p, t in tracks.items()}
     joints = {p: {f: _moved(v[3], *moves[f]) for f, v in t.items() if v[3] is not None and f in moves} for p, t in tracks.items()}
-    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints)
+    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints, _replays(raw))
+
+
+def _replays(raw: Raw) -> list[tuple[float, float]]:
+    d = np.diff(np.r_[0, ~raw.live(), 0].astype(int))
+    return [(float(raw.t[a]), float(raw.t[b - 1])) for a, b in zip(np.where(d > 0)[0], np.where(d < 0)[0])]
 
 
 def _moved(kp: np.ndarray, move, m: int) -> np.ndarray:

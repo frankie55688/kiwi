@@ -24,13 +24,15 @@ import numpy as np
 
 from . import __version__, cells, solve
 from .ahead import Ahead, Broken
-from .cut import cut
+from .cut import cut, edge
 from .fetch import fetch, is_link
 from .marks import UNSURE
 
 STAGES = ("cut", "look")  # 目前做到哪些階段；多一個階段，舊的結果就會重算
-LOOK = 1  # 細看畫面的做法改了就加一：以前存的要重看
+LOOK = 2  # 細看畫面的做法改了就加一：以前存的要重看
+BOARD = "board.npz"  # 這一場的計分板平常長什麼樣子（board.Face）
 ROOM = 2.0  # 細看之後，播放時前後各留幾秒
+WIDER = (20.0, 40.0)  # 看完才發現這一分被切斷了：前面或後面多看幾秒，再看一次（最多兩次）
 JUDGES = ("analytics", "ball", "board", "calibrate", "camera", "cells", "court", "cut", "decoder", "events", "eye", "fast", "finder", "follow", "look", "physics", "players", "rallies", "solve", "study")
 
 
@@ -41,11 +43,11 @@ def _save(path: str, value: dict):
 
 
 def _versions() -> dict:
-    """用到的套件版本（論文要寫）。"""
+    """推算用到的套件版本（論文要寫）。看畫面用什麼跑，記在每一分的結果裡（Raw.by）。"""
     from importlib.metadata import PackageNotFoundError, version
 
     out = {"python": platform.python_version()}
-    for name in ("numpy", "opencv-python", "opencv-python-headless", "onnxruntime", "torch", "ultralytics"):
+    for name in ("numpy", "opencv-python", "opencv-python-headless"):
         try:
             out[name] = version(name)
         except PackageNotFoundError:
@@ -105,9 +107,9 @@ def _together(seen: list[Seen], clicks: np.ndarray) -> tuple[solve.Stand, float 
     return where, None if lag is None else round(lag, 2)
 
 
-def _fill(rows: list[dict], seen: dict[str, Seen]):
-    """把細看過的每一分填進表裡。"""
-    first = []
+def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool]]:
+    """把細看過的每一分填進表裡。→ 哪幾分的前面、後面看得不夠。"""
+    first, short = [], {}
     for r in rows:
         w, get = seen.get(r["id"]), lambda f: r["auto"].get(f, {}).get("v")
         p = max((p for p in w.plays if p.served and p.shots), key=lambda p: len(p.shots), default=None) if w else None
@@ -117,12 +119,27 @@ def _fill(rows: list[dict], seen: dict[str, Seen]):
         if w is None:
             continue
         got, r["shots"] = cells.fill(r, w.plays, end, w.scene)
+        short[r["id"]] = cells.short(r, w.plays, end, w.scene)
+        r["auto"].pop("note", None)
         r["auto"].update({f: r["cut"][f] for f in ("start", "end")})
         r["auto"].update(got)
         a, b = r["window"]
         if "start" in got and got["start"]["c"] != "低":
             a, b = max(a, got["start"]["v"] - ROOM), min(b, got["end"]["v"] + ROOM)
         r["play"] = [round(a, 2), round(b, 2)]
+    return short
+
+
+def _wider(r: dict, short: tuple[bool, bool], length: float) -> bool:
+    """這一分的前面或後面看得不夠，又還有地方可以看：把要看的範圍放大。"""
+    (a, b), (lo, hi), n = r["window"], r.get("room") or r["window"], r.get("again", 0)
+    if n >= len(WIDER):
+        return False
+    new = [max(lo, a - WIDER[n]) if short[0] and a > lo + 1 else a, min(hi, b + WIDER[n]) if short[1] and b < hi - 1 else b]
+    if new == [a, b]:
+        return False
+    r["window"], r["again"], r["edge"] = [round(v, 2) for v in new], n + 1, edge(new, length)
+    return True
 
 
 def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | None, progress, tell):
@@ -130,7 +147,7 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
     from .look import Raw
 
     rows, seen, clicks = found["rallies"], {}, np.array(found["clicks"], float)
-    where = os.path.join(folder, "look")
+    where, board = os.path.join(folder, "look"), os.path.abspath(os.path.join(folder, BOARD))
     os.makedirs(where, exist_ok=True)
     key, stamp = json.dumps([LOOK, models], ensure_ascii=False), os.path.join(where, "key.json")
     try:
@@ -143,19 +160,24 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
             os.remove(f)
         with open(stamp, "w", encoding="utf-8") as f:
             f.write(key)
-    todo, files, jobs = [r for i, r in enumerate(rows, 1) if only is None or i in only or r.get("looked")], [], {}
-    for n, r in enumerate(todo):
-        r.setdefault("window", list(r["play"]))
-        r.setdefault("cut", {f: r["auto"][f] for f in ("start", "end")})
+    todo, files = [r for i, r in enumerate(rows, 1) if only is None or i in only or r.get("looked")], []
+
+    def job(r: dict) -> dict:
         a, b = r["window"]
         files.append(os.path.join(where, f"{r['id']}_{a:.2f}_{b:.2f}.npz"))
-        if not os.path.isfile(files[n]):
-            jobs[n] = {"path": path, "a": a, "b": b, "fps": found["fps"], "size": found["size"], "file": files[n]}
+        return {} if os.path.isfile(files[-1]) else {len(files) - 1: {"path": path, "a": a, "b": b, "fps": found["fps"], "size": found["size"], "file": files[-1], "board": board if os.path.isfile(board) else None}}
+
+    jobs = {}
+    for r in todo:
+        r.setdefault("window", list(r["play"]))
+        r.setdefault("cut", {f: r["auto"][f] for f in ("start", "end")})
+        jobs.update(job(r))
     eyes = Ahead(jobs)
     step = lambda n: progress((n + len(todo) - len(jobs) + len(eyes.done) + eyes.part) / 2 / max(len(todo), 1))  # 推算好幾分、看好幾分，各算一半
     try:
-        for n, r in enumerate(todo):
+        for n, r in enumerate(todo):  # 做到一半，後面還可能再多排幾件
             step(n)
+            short = (False, False)
             try:
                 if n in jobs:
                     eyes.wait(n, lambda n=n: step(n))
@@ -164,13 +186,16 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
                 w = Seen(raw, shots, solve.evidence(raw, shots))
                 _solve(w, *_together([*seen.values(), w], clicks), clicks)
                 seen[r["id"]] = w
-                _fill(rows, seen)
+                short = _fill(rows, seen)[r["id"]]
             except Broken:
                 raise
             except Exception:  # noqa: BLE001 — 一分看不出來，不能讓整場停下來
                 traceback.print_exc()
                 r["auto"].update({f: {"v": UNSURE, "c": "低", "why": "細看這一分的時候程式出錯了"} for f in cells.SHOTS})
-            r["looked"] = True
+            r["looked"] = not _wider(r, short, found["length"])
+            if not r["looked"]:
+                todo.append(r)
+                [eyes.add(k, j) for k, j in job(r).items()]
             tell()
     finally:
         eyes.close()
@@ -219,7 +244,9 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
         if not size[0]:
             raise ValueError("讀不到這支影片。請確認檔案是完整的 mp4、mov 或 mkv。")
         progress("cut")(0.0)
-        found = {"about": {**about, "date": time.strftime("%Y-%m-%d %H:%M")}, "fps": round(fps, 3), "size": size, **cut(path, tell=progress("cut"))}
+        if os.path.isfile(os.path.join(folder, BOARD)):
+            os.remove(os.path.join(folder, BOARD))
+        found = {"about": {**about, "date": time.strftime("%Y-%m-%d %H:%M")}, "fps": round(fps, 3), "size": size, **cut(path, tell=progress("cut"), face=os.path.join(folder, BOARD))}
         found["teams"] = {"A": {"where": "計分板上面那一隊"}, "B": {"where": "計分板下面那一隊"}} if found["board"] else {"A": {"where": "第一分在畫面近端的那一隊"}, "B": {"where": "第一分在畫面遠端的那一隊"}}
         if not models:
             found["note"].append("這台電腦還沒有裝好細看畫面要用的東西（onnxruntime 和兩個模型檔），所以只切出每一分，每一拍要自己找。")

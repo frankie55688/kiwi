@@ -55,7 +55,7 @@ def named(dev: str, quick: bool = False) -> str:
     import torch
 
     where = {"cpu": "處理器", "cuda": "顯卡"}.get(dev, dev) + (f" {torch.cuda.get_device_name(0)}" if dev == "cuda" else "")
-    return f"{where}（PyTorch {version('torch')}）"
+    return f"{where}（PyTorch {version('torch')}、ultralytics {version('ultralytics')}）"
 
 
 def _net():
