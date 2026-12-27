@@ -134,6 +134,12 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert rep["old"] is rep["blind"] is None and rep["tuned"]["old"]["fields"]["serve"]["n"] == len(truth) and rep["matches"][0]["tuned"]
     c.post(f"/api/m/{i}/tuned", {"on": False})
     assert c.get("/api/matches")["matches"][0]["tuned"] is False
+    five = c.desk.new("前五分鐘", "https://www.youtube.com/watch?v=abcdefghij1")
+    c.desk.set(five, tuned=True)
+    same, other, file = (c.desk.new("", s) for s in ("https://youtu.be/abcdefghij1?si=x&t=12", "https://www.youtube.com/watch?v=abcdefghij2", "x.mp4"))
+    assert same.tuned and not other.tuned and not file.tuned  # 調整程式用的那一場，整場加進來也是同一場
+    for q in (five, same, other, file):
+        c.post(f"/api/m/{q.id}/delete")
 
     c.post(f"/api/m/{i}/delete")  # 不真的刪：搬走
     assert c.get("/api/matches") == {"matches": []} and (d / "matches" / "已刪除" / i / "marks.json").exists()

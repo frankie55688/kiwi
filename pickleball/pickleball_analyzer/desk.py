@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import unquote, urlparse
 
 from . import agree, marks
-from .fetch import is_link
+from .fetch import is_link, video_id
 from .serve import MARK, VIDEO_TYPES, WEB, Handler, Server, _reason, _stop
 from .stamp import code
 
@@ -102,6 +102,7 @@ class Desk:
         m = Match(time.strftime("%m%d-%H%M%S-") + secrets.token_hex(2), title[:120], source, file)
         os.makedirs(self.path(m.id))
         with self.lock:
+            m.tuned = is_link(source) and any(o.tuned and video_id(o.source) == video_id(source) for o in self.matches.values())  # 附的是前幾分鐘，整場也是同一部影片：一樣不能算準確率
             self.matches[m.id] = m
             self.set(m)
         return m

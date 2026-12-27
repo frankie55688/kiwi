@@ -57,6 +57,12 @@ def is_link(text: str) -> bool:
     return bool(re.match(r"https?://\S+$", (text or "").strip(), re.I))
 
 
+def video_id(url: str) -> str:
+    """同一部影片有好幾種連結（短網址、後面帶時間的），要認得出來是同一部。"""
+    m = re.search(r"(?:youtu\.be/|[?&]v=|/(?:shorts|live|embed)/)([\w-]{11})(?![\w-])", url or "")
+    return m[1] if m else (url or "").strip()
+
+
 def parse_time(text) -> float | None:
     """"90"、"1:30"、"1:02:03"、"1h2m3s" → 秒。"""
     if text is None or str(text).strip() == "":
