@@ -57,7 +57,7 @@ kappa 達到 .80 的欄位，軟體先填、人確認。沒達到的由人標，
 
 兩個都要先轉成同名的 `.onnx`，放在一起（轉的那台電腦要有 `torch`、`ultralytics`、`onnx`）：`python -m pickleball_analyzer.fast ball_eye.npz yolo26n-pose.pt`。轉好之後用 ONNX Runtime 在處理器上算，**不需要顯卡，也不用安裝 PyTorch**。沒有轉的話就用 PyTorch 跑原來的檔，答案一樣，但比較慢；有 PyTorch 能用的 NVIDIA 顯卡會自動使用。
 
-4 核心、沒有顯卡的電腦，一段 5 分鐘的影片從頭到尾花了 7 分 42 秒，約是影片長度的 1.5 倍（切出每一分只要其中的半分鐘左右）；核心多的電腦會更快。用哪一種方法算的，會寫在 Excel 的「設定與版本」那一頁。
+4 核心、沒有顯卡的電腦，一段 5 分鐘的轉播從頭到尾花了 9 分 37 秒，約是影片長度的 1.9 倍（切出每一分只要其中的半分鐘左右；50 分鐘長的要 5 分鐘左右）；核心多的電腦會更快。用哪一種方法算的，會寫在 Excel 的「設定與版本」那一頁。
 
 **Windows**：`windows/` 是點兩下就能用的安裝包（不必先裝 Python）。`python windows/pack.py 匹克球標記工具.zip --models 模型資料夾` 會做出 ZIP。
 

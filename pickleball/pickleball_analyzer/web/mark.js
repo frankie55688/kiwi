@@ -175,7 +175,7 @@ function draw() {
   if (!r) { const w = $('#wait'); w.hidden = false; w.textContent = m.state === 'error' ? m.message : m.state === 'done' ? '這支影片裡沒有找到回合。可以播放影片，在發球的時候按 N 自己加。' : '正在切出每一分，切好就會出現在這裡'; if (m.state === 'done') w.hidden = true; return }
   const [g, k] = r.n || [0, 0]
   $('#which').textContent = r.state === 'skip' ? '這不是一分' : `第 ${g} 局　第 ${k} 回合`
-  $('#pts').replaceChildren(...(r.score ? [el('b', 'A', 'A'), `${r.score[0]}  :  ${r.score[1]}`, el('b', 'B', 'B')] : []))
+  $('#pts').replaceChildren(...(r.score ? [el('small', '', '打完'), el('b', 'A', 'A'), `${r.score[0]}  :  ${r.score[1]}`, el('b', 'B', 'B')] : []))
   const fact = (k, t) => { const s = el('span', '', k); s.append(el('b', '', t)); return s }
   $('#auto').replaceChildren('自動算：', fact('結束　', r.ending ? `第 ${r.ending[0]} 拍，${r.ending[1]} 隊` : '—'), fact('第三拍效果　', r.effect || '—'))
   const st = $('#state'); st.textContent = r.state === 'done' ? (r.locked ? '標完、已鎖住' : '看過了') : r.state === 'skip' ? '不算' : '還沒看'; st.className = r.state

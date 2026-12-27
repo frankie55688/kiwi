@@ -80,7 +80,7 @@ def book(sheet: dict, title: str = "", source: str = "") -> bytes:
 
     about, s = sheet.get("about") or {}, sheet.get("sample")
     lines = [("影片", title), ("影片來源", source), ("匯出時間", time.strftime("%Y-%m-%d %H:%M")), ("軟體版本", " ".join(x for x in (about.get("version"), f"（程式識別碼 {about['code']}）" if about.get("code") else "") if x)), ("分析日期", about.get("date")),
-             ("做了哪些階段", "、".join(about.get("stages") or [])), *((f"模型：{k}", v) for k, v in (about.get("models") or {}).items()), *((f"套件：{k}", v) for k, v in (about.get("packages") or {}).items()),
+             ("做了哪些階段", "、".join({"cut": "切出每一分", "look": "細看每一分"}.get(k, k) for k in about.get("stages") or [])), *((f"模型：{k}", v) for k, v in (about.get("models") or {}).items()), *((f"套件：{k}", v) for k, v in (about.get("packages") or {}).items()),
              *((f"設定：{k}", str(v)) for k, v in (about.get("settings") or {}).items()), *((f"這一場量到的：{k}", str(v)) for k, v in (about.get("measured") or {}).items()), *((f"{t} 隊", "　".join(x for x in ((sheet["teams"].get(t) or {}).get("name"), (sheet["teams"].get(t) or {}).get("where")) if x)) for t in marks.TEAMS),
              ("由軟體先填的欄位", "、".join(FIELDS[f][0] for f in JUDGED if sheet["fill"].get(f, True))), ("由自己標的欄位", "、".join(FIELDS[f][0] for f in JUDGED if not sheet["fill"].get(f, True)) or "無"),
              ("信度抽樣", f"從 {s['of']} 分裡隨機抽 {s['n']} 分，亂數種子 {s['seed']}，{s['at']}；這一場抽到 {len(s['ids'])} 分" if s else "還沒抽"),

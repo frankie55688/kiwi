@@ -20,6 +20,7 @@ from .marks import UNSURE, implied
 SERVE_S = 1.25  # 發球到接發球大約多久（看不到發球的時候往回推）
 JOIN_S = 2.6  # 中間被特寫或重播切斷，多久以內當成同一分
 BLIND_S = 0.45  # 兩拍之間這麼久看不到球：可能漏了一拍
+KMH = 1.09728  # 每秒 1 呎是時速幾公里
 HIDDEN, AWAY = "重播遮住", "切鏡頭"  # 備註要寫的字（標記規則）
 
 
@@ -131,7 +132,7 @@ def settings() -> dict[str, str]:
             "第三拍和第五拍球種": f"三項平均：球速是「剛好吊進非截擊區」的幾倍（分界 {FLAT[0][0]}）、落地角度（分界 {FLAT[1][0]:.0f} 度）、會落在離網多遠（分界 {FLAT[2][0] * FT:.1f} 公尺）；"
                          f"最高點超過 {LOB_FT * FT:.1f} 公尺又打得深是「其他」；第五拍已經站在網前打的軟球也是「其他」",
             "第四拍高低": f"碰球點和同一個人的腰比，腰＝髖關節往肩膀 {WAIST:.0%} 的高度",
-            "第四拍擋": f"碰到球的時候球拍往前不到約 {PUSH * 0.6818:.0f} mph 算「擋」（由球進來和出去的速度推算）",
+            "第四拍擋": f"碰到球的時候，球拍往前的時速不到約 {PUSH * KMH:.0f} 公里算「擋」（由球進來和出去的速度推算）",
             "到網前": f"兩腳中間離非截擊區線 {(NEAR_NET - KITCHEN) * FT:.1f} 公尺以內，發球方兩個人都要到"}
 
 
@@ -324,7 +325,7 @@ def flatness(e, flight) -> tuple[float, dict]:
     back, away = abs(float(e.pos[1]) - 22.0), abs(float(p[1]) - 22.0) if (p[1] > 22) != (e.pos[1] > 22) else 0.0
     speed, soft = float(np.linalg.norm(e.v_out)), math.sqrt(32.2 * (back + 5.0) / 0.81) * (1 + 0.004 * back)  # 從這裡用 27 度吊到網後 5 呎要多快
     drop = math.degrees(math.atan2(-v[2], math.hypot(v[0], v[1])))
-    got = {"ratio": speed / soft, "drop": drop, "deep": away, "apex": _apex(flight), "mph": speed * 0.6818}
+    got = {"ratio": speed / soft, "drop": drop, "deep": away, "apex": _apex(flight), "kmh": speed * KMH}
     return float(np.mean([(x - m) / w for x, (m, w) in zip((got["ratio"], drop, away), FLAT)])), got
 
 
@@ -349,7 +350,7 @@ def stroke(p: Play, k: int, scene, dinks: bool) -> dict:
         near = 0.5 * (1 + math.erf((NEAR_NET - d) / (sd * math.sqrt(2)))) if gap <= LOOK_S else 0.5
     chance = {"抽球": (1 - lob) * drive, "吊球": (1 - lob) * (1 - drive) * (1 - near), "其他": lob + (1 - lob) * (1 - drive) * near}
     v = max(chance, key=chance.get)
-    c, how = chance[v], f"球速約 {got['mph']:.0f} mph、最高約 {got['apex'] * FT:.1f} 公尺"
+    c, how = chance[v], f"時速約 {got['kmh']:.0f} 公里、最高約 {got['apex'] * FT:.1f} 公尺"
     few = p.raw.flights[i].n_obs < 4 or k in p.blind
     if c < 0.6:
         return cell(UNSURE, "低", ("球速和弧線剛好在吊球和抽球中間" if 0.25 < drive < 0.75 else "剛好站在離非截擊區線 1 公尺的地方，分不出是吊球還是網前的丁克") + f"（{how}）")
@@ -427,14 +428,14 @@ def contact(p: Play, k: int, scene) -> dict:
     chance = {"落地": short, "高": (1 - short) * high * (1 - held), "低": (1 - short) * (1 - high) * (1 - held),
               "高擋": (1 - short) * high * held, "低擋": (1 - short) * (1 - high) * held}
     v_, c = max(chance.items(), key=lambda q: q[1])
-    gap, mph = (z - waist[0]) * FT * 100, v * 0.6818
+    gap, pace = (z - waist[0]) * FT * 100, max(v * KMH, 0.0)
     if c < 0.7:
-        why = [w for w, q in (("碰球的高度和腰幾乎一樣" if abs(gap) < 2 else f"碰球的高度和腰只差約 {abs(gap):.0f} 公分", high), (f"球拍只有輕輕動（約 {max(mph, 0):.0f} mph），分不出是擋還是揮", held),
+        why = [w for w, q in (("碰球的高度和腰幾乎一樣" if abs(gap) < 2 else f"碰球的高度和腰只差約 {abs(gap):.0f} 公分", high), (f"球拍只有輕輕動（時速約 {pace:.0f} 公里），分不出是擋還是揮", held),
                               ("球幾乎貼著地面，分不出是不是先落地了", short)) if 0.15 < q < 0.85]
         return cell(UNSURE, "低", "；".join(why) or "分不清楚")
     air = v_ != "落地"
     why = "；".join(w for w, q in ((late, hidden), ("球幾乎一落地就被打到", not air and c < 0.95), (f"碰球點只比腰{'高' if gap > 0 else '低'}約 {abs(gap):.0f} 公分", air and max(high, 1 - high) < 0.97),
-                                 ("球拍幾乎沒動", "擋" in v_), (f"球拍碰球時約 {max(mph, 0):.0f} mph，也可能算{'有揮拍' if '擋' in v_ else '擋'}", air and 0.04 < held < 0.96)) if q)
+                                 ("球拍幾乎沒動", "擋" in v_), (f"碰到球時球拍的時速約 {pace:.0f} 公里，也可能算{'有揮拍' if '擋' in v_ else '擋'}", air and 0.04 < held < 0.96)) if q)
     level = "高" if c >= 0.95 and not hidden and "擋" not in v_ else "中" if c >= 0.85 else "低"
     return cell(v_, level, "" if level == "高" else why)
 
