@@ -1,5 +1,6 @@
 """細看畫面：讀影片、逐張對齊、球員和鏡頭 → 整場一起決定方向和聲音差 → 填表；中斷之後接著做。畫面、球、人都是模擬的，模型用假的。"""
 import ast
+import copy
 import glob
 import json
 import os
@@ -13,7 +14,7 @@ import cv2
 import numpy as np
 import pytest
 
-from pickleball_analyzer import ahead, cells, look, marks, solve, stamp, study
+from pickleball_analyzer import ahead, cells, fast, learn, look, marks, solve, stamp, study
 from pickleball_analyzer.calibrate import _theta
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
@@ -87,7 +88,7 @@ def test_candidates_belong_to_the_middle_picture(clip, monkeypatch):
 
     class Eye:
         quick = True
-        def __init__(self, dev=None): pass
+        def __init__(self, path=None, dev=None): pass
         def __call__(self, hold): return [np.array([[number(b), number(a) + 100 * number(c), 0.9]]) for a, b, c in zip(hold, hold[1:], hold[2:])]
 
     class People:
@@ -134,7 +135,7 @@ def test_an_error_in_a_helper_stops_the_looking(clip, monkeypatch):
 
     class Net:
         quick = True
-        def __init__(self, dev=None): pass
+        def __init__(self, *a): pass
         def __call__(self, *a): raise RuntimeError("CUDA out of memory")
 
     class Follower:
@@ -184,7 +185,7 @@ def test_it_notes_when_the_scoreboard_is_away(tmp_path, monkeypatch):
 
     class Blind:
         quick = True
-        def __init__(self, dev=None): pass
+        def __init__(self, *a): pass
         def __call__(self, *a): return np.zeros((0, 56), np.float32) if len(a) == 3 else [np.zeros((0, 3))] * (len(a[0]) - 2)
 
     class Follower:
@@ -338,8 +339,13 @@ plan = lambda: json.load(open(os.path.join(HERE, "plan.json")))
 
 
 class Looker:
-    def __init__(self, dev=None):
-        self.dev = dev or ("cuda" if "顯卡出錯" in plan().values() else "cpu")
+    def __init__(self, dev=None, own=None):
+        self.dev, self.own = dev or ("cuda" if "顯卡出錯" in plan().values() else "cpu"), own
+
+    def again(self, old, path, a, b, fps, shape, tell):
+        with open(os.path.join(HERE, "again.txt"), "a") as f:
+            print(round(a), os.path.basename(self.own), file=f)
+        return old
 
     def __call__(self, path, a, b, fps, shape, tell, board):
         tell(0.5)
@@ -406,6 +412,66 @@ def test_a_match_from_start_to_finish(match):
     assert found["about"]["measured"]["聲音比畫面晚"] in ("0.16 秒", "0.17 秒", "0.18 秒")
     sheet = marks.refresh(marks.fresh(), found["rallies"], found["about"], found["teams"])
     assert [r["final"]["total"] for r in marks.shown(sheet)["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+
+
+SOLVED = {}
+
+
+@pytest.fixture
+def swift(monkeypatch):
+    """同一分、同樣的條件只算一次球路：試的是流程。"""
+    real = study._plays
+
+    def plays(s, *sound):
+        k = (round(float(s.t[0])), len(s.t), repr(s.where.turn), *(round(v, 2) for v in sound[1:]))
+        if k not in SOLVED:
+            SOLVED[k] = copy.deepcopy((real(s, *sound), {q: v for q, v in vars(s).items() if q != "where"}))
+        got, now = copy.deepcopy(SOLVED[k])
+        vars(s).update(now)
+        return got
+
+    monkeypatch.setattr(study, "_plays", plays)
+
+
+@pytest.mark.parametrize("good", [True, False])
+def test_a_long_match_first_practises_on_itself(match, swift, monkeypatch, good):
+    """整場比賽：先看幾分，用自己的畫面練過認球再看全部。看過的只重新找球；沒有練得比較好就用原來的，不用重看；做過一次就不再練。"""
+    video, out, looked, truth = match
+    asked, told, again = [], [], os.path.join(os.path.dirname(video), "fake", "again.txt")
+
+    def fake(seen, held, path, shape, fps, file, tell):
+        asked.append((sorted(seen), held, path))
+        tell(1.0)
+        if good:
+            for f in (file, file[:-4] + ".onnx"):
+                open(f, "wb").close()
+        return {"better": good, "say": "練過了"}
+
+    monkeypatch.setattr(learn, "learn", fake)
+    monkeypatch.setattr(learn, "possible", lambda: True)
+    monkeypatch.setattr(fast, "ready", lambda f: os.path.isfile(f))
+    [monkeypatch.setattr(study, k, v) for k, v in (("PLENTY", 3), ("FIRST", 2), ("HELD", 2))]
+    found = study.study(video, out, told.append)
+    assert asked == [([0, 1], [1], video)] and looked() == [0, 40, 20]  # 先看第一、三分，再看剩下的
+    assert (open(again).read().split("\n")[:-1] if os.path.exists(again) else []) == (["0 ball_eye.npz", "40 ball_eye.npz"] if good else [])
+    assert found["about"]["measured"]["認球先練習"] == "練過了" and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+    steps = [d["f"] for d in told if d.get("stage") == "learn"]
+    assert steps == sorted(steps) and steps[-1] == 1.0 and [d["stage"] for d in told if "stage" in d][-1] == "look"
+    monkeypatch.setattr(study, "code", lambda: "新的")  # 只改了判斷的方法：不用再看、再練
+    study.study(video, out)
+    assert len(asked) == 1 and looked() == [0, 40, 20]
+    monkeypatch.setattr(study, "_models", lambda: {"找球": "新的"})
+    study.study(video, out)
+    assert len(asked) == 2 and looked() == [0, 40, 20] * 2
+
+
+def test_practice_that_breaks_does_not_stop_the_match(match, swift, monkeypatch):
+    video, out, looked, truth = match
+    monkeypatch.setattr(learn, "learn", lambda *a: 1 / 0)
+    monkeypatch.setattr(learn, "possible", lambda: True)
+    monkeypatch.setattr(study, "PLENTY", 3)
+    found = study.study(video, out)
+    assert "出錯" in found["about"]["measured"]["認球先練習"] and [r["auto"]["total"]["v"] for r in found["rallies"]] == [len(truth[k]["hits"]) for k in truth]
 
 
 def test_one_rally_that_fails_does_not_spoil_the_others(match, monkeypatch):

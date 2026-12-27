@@ -29,6 +29,7 @@ GRAZE_S = 0.07, 0.6  # 落地之後幾秒到幾秒之間的聲音，才可能是
 AFTER = 2.5  # 看不到球之後這麼久以內又有人碰球：後面可能還有
 AT_NET = 3.5  # ft：最後一拍離網這麼近，多半只是球碰到網子（算對的最近 1.5 公尺）
 FLY, EARLY, LATE = 6.0, 2.0, 1.0  # 每 1/30 秒移動超過幾個像素（寬 960）算在飛；第一拍之前、死球之後，不屬於任何一拍的飛行超過幾秒就是少算了（算對的最多 1.5、0.6）
+SOON, FAINT, DEAD, HUM = 6, 0.4, 0.85, (0.15, 3.2, 3)  # 說打不到幾拍就結束的要多查一次：之後還有幾秒的球在飛；最後一拍之後過了幾秒才死球，那段時間（幾秒到幾秒）又有幾聲像擊球
 KMH = 1.09728  # 每秒 1 呎是時速幾公里
 OFF, ASTRAY = 3.0, 6.0  # 算出來的球路和畫面差幾個像素（寬 960）就是對不起來：整分平均、單獨一段
 LOOSE = 0.5  # 場地線對得上不到這麼多：換算出來的位置不可靠
@@ -277,6 +278,20 @@ def adrift(plays: list[Play], first: float, over: float, scene) -> tuple[float, 
     return float((fly & (at < first)).sum() / scene.fps), float((fly & (at > over)).sum() / scene.fps)
 
 
+def hasty(p: Play, total: int, late: float, scene) -> str:
+    """說沒幾拍就結束了。把球跟丟了也會看成這樣，所以之後還有動靜的要說出來；一拍就結束（發球失誤）本來就少見，一定請人看一眼。"""
+    if total > SOON:
+        return ""
+    if total == 1:
+        return "只看到發球就結束了：發球失誤很少見，也可能是接發球之後都沒看到球"
+    if late >= FAINT:
+        return f"說 {total} 拍就結束，但之後還看得到球在飛，也可能是中間跟丟了球"
+    c, at = getattr(scene, "clicks", None), p.shots[-1]["at"]
+    if c is not None and p.over - at >= DEAD and ((np.asarray(c) > at + HUM[0]) & (np.asarray(c) < at + HUM[1])).sum() >= HUM[2]:
+        return f"說 {total} 拍就結束，但之後還有好幾聲像擊球的聲音，也可能是後面沒看到球"
+    return ""
+
+
 def unheard(p: Play, scene) -> list[int]:
     """連著兩拍隔得很近、又都聽不到聲音的，是哪幾對（shots 的第幾個和下一個）。"""
     c = getattr(scene, "clicks", None)
@@ -461,7 +476,10 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         doubt.append((0.6 if len(vague) < 3 else 1.0, f"第 {'、'.join(map(str, vague[:4]))}{'…' if len(vague) > 4 else ''} 拍的時候，場地線只對上一部分"))
     if behind := low(p, scene):
         doubt.append((1.0, BEHIND))
-    total, bad = seen + (last is not None) if gap is None else resume + len(later.shots), sum(d for d, _ in doubt)
+    total = seen + (last is not None) if gap is None else resume + len(later.shots)
+    if late <= LATE and (why := hasty(later or p, total, late, scene) if scene else ""):
+        doubt.append((0.6, why))
+    bad = sum(d for d, _ in doubt)
     level = "高" if bad < 0.5 else "中" if bad < 1.4 else "低"
     out = {"total": cell(total, level, "；".join(w for _, w in doubt))}
     if scene and total >= 5:  # 讀不到計分板：看到誰發球，就是誰
@@ -558,7 +576,8 @@ def landed(p: Play, lost: int, total: int, missed: bool, scene) -> dict:
 
 # ---------------------------------------------------------------- 第三拍、第五拍球種
 LOB_FT = 10.0  # 最高點超過這個高度、又打得深，是挑高球
-FLAT = ((1.7, 0.2), (26.0, -3.0), (18.0, 3.0))  # 吊球和抽球的分界和寬度：球速是「剛好吊進非截擊區」的幾倍、落地角度（度）、會落在離網多遠（ft）
+BRISK = 0.55  # 兩拍隔的時間不到軟球要飛的幾成：一定是抽球
+FLAT = ((1.55, 0.2), (28.5, -3.0), (13.8, 3.0))  # 吊球和抽球的分界和寬度：球速是「剛好吊進非截擊區」的幾倍、落地角度（度）、會落在離網多遠（ft）
 
 
 def flatness(e, flight) -> tuple[float, dict]:
@@ -579,6 +598,17 @@ def _apex(flight) -> float:
     return float(max(flight.pos(t)[2] for t in np.linspace(flight.t0, flight.t1, 40)))
 
 
+def brisk(p: Play, k: int) -> dict | None:
+    """看不出球路的時候：對方很快就打回來，軟球飛不了那麼快，那就是抽球。隔得久的不猜（也可能是抽球落地之後才打）。"""
+    a, b = p.shots[k], p.shots[k + 1] if k + 1 < len(p.shots) else {}
+    if not a.get("foot") or not b.get("foot") or a["side"] == b["side"]:
+        return None
+    soft = math.sqrt(2 * math.dist(a["foot"], b["foot"]) * math.tan(math.radians(27)) / 32.2)  # 用 27 度吊過去要飛幾秒
+    if b["t"] - a["t"] > BRISK * soft:
+        return None
+    return cell("抽球", "低" if {k, k + 1} & set(p.blind) else "中", "看不清楚球路，是從對方很快就打回來看出來的")
+
+
 def stroke(p: Play, k: int, scene, dinks: bool) -> dict:
     """吊球：慢、弧線高、送往非截擊區；抽球：快、平；挑高球是其他。dinks：第五拍，已經在網前打的丁克也算其他。k：看得到的第幾拍。"""
     if k < 0:
@@ -586,10 +616,10 @@ def stroke(p: Play, k: int, scene, dinks: bool) -> dict:
     ev, at = p.raw.events, p.shots[k]["t"]
     i = min((i for i, e in enumerate(ev[:-1]) if e.kind == "hit"), key=lambda i: abs(ev[i].t - at), default=None)
     if i is None or i >= len(p.raw.flights) or ev[i].v_out is None or astray(p, i):
-        return cell(UNSURE, "低", "看不出這一拍的球路")
+        return brisk(p, k) or cell(UNSURE, "低", "看不出這一拍的球路")
     z, got = flatness(ev[i], p.raw.flights[i])
     lob = 1 / (1 + math.exp(-1.5 * (got["apex"] - LOB_FT))) if got["deep"] > 11 else 0.0
-    drive = 1 / (1 + math.exp(-1.7 * z))
+    drive = 1 / (1 + math.exp(-2.0 * z))
     near = 0.0
     if dinks and p.shots[k].get("player") in scene.feet:
         d, sd, gap = stand(scene, p.shots[k]["player"], at)

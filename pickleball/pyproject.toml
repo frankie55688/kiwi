@@ -27,7 +27,7 @@ packages = ["pickleball_analyzer"]
 version = {attr = "pickleball_analyzer.__version__"}
 
 [tool.setuptools.package-data]
-pickleball_analyzer = ["web/*", "digits.npz"]
+pickleball_analyzer = ["web/*", "digits.npz", "eye_step.onnx"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,5 +1,6 @@
 """細看一分：球的候選 → 球路 → 每一拍、總拍數、信心。球和人都是模擬的。"""
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -160,6 +161,29 @@ def test_a_ball_still_flying_after_the_end_is_a_doubt():
     assert cells.adrift([cut], cut.shots[0]["at"], cut.over, s)[0] > cells.EARLY and "第一拍之前還有" in filled(s, gt, [cut])["total"]["why"]
 
 
+def test_a_rally_said_to_end_early_is_checked_for_what_follows():
+    """說沒幾拍就結束：之後還有球在飛、或還有好幾聲像擊球，可能只是跟丟了球，不可以說很有把握。拍數不變。"""
+    def early(n, dead, late=0.0, clicks=()):
+        p = cells.Play([{"at": 1.0 + k, "t": 1.0 + k, "side": "near" if k % 2 == 0 else "far", "contact": [10.0, 40.0, 2.0]} for k in range(n)], True, 1.0, n + dead, "near", "out")
+        return cells.hasty(p, n, late, SimpleNamespace(clicks=np.array(clicks) if len(clicks) else None))
+
+    more = [3.6, 4.3, 5.1]  # 第三拍在第 3 秒
+    assert early(3, 0.5) == early(3, 1.0) == early(3, 1.0, 0.2, more[:2]) == ""
+    assert early(3, 0.5, clicks=more) == ""  # 很快就死球，看得很清楚：後面的聲音是別的（撿球、隔壁場）
+    assert "在飛" in early(3, 0.5, 0.5) and "聲音" in early(3, 1.0, clicks=more)
+    assert early(7, 1.0, 0.9, [7.6, 8.3, 9.1]) == ""  # 已經打了好幾拍：本來就會結束
+    assert "發球失誤" in early(1, 0.5)
+
+    s, plays, gt = watch(1410, shots=(4, 5))
+    s.clicks = np.array([q["at"] for q in plays[0].shots])
+    before, last = filled(s, gt, plays)["total"], plays[0].shots[-1]["at"]
+    assert before["v"] == len(gt["hits"]) == 4 and before["c"] == "高"
+    plays[0].over = max(plays[0].over, last + 1.0)
+    s.clicks = np.r_[s.clicks, last + 0.5, last + 1.2, last + 2.0]
+    got = filled(s, gt, plays)["total"]
+    assert got["v"] == before["v"] and got["c"] == "中" and "後面沒看到球" in got["why"]
+
+
 def test_two_quick_silent_shots_are_a_doubt(monkeypatch):
     """兩拍隔不到 0.36 秒、又都聽不到聲音：多半是跟到別的東西多算的。沒有錄音、或聽得到其中一拍，就不多說。"""
     s, plays, gt = watch(1403, shots=(9, 10))
@@ -306,7 +330,7 @@ def shot(back, mph, up, z=2.0, stop=None):
 @pytest.mark.parametrize("back, mph, up, want", [
     (22, 52, 10, "抽球"), (22, 25, 27, "吊球"), (22, 40, 52, "其他"),  # 從底線：抽、吊、挑高
     (5, 28, 12, "抽球"), (9, 15, 30, "吊球"),  # 在網前，28 mph 就是攻擊；15 mph 是軟球
-    (22, 42, 15, UNSURE), (22, 31, 34, UNSURE),  # 不快不慢、又高又深但不到挑高球：不硬猜
+    (22, 42, 15, "抽球"), (22, 37, 15, UNSURE), (22, 31, 34, UNSURE),  # 不快不慢、又高又深但不到挑高球：不硬猜
 ])
 def test_the_kind_of_a_shot_comes_from_its_path(back, mph, up, want):
     e, f = shot(back, mph, up)
@@ -316,6 +340,18 @@ def test_the_kind_of_a_shot_comes_from_its_path(back, mph, up, want):
     assert got["v"] == want and (got["c"] == "高" or got["why"]), (got, cells.flatness(e, f))
     if want == UNSURE:
         assert ("挑高球" if up > 30 else "抽球") in got["why"] and "吊球" in got["why"] and not any(c.isdigit() for c in got["why"])  # 說得出在哪兩種中間；不寫球速
+
+
+def test_a_shot_answered_at_once_was_hit_hard():
+    """看不出球路，但對方很快就打回來：吊球飛不了那麼快。隔得久的不猜，可能是抽球落地之後才打。"""
+    def third(gap, blind=(), far=(10.0, 14.0)):
+        p, s = court([(6.0, 6.0)] * 3)
+        p.shots = [{"t": 5.0, "at": 5.0, "side": "near", "foot": [10.0, 42.0]}, {"t": 5.0 + gap, "at": 5.0 + gap, "side": "far", "foot": far}]
+        p.blind, p.raw = list(blind), RallyTrack(5.0, 6.0, [Event("hit", 5.0, np.array([10.0, 41.0, 2.0]), side="near", player=1)], [], 0.5)
+        return cells.stroke(p, 0, s, False)
+
+    assert (third(0.45)["v"], third(0.45)["c"]) == ("抽球", "中") and third(0.45, [1])["c"] == "低"
+    assert third(1.0)["v"] == third(0.45, far=None)["v"] == UNSURE
 
 
 def test_a_netted_shot_is_judged_by_its_path_too():

@@ -3,6 +3,7 @@
   1. cut.py：計分板和擊球聲 → 有哪幾分、誰發球、誰得分、大約從第幾秒到第幾秒。
   2. look.py：每一分的畫面 → 鏡頭、球的候選、場上的人（最花時間；結果存在 look 資料夾，之後改了判斷方法也不用重看）。
      在另一個行程做（ahead.py），這邊同時做第 3 步。
+     整場比賽會先平均挑幾十分看一次，用這一場自己的畫面把認球的網路多練一下（learn.py），再看全部。
   3. solve.py → cells.py：球路 → 每一拍、總拍數、開始、結束。鏡頭的方向、聲音比畫面晚多少、哪一隊在哪一邊，都用整場一起決定，
      所以每多看一分，前面幾分的答案可能更準；全部看完再統一算一次。
 
@@ -15,6 +16,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -35,6 +37,8 @@ LOOK = 5  # 細看畫面的做法改了就加一：以前存的要重看
 SHARP = 1000  # 畫面的高度不到這麼多：提醒畫質會影響答案
 BOARD = "board.npz"  # 這一場的計分板平常長什麼樣子（board.Face）
 ROOM = 2.0  # 細看之後，播放時前後各留幾秒
+PLENTY, FIRST, HELD = 40, 30, 5  # 有這麼多分才先練習認球；先看幾分；每幾分留一分不拿來練，考新的和舊的
+OWN = "own"  # 先看的那幾分、練好的權重放在這個資料夾
 WIDER = (20.0, 40.0)  # 看完才發現這一分被切斷了：前面或後面多看幾秒，再看一次（最多兩次）
 
 
@@ -230,30 +234,96 @@ def _wider(r: dict, short: tuple[bool, bool], length: float) -> bool:
     return True
 
 
-def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | None, progress, tell):
-    """一分一分細看。每看完一分就存檔、告訴畫面。"""
-    from .look import Raw
-
-    rows, seen, clicks = found["rallies"], {}, np.array(found["clicks"], float)
-    where, board = os.path.join(folder, "look"), os.path.abspath(os.path.join(folder, BOARD))
+def _keep(where: str, key: str):
+    """看過的存在 where。換了模型或做法（key 不一樣）：以前看的不能用。"""
     os.makedirs(where, exist_ok=True)
-    key, stamp = json.dumps([LOOK, models], ensure_ascii=False), os.path.join(where, "key.json")
+    stamp = os.path.join(where, "key.json")
     try:
         with open(stamp, encoding="utf-8") as f:
-            same = f.read() == key
+            if f.read() == key:
+                return
     except OSError:
-        same = False
-    if not same:  # 換了模型或做法：以前看的不能用
-        for f in glob.glob(os.path.join(where, "*.npz")):
-            os.remove(f)
-        with open(stamp, "w", encoding="utf-8") as f:
-            f.write(key)
+        pass
+    for f in (f for kind in ("*.npz", "*.onnx", "result.json") for f in glob.glob(os.path.join(where, kind))):
+        os.remove(f)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(key)
+
+
+def _practice(path: str, folder: str, found: dict, models: dict, progress) -> dict:
+    """先平均挑幾十分看一次、算一次，用球路和畫面對得上的地方當教材，把認球的網路多練一下（learn.py；不用人工標記）。
+
+    → {"file": 練好的權重（沒有比較好就沒有這一項）, "say": 寫在紀錄裡的話}。做好的存著，中斷了不用重來。"""
+    from . import eye, fast, learn
+    from .look import Raw
+
+    where, rows, clicks = os.path.join(folder, OWN), found["rallies"], np.array(found["clicks"], float)
+    _keep(where, json.dumps([LOOK, models, learn.settings()], ensure_ascii=False))
+    note, mine = os.path.join(where, "result.json"), os.path.abspath(os.path.join(where, eye.NAME))
+    try:
+        with open(note, encoding="utf-8") as f:
+            done = json.load(f)
+        if not done["better"] or fast.ready(mine):
+            return {"say": done["say"], **({"file": mine} if done["better"] else {})}
+    except (OSError, ValueError, KeyError):
+        pass
+    pick = [rows[int((k + 0.5) * len(rows) / FIRST)] for k in range(FIRST)]
+    jobs = {n: _job(path, folder, found, r, where) for n, r in enumerate(pick)}
+    eyes, seen = Ahead({n: j for n, j in jobs.items() if not os.path.isfile(j["file"])}), {}
+    part = len(jobs) - len(eyes.jobs)
+    try:
+        for n, r in enumerate(pick):
+            try:
+                eyes.wait(n, lambda: progress(0.7 * (part + len(eyes.done) + eyes.part) / FIRST)) if n in eyes.jobs else None  # noqa: B023
+                raw = Raw.load(jobs[n]["file"])
+                shots = solve.shots(raw)
+                w = Seen(raw, shots, solve.evidence(raw, shots))
+                _solve(w, *_together([*seen.values(), w], clicks), clicks)
+                seen[n] = w
+            except Broken:
+                raise
+            except Exception:  # noqa: BLE001 — 少一分教材沒關係
+                traceback.print_exc()
+    finally:
+        eyes.close()
+    done = learn.learn({n: (w.raw, w.scene.fps, w.plays) for n, w in seen.items() if w.scene is not None}, [n for n in seen if n % HELD == HELD // 2], path, found["size"], found["fps"], mine, lambda f: progress(0.7 + 0.3 * f))
+    _save(note, done)
+    return {"say": done["say"], **({"file": mine} if done["better"] else {})}
+
+
+def _job(path: str, folder: str, found: dict, r: dict, where: str) -> dict:
+    """看這一分要交代的事；看好的存成 where 裡的哪一個檔。"""
+    (a, b), board = r.get("window") or r["play"], os.path.abspath(os.path.join(folder, BOARD))
+    return {"path": path, "a": a, "b": b, "fps": found["fps"], "size": found["size"], "file": os.path.join(where, f"{r['id']}_{a:.2f}_{b:.2f}.npz"), "board": board if os.path.isfile(board) else None}
+
+
+def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | None, progress, tell):
+    """一分一分細看。每看完一分就存檔、告訴畫面。"""
+    from . import fast, learn
+    from .look import Raw
+
+    rows, seen, clicks, own = found["rallies"], {}, np.array(found["clicks"], float), {}
+    if only is None and len(rows) >= PLENTY and learn.possible():
+        try:
+            own = _practice(path, folder, found, models, progress("learn"))
+        except Broken:
+            raise
+        except Exception:  # noqa: BLE001 — 練習不成，就用原來的
+            traceback.print_exc()
+            own = {"say": "練習的時候程式出錯，用原來的模型"}
+    progress, mine = progress("look"), own.get("file")
+    where, before = os.path.join(folder, "look"), os.path.join(folder, OWN)
+    _keep(where, json.dumps([LOOK, models, *([fast.mark(mine)] if mine else [])], ensure_ascii=False))
     todo, files = [r for i, r in enumerate(rows, 1) if only is None or i in only or r.get("looked")], []
 
     def job(r: dict) -> dict:
-        a, b = r["window"]
-        files.append(os.path.join(where, f"{r['id']}_{a:.2f}_{b:.2f}.npz"))
-        return {} if os.path.isfile(files[-1]) else {len(files) - 1: {"path": path, "a": a, "b": b, "fps": found["fps"], "size": found["size"], "file": files[-1], "board": board if os.path.isfile(board) else None}}
+        j = _job(path, folder, found, r, where)
+        files.append(j["file"])
+        old = os.path.join(before, os.path.basename(j["file"]))  # 練習之前就看過的：換了權重只要重新找球，沒換就直接用
+        old = old if own and os.path.isfile(old) else None
+        if old and not mine and not os.path.isfile(files[-1]):
+            shutil.copy(old, files[-1])
+        return {} if os.path.isfile(files[-1]) else {len(files) - 1: {**j, "own": mine, "old": old}}
 
     jobs = {}
     for r in todo:
@@ -310,7 +380,7 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
         _settle(rows, seen, lag, clicks)
         _fill(rows, seen)
         found["about"]["measured"] = {"聲音比畫面晚": "聽不出來，沒有用聲音" if lag is None else f"{lag:.2f} 秒", "鏡頭": f"{len(stand.spots)} 個位置",
-                                      "看畫面用": "、".join(sorted({w.raw.by for w in seen.values() if w.raw.by})) or "沒有記錄"}
+                                      "看畫面用": "、".join(sorted({w.raw.by for w in seen.values() if w.raw.by})) or "沒有記錄", **({"認球先練習": own["say"]} if own else {})}
         tell()
 
 
@@ -382,5 +452,5 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
         note({"found": 1})
 
     if models and not all(r.get("looked") for r in found["rallies"]):
-        _look(path, folder, found, models, only, progress("look"), saved)
+        _look(path, folder, found, models, only, progress, saved)
     return found

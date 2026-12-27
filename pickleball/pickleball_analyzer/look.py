@@ -16,7 +16,7 @@ import subprocess
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -248,14 +248,25 @@ class Balls:
             self._give()
 
 
+class _Known:
+    """已經知道鏡頭在哪裡：和 follow.Follower 一樣給 Balls 用。"""
+
+    def __init__(self, th: np.ndarray):
+        self.th, self.keys, self._soft = [q if np.isfinite(q[0]) else None for q in th], [], []
+
+    def settled(self, key: int) -> bool:
+        return True
+
+
 class Looker:
     """模型只載入一次，一分一分看。"""
 
-    def __init__(self, dev: str | None = None):
+    def __init__(self, dev: str | None = None, own: str | None = None):
+        """own：用這一場自己練過的認球權重（learn.py），不用原來的。"""
         from . import eye
 
-        self.dev = dev or eye.device()
-        self.eye, self.people, self.library = eye.Eye(dev=self.dev), People(self.dev), follow.Library()
+        self.dev, self.own = dev or eye.device(), own
+        self.eye, self.people, self.library = eye.Eye(own, self.dev), People(self.dev), follow.Library()
         quick = bool(self.eye.quick and self.people.quick)
         self.by = eye.named(self.dev, quick)
         self.hands = max(os.cpu_count() or 1, 2) if quick else 0  # 幾個執行緒一起跑網路
@@ -266,6 +277,26 @@ class Looker:
     def _crowd(self, n: int, big: np.ndarray, th: np.ndarray, size) -> np.ndarray:
         q = self.people(big, th, size)
         return np.column_stack([np.full(len(q), n), q])
+
+    def again(self, old: Raw, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None) -> Raw:
+        """看過的一分只重新找球（換了認球的權重）；鏡頭、球員照用。"""
+        pool, n = ThreadPoolExecutor(self.hands or 1), 0
+        eye = Helper(self._balls, 3 + self.hands, pool)
+        near = Balls(_Known(old.th), eye, BATCH.get(self.dev, 4))
+        try:
+            for n, (at, big) in enumerate(frames(path, a, b, max(1, round(fps / 30)), shape), 1):
+                if n > len(old.t):
+                    break
+                near.cam.keys.append(n - 1)
+                near.feed(cv2.resize(big, old.size, interpolation=cv2.INTER_AREA) if big.shape[1] != old.size[0] else big)
+                if tell and n % 15 == 0:
+                    tell((at - a) / max(b - a, 0.1))
+            near.end()
+            if n < len(old.t):
+                raise ValueError("影片和上次看的時候不一樣長")
+            return replace(old, ball=np.vstack([np.zeros((0, 4)), *(q for r in eye.results() for q in r)]).astype(np.float32), by=self.by)
+        finally:
+            pool.shutdown(cancel_futures=True)
 
     def __call__(self, path: str, a: float, b: float, fps: float, shape: tuple[int, int], tell=None, board: str | None = None) -> Raw:
         """a–b：影片的第幾秒。fps、shape：影片的幀率和大小。board：計分板平常的樣子（board.Face 的檔案），用來認出重播。"""

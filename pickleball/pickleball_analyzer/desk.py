@@ -27,7 +27,7 @@ from .fetch import is_link, video_id
 from .serve import MARK, VIDEO_TYPES, WEB, Handler, Server, _reason, _stop
 from .stamp import code
 
-STAGES = {"download": "下載影片", "cut": "切出每一分", "look": "細看每一分"}
+STAGES = {"download": "下載影片", "cut": "切出每一分", "learn": "練習認這一場的球（練好才填每一拍）", "look": "細看每一分"}
 FILES = {"video", "desk.js", "mark.js", "mark.css", "icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2"}
 
 

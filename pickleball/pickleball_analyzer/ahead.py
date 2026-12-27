@@ -92,16 +92,23 @@ class Ahead:
 
 
 # ---------------------------------------------------------------- 另一個行程
+def view(looker, path: str, a: float, b: float, fps: float, size: tuple, tell, board: str | None, old: str | None):
+    """old：以前看的（存檔）：只重新找球。"""
+    from .look import Raw
+
+    return looker.again(Raw.load(old), path, a, b, fps, size, tell) if old else looker(path, a, b, fps, size, tell, board)
+
+
 def watch(looker, *what):
     """看一分 → (看到的, 之後要用的 Looker)。顯卡算到一半不行了（記憶體不夠、驅動程式出錯）就改用處理器：慢，但看得完。"""
     try:
-        return looker(*what), looker
+        return view(looker, *what), looker
     except Exception:  # noqa: BLE001
         if getattr(looker, "dev", "cpu") == "cpu":
             raise
         traceback.print_exc()
-        slow = type(looker)("cpu")
-        return slow(*what), slow  # 處理器也出錯：不是顯卡的問題，下一分還是用顯卡
+        slow = type(looker)("cpu", looker.own)
+        return view(slow, *what), slow  # 處理器也出錯：不是顯卡的問題，下一分還是用顯卡
 
 
 def main(name: str):
@@ -119,8 +126,8 @@ def main(name: str):
     while True:
         j = jobs.get()
         try:
-            looker = looker or getattr(importlib.import_module(module), cls)()
-            raw, looker = watch(looker, j["path"], j["a"], j["b"], j["fps"], tuple(j["size"]), lambda x: say(n=j["n"], f=round(min(max(float(x), 0.0), 1.0), 4)), j.get("board"))
+            looker = looker or getattr(importlib.import_module(module), cls)(None, j.get("own"))
+            raw, looker = watch(looker, j["path"], j["a"], j["b"], j["fps"], tuple(j["size"]), lambda x: say(n=j["n"], f=round(min(max(float(x), 0.0), 1.0), 4)), j.get("board"), j.get("old"))
             raw.save(j["file"])
             say(n=j["n"])
         except Exception as e:  # noqa: BLE001 — 一分看不成，不能讓整場停下來

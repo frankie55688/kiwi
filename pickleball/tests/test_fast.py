@@ -38,7 +38,10 @@ def ball(tmp_path_factory):
     pytest.importorskip("onnxruntime")
     torch.manual_seed(3)
     path = str(tmp_path_factory.mktemp("net") / eye.NAME)
-    np.savez(path, **{k: v.numpy() for k, v in eye._net().state_dict().items()})
+    w = {k: v.numpy() for k, v in eye._net().state_dict().items()}
+    r = np.random.default_rng(3)
+    w = {k: v + r.normal(0, 0.1, v.shape).astype(np.float32) if k.endswith(".1.bias") else v for k, v in w.items()}  # 內容一樣的，轉檔會合成一份
+    np.savez(path, **w)
     fast.convert(path)
     return path
 
@@ -67,3 +70,20 @@ def test_a_converted_file_of_other_weights_is_not_used(ball, tmp_path):
         g.write(b"broken")
     assert fast.load(other) is None and eye.Eye(other, "cpu").quick is None  # 壞了：用 PyTorch
     assert os.path.isfile(other)
+
+
+def test_new_weights_go_into_the_model_file(ball, tmp_path):
+    """不用 PyTorch 也能把練好的權重放進模型檔：答案要和 PyTorch 用新權重算的一樣。"""
+    with np.load(ball) as d:
+        r = np.random.default_rng(2)
+        new = {k: (d[k] * r.uniform(0.7, 1.3, d[k].shape) + (0.1 if "running_var" in k else 0)).astype(np.float32) if d[k].dtype.kind == "f" else d[k] for k in d.files}
+    path = str(tmp_path / eye.NAME)
+    fast.refit(fast.onnx_of(ball), new, path)
+    x = r.normal(0, 0.3, (1, 9, 64, 96)).astype(np.float32)
+    want = eye.Eye(path, "cpu", plain=True)
+    with want.torch.inference_mode():
+        y = want.net(want.torch.from_numpy(x)).numpy()
+    assert np.abs(fast.load(path)(x) - y).max() < 1e-4 < np.abs(fast.load(ball)(x) - y).max()
+    del new["l2.weight"]
+    with pytest.raises((KeyError, ValueError)):
+        fast.refit(fast.onnx_of(ball), new, str(tmp_path / "bad.npz"))
