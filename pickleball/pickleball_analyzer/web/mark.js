@@ -57,7 +57,7 @@ function worst(r) { // 這一分最沒把握的那一格
 const wanted = r => filter === 'check' ? worst(r) !== '' : filter === 'left' ? r.state === '' : filter === 'sample' ? !!(D.sheet.sample && D.sheet.sample.ids.includes(r.id)) : true
 const list = () => D.sheet.rallies.filter(r => wanted(r) || r.id === cur)
 function go(id, play = true) {
-  cur = id; act = null; typed = ''; asked = null
+  cur = id; act = null; typed = ''; asked = null; $('#toast').hidden = true // 上一分的提示不要留到這一分
   const r = R(); send([{ do: 'place', place: { id, filter, slow } }])
   draw(); start(play)
 }

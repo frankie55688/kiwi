@@ -46,6 +46,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   assert.deepEqual((await row(2)).blind, { serve: 'A', second: '後', third: '吊球', fourth: '低', fifth: '吊球', net: 7, total: 9, winner: 'B' })
   await p.waitForSelector('#rows .soft'); await keys(p, 'KeyE', 'Digit2'); await wait('鎖住之後改的另外記', async () => (await row(2)).mine.third === '抽球' && (await row(2)).blind.third === '吊球')
   await keys(p, 'Enter'); await wait('第 4 分', async () => /第 4 回合/.test(await text('#which')))
+  assert.ok(await p.locator('#toast').isHidden(), '上一分的提示不留到下一分')
   await keys(p, 'Delete'); await wait('不是一分', async () => (await row(3)).state === 'skip'); await keys(p, 'Delete'); await wait('改回來', async () => (await row(3)).state === '')
   await keys(p, 'KeyG'); await wait('新的一局', async () => (await row(3)).n.join() === '2,1')
   await p.locator('#blind').click(); await wait('不隱藏', async () => !(await sheet()).blind)

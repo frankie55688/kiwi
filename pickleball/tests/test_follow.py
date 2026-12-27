@@ -133,3 +133,23 @@ def test_a_court_that_only_matches_lengthwise_is_noticed_and_put_right(monkeypat
     clear = [k for k in range(24) if k != hidden]
     assert max(off(th[k], k) for k in clear) < 2.5 and support[clear].min() > 0.7
     assert hidden is None or off(th[hidden], hidden) < 12 and support[hidden] == 0  # 沿用隔壁那一張的，而且記著不可靠
+
+
+def test_a_new_answer_is_not_mistaken_for_a_moving_camera(monkeypatch):
+    """追到一半換成另一個校正（鏡頭變形不一樣）：那是答案變了，不是鏡頭在動。下一張從新的答案接著追，不可以照這個差距一直往前猜，越猜越歪。"""
+    r, cams = np.random.default_rng(5), [side(k) for k in range(30)]
+    monkeypatch.setattr(follow, "SURE", 1.01)  # 每 5 張都去找更好的答案
+
+    def better(self, soft, t, now):
+        if self._age != 10:
+            return now
+        th = now.th.copy()
+        th[7] += 0.04
+        return follow.lock(soft, th, follow.WIDE, 1.0)
+
+    monkeypatch.setattr(follow.Follower, "_better", better)
+    f = follow.Follower()
+    for k, c in enumerate(cams):
+        f.feed(shot(c, k, r))
+    bend = np.array([q[7] for q in f.th[8:]])
+    assert bend[2] == pytest.approx(bend[1] + 0.04) and np.ptp(bend[2:]) < 1e-9

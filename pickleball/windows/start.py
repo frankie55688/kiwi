@@ -102,15 +102,38 @@ def env() -> dict:
     return {**os.environ, "PATH": BIN + os.pathsep + os.environ.get("PATH", ""), "PYTHONPATH": APP, "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1", "PICKLEBALL_MODELS": os.path.join(APP, "models")}
 
 
+def made_by(folder: str):
+    """這一場的答案是哪一版程式、哪一個模型算的。"""
+    try:
+        with open(os.path.join(folder, "found.json"), encoding="utf-8") as f:
+            about = json.load(f)["about"]
+        return about.get("code"), about.get("models")
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def samples():
-    """附的比賽（已經分析好的）：第一次放進 matches。標過的、刪掉的都不會再動。"""
+    """附的比賽（已經分析好的）：第一次放進 matches，刪掉的不會再放。以前放過的，只換上新版算好的答案，標過的不動（打開的時候會併進標記表）。
+
+    附的影片是縮小過的，在這台電腦重算會比較不準，所以不能只叫人按「重新分析」。"""
     src = os.path.join(APP, "samples")
     for name in sorted(os.listdir(src)) if os.path.isdir(src) else []:
-        to = os.path.join(MATCHES, name)
-        if os.path.exists(to) or os.path.exists(os.path.join(MATCHES, "已刪除", name)):
+        new, to = os.path.join(src, name), os.path.join(MATCHES, name)
+        if os.path.exists(os.path.join(MATCHES, "已刪除", name)):
+            continue
+        if os.path.exists(to):
+            try:
+                if made_by(new) and made_by(new) != made_by(to):
+                    shutil.rmtree(os.path.join(to, "look"), ignore_errors=True)
+                    if os.path.isdir(os.path.join(new, "look")):
+                        shutil.copytree(os.path.join(new, "look"), os.path.join(to, "look"), copy_function=shutil.copyfile, dirs_exist_ok=True)
+                    shutil.copyfile(os.path.join(new, "found.json"), os.path.join(to, "found.json.part"))
+                    os.replace(os.path.join(to, "found.json.part"), os.path.join(to, "found.json"))  # 最後才換：中間斷掉，下次會再來一次
+            except OSError as e:
+                say(f"  附的比賽還沒有換成新版的答案（{e}）。先用原本的，下次打開會再試。")
             continue
         shutil.rmtree(to + ".part", ignore_errors=True)
-        shutil.copytree(os.path.join(src, name), to + ".part", copy_function=shutil.copyfile)
+        shutil.copytree(new, to + ".part", copy_function=shutil.copyfile)
         os.replace(to + ".part", to)
 
 

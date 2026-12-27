@@ -15,6 +15,7 @@ if shutil.which("ffmpeg") is None:
 
 from broadcast import make  # noqa: E402
 
+from pickleball_analyzer import marks  # noqa: E402
 from pickleball_analyzer.desk import Desk, Page  # noqa: E402
 from pickleball_analyzer.serve import Server  # noqa: E402
 
@@ -132,6 +133,27 @@ def test_from_a_video_file_to_a_marked_table(made):
     c.post(f"/api/m/{i}/delete")  # 不真的刪：搬走
     assert c.get("/api/matches") == {"matches": []} and (d / "matches" / "已刪除" / i / "marks.json").exists()
     c.close()
+
+
+def test_new_answers_from_an_update_are_merged(tmp_path):
+    """新版換掉 found.json（附的那一場就是這樣更新的）：打開的時候併進標記表，自己標過的還在，舊的答案另外存著。"""
+    cell, about = lambda v: {"v": v, "c": "高"}, lambda c: {"version": "1", "code": c, "models": {}, "video": {"name": "v.mp4", "bytes": 1}}
+    rally = lambda total: {"id": "r1", "auto": {"start": cell(1.0), "end": cell(9.0), "total": cell(total)}, "shots": [], "looked": True}
+    d = tmp_path / "m1"
+    d.mkdir()
+    sheet = marks.refresh(marks.fresh(), [rally(7)], about("舊"), {})
+    sheet["rallies"][0]["mine"] = {"third": "抽球"}
+    marks.save(str(d / "marks.json"), sheet)
+    (d / "match.json").write_text(json.dumps({"id": "m1", "title": "附的", "source": "", "state": "done"}))
+    write = lambda total, c: (d / "found.json").write_text(json.dumps({"about": about(c), "rallies": [rally(total)], "teams": {}, "note": ["提醒"], "length": 10.0, "fps": 60.0}))
+    write(8, "新")
+    desk = Desk(str(tmp_path))
+    got, m = desk.sheet(desk.matches["m1"]), desk.matches["m1"]
+    r = got["rallies"][0]
+    assert r["auto"]["total"]["v"] == 8 and r["mine"] == {"third": "抽球"} and got["older"][0]["auto"]["r1"]["total"]["v"] == 7 and m.note == ["提醒"]
+    assert json.loads((d / "marks.json").read_text())["about"]["code"] == "新"
+    write(9, "新")  # 同一版：不重併
+    assert Desk(str(tmp_path)).sheet(m)["rallies"][0]["auto"]["total"]["v"] == 8
 
 
 def test_upload_and_safety(made):

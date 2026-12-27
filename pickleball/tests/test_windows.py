@@ -98,7 +98,7 @@ def test_a_half_finished_installation_goes_on(pc):
     assert pc.s.main() == 0 and len([a for a in pc.calls if a[0] == "venv"]) == 1  # Python 已經裝好，不重來
 
 
-def test_an_update_never_touches_the_marks(pc):
+def test_an_update_never_touches_the_marks(pc, capsys):
     src = os.path.join(pc.s.APP, "samples", "s1")
     os.makedirs(src)
     with open(os.path.join(src, "marks.json"), "w") as f:
@@ -110,6 +110,29 @@ def test_an_update_never_touches_the_marks(pc):
         f.write("我改的")
     pc.s.main()
     assert open(mine).read() == "我改的"
+
+    def write(folder, by, look):  # 新版重算過的答案、細看的紀錄
+        os.makedirs(os.path.join(folder, "look"), exist_ok=True)
+        for name, v in (("found.json", json.dumps({"about": {"code": by, "models": {}}, "rallies": []})), (os.path.join("look", look), "x")):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write(v)
+    my, answers = os.path.dirname(mine), lambda d: json.load(open(os.path.join(d, "found.json")))["about"]["code"]
+    write(my, "舊", "old.npz")
+    write(src, "新", "new.npz")
+    pc.s.main()
+    assert answers(my) == "新" and os.listdir(os.path.join(my, "look")) == ["new.npz"] and open(mine).read() == "我改的"  # 答案換新的，標過的還在
+    write(src, "更新", "newer.npz")
+    copy, shutil.copyfile = shutil.copyfile, lambda *a, **k: (_ for _ in ()).throw(PermissionError("被別的程式佔住"))
+    try:
+        assert pc.s.main() == 0 and answers(my) == "新" and "下次打開會再試" in capsys.readouterr().out  # 換不成也打得開
+    finally:
+        shutil.copyfile = copy
+    pc.s.main()
+    assert answers(my) == "更新"
+    write(my, "更新", "again.npz")
+    n = len(os.listdir(os.path.join(my, "look")))
+    pc.s.main()
+    assert n == len(os.listdir(os.path.join(my, "look")))  # 同一版：不動
     os.makedirs(os.path.join(pc.s.MATCHES, "已刪除"))
     os.rename(os.path.join(pc.s.MATCHES, "s1"), os.path.join(pc.s.MATCHES, "已刪除", "s1"))
     pc.s.main()
@@ -138,6 +161,10 @@ def test_the_package(tmp_path, monkeypatch):
     (match / "match.json").write_text(json.dumps({"id": "0101-000000-abcd", "title": "範例", "source": "/home/me/s.mp4", "file": str(tmp_path / "s.mp4"), "state": "done"}))
     (match / "marks.json").write_text(json.dumps({"rallies": [{"id": "r1", "mine": {"serve": "B"}}]}))
     p.pack(str(tmp_path / "w.zip"), str(models), [(str(match), None, "https://example.com/v")])
+    old = json.loads((match / "found.json").read_text())
+    (match / "found.json").write_text(json.dumps({**old, "about": {**old["about"], "code": "舊版"}}))
+    with pytest.raises(SystemExit):  # 附的答案一定要是同一版程式算的
+        p.pack(str(tmp_path / "x.zip"), str(models), [(str(match), None, None)])
     z = zipfile.ZipFile(tmp_path / "w.zip")
     get = lambda n: z.read(f"{p.TOP}/{n}")
     names = {n.split("/", 1)[1] for n in z.namelist()}

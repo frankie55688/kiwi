@@ -144,6 +144,7 @@ class Follower:
         self.keys: list[int] = []  # 看過的是哪幾張
         self._takes, self._age, self._last, self._soft, self._held = -1, 0, None, [], 0
         self._weak: list = []  # 線對得不夠多的那幾張：找到更好的答案，再回頭改
+        self._since = 0  # 從第幾張開始是一張接一張追過來的；中途換成別的答案，就從那一張重新算起
 
     def feed(self, frame: np.ndarray, look: bool = True):
         t, i = tiny(frame), len(self.th)
@@ -166,7 +167,7 @@ class Follower:
         if self._age and old and old[-1] == self.keys[-1]:
             was = self.th[old[-1]]
             guess = was
-            if len(old) == 2 and np.abs(was - self.th[old[0]])[:4].max() < 0.08:  # 照剛才轉動的速度往前猜
+            if len(old) == 2 and old[0] >= self._since and np.abs(was - self.th[old[0]])[:4].max() < 0.08:  # 照剛才轉動的速度往前猜；剛換過答案的不算，那不是鏡頭在動（連變形和位置都會越猜越遠）
                 guess = was + (was - self.th[old[0]]) * (i - old[1]) / (old[1] - old[0])
             for start, reach in ((guess, (0.012, 0.004)), (was, WIDE)):
                 got = lock(soft, start, reach)
@@ -174,8 +175,8 @@ class Follower:
                     break
             if fine:
                 self._held = 0
-                if got.score < SURE and self._age % 5 == 0:
-                    got = self._better(soft, t, got)
+                if got.score < SURE and self._age % 5 == 0 and (best := self._better(soft, t, got)) is not got:
+                    got, self._since = best, i
                 if got.score < SURE:
                     self._weak = [*self._weak[-90:], (i, _pack(soft))]
                 elif self._weak:
@@ -192,6 +193,7 @@ class Follower:
             if got is None:
                 self._soft = [*self._soft[-30:], (i, _pack(soft))]
             else:
+                self._since = i
                 self._back(got.th)
                 if got.score < SURE:
                     self._weak.append((i, _pack(soft)))

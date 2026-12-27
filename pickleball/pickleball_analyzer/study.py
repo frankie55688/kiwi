@@ -30,7 +30,7 @@ from .marks import UNSURE
 from .stamp import code
 
 STAGES = ("cut", "look")  # 目前做到哪些階段；多一個階段，舊的結果就會重算
-LOOK = 3  # 細看畫面的做法改了就加一：以前存的要重看
+LOOK = 4  # 細看畫面的做法改了就加一：以前存的要重看
 SHARP = 1000  # 畫面的高度不到這麼多：提醒畫質會影響答案
 BOARD = "board.npz"  # 這一場的計分板平常長什麼樣子（board.Face）
 ROOM = 2.0  # 細看之後，播放時前後各留幾秒

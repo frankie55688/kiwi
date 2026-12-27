@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from pickleball_analyzer import __version__, marks  # noqa: E402
+from pickleball_analyzer.stamp import code  # noqa: E402
 
 UV = "0.14.0"
 TOP = "匹克球標記工具"
@@ -52,6 +53,8 @@ def sample(folder: str, video: str | None, source: str | None) -> tuple[dict[str
     """一場已經分析好的比賽 → (要寫的檔, 要照抄的檔)。標記表重新做一份乾淨的，只有軟體的答案。"""
     load = lambda name: json.load(open(os.path.join(folder, name), encoding="utf-8"))
     m, found = load("match.json"), load("found.json")
+    if found["about"].get("code", code()) != code():
+        raise SystemExit("附的比賽不是用這一版程式算的，先重算再打包。")
     video = video or (m["file"] if os.path.isabs(m["file"]) else os.path.join(folder, m["file"]))
     to, name = f"app/samples/{m['id']}/", "video" + os.path.splitext(video)[1].lower()
     m.update(file=name, source=source or m["title"], state="done", message="", tuned=True)  # 附的是拿來調整程式的那一場
