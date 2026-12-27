@@ -57,8 +57,8 @@ function worst(r) { // 這一分最沒把握的那一格
 const wanted = r => filter === 'check' ? worst(r) !== '' : filter === 'left' ? r.state === '' : filter === 'sample' ? !!(D.sheet.sample && D.sheet.sample.ids.includes(r.id)) : true
 const list = () => D.sheet.rallies.filter(r => wanted(r) || r.id === cur)
 function go(id, play = true) {
-  cur = id; act = null; typed = ''; asked = null; $('#toast').hidden = true // 上一分的提示不要留到這一分
-  const r = R(); send([{ do: 'place', place: { id, filter, slow } }])
+  cur = id; act = null; typed = ''; $('#toast').hidden = true // 上一分的提示不要留到這一分
+  const r = R(); asked = r.state === 'done' ? id : null; send([{ do: 'place', place: { id, filter, slow } }])
   draw(); start(play)
 }
 function step(d) {
@@ -153,6 +153,9 @@ function done() {
   if (r.hidden) {
     const miss = Object.keys(F).filter(f => r.own[f] == null)
     if (miss.length) { act = miss[0]; draw(); return say(`還有 ${miss.length} 格沒填：${miss.map(f => F[f][0]).join('、')}。看不出來就選「無法判斷」`) }
+  }
+  if (r.clash.length && asked !== r.id) { asked = r.id; return say(`${r.clash[0]}。沒有標錯的話，再按一次 Enter ${r.hidden ? '就鎖住' : '到下一分'}`) } // 按錯鍵的時候，不會一下子就跳過去
+  if (r.hidden) {
     return send([{ do: 'state', id: r.id, state: 'done' }], () => say('標完了，這一分的答案已經鎖住。現在顯示軟體的答案，再按一次 Enter 到下一分'))
   }
   const l = list(), i = l.findIndex(q => q.id === cur), next = l[i + 1]

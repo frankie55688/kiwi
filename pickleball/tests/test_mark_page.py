@@ -20,7 +20,7 @@ def test_everything_with_the_keyboard(tmp_path):
     d.mkdir(parents=True)
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=10:duration=100", "-c:v", "libvpx", "-g", "10", "-b:v", "300k", "-deadline", "realtime", str(d / "video.webm")], check=True)  # 測試用的瀏覽器放不出 H.264
     (d / "match.json").write_text(json.dumps({"id": "t1", "title": "測試", "source": "video.webm", "file": "video.webm", "state": "done", "fps": 10.0, "length": 100.0}), encoding="utf-8")
-    s = marks.refresh(marks.fresh(), [{**rally(k), "looked": True} for k in range(4)], {"version": "t"}, {})
+    s = marks.refresh(marks.fresh(), [{**rally(k, *who), "looked": True} for k, who in enumerate(("AA", "AA", "AB", "BB"))], {"version": "t"}, {})
     marks.save(str(d / "marks.json"), s)
     c = Client(tmp_path / "matches")
     got = subprocess.run(["node", str(HERE / "mark_page.js"), f"http://127.0.0.1:{c.port}", "t1"], capture_output=True, encoding="utf-8", timeout=120)

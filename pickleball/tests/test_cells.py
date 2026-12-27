@@ -248,7 +248,13 @@ def test_a_clip_that_ends_in_the_middle_of_a_rally():
     got, shots = cells.fill(r, plays, ("near", 9.0), s)
     assert got["total"]["v"] == UNSURE and "打完之前就結束了" in got["total"]["why"] and "6 拍" in got["total"]["why"], got["total"]
     assert got["net"]["v"] not in ("沒到", "無") and got["third"]["v"] != EMPTY and len(shots) == 6 and got["end"]["c"] == "低"
-    assert cells.fill({**r, "edge": [False, False]}, plays, ("near", 9.0), s)[0]["total"]["v"] == 6  # 不是影片的結尾：照看到的算
+    got = cells.fill({**r, "edge": [False, False]}, plays, ("near", 9.0), s)[0]["total"]  # 不是影片的結尾：照看到的算，但是沒有計分板可以核對，不能說很有把握
+    assert got["v"] == 6 and got["c"] != "高" and "計分板" in got["why"]
+    for p in plays:
+        p.over = s.t[-1] - 2.3
+    got = cells.fill(r, plays, ("near", 9.0), s)[0]  # 影片結束之前就跟丟了，計分板也還沒變：可能還在打
+    assert got["total"]["v"] == UNSURE and "打完了沒有" in got["total"]["why"] and "6 拍" in got["total"]["why"] and got["net"]["v"] != "沒到"
+    assert cells.fill({**r, "auto": {**r["auto"], "winner": cells.cell("A", "高")}}, plays, ("near", 9.0), s)[0]["total"]["v"] == 6  # 計分板變了，就是打完了
 
 
 def test_a_clip_that_starts_in_the_middle_of_a_rally():

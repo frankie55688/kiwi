@@ -273,7 +273,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     board = {f: r["auto"].get(f, {}).get("v") for f in ("serve", "winner")}
     where = {} if end[0] is None else {"A": end[0], "B": other_side(end[0])}
     team = {v: k for k, v in where.items()}
-    serve, winner = where.get(board["serve"]), where.get(board["winner"])
+    serve, winner, told = where.get(board["serve"]), where.get(board["winner"]), board["winner"] in ("A", "B")
     p, later = parts(plays, serve)
     if p is None:
         note = remark(p, 0, "", scene)
@@ -290,6 +290,8 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
             doubt.append((2.0, f"照球路看是{_team(team, p.winner)}得分，和計分板不一樣，可能少算或多算一拍"))
     elif winner and not p.winner:
         doubt.append((0.6, "最後一球落在線邊，分不出界內界外，沒辦法和得分隊核對" if p.reason == "line" else "看不出最後一球落在哪裡，沒辦法和得分隊核對"))
+    elif not told and not p.winner:
+        doubt.append((1.0, "看不出最後一球落在哪裡，也沒有計分板可以核對"))
     if p.touch and not later:
         doubt.append((1.0, "最後一球落地之後跟丟了，旁邊就有人，可能有人碰到（那就要多一拍）"))
     lost, before = missing(p, serve)
@@ -353,10 +355,10 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     out["start"] = cell(shots[0]["t"], "高" if not lost else "低" if lost > 1 else "中", before if lost else "")
     out["end"] = cell(round(p.over, 2), "高" if p.winner else "中", "" if p.winner else "看不出死球的那一刻")
     (head, tail), (began, broke) = r.get("edge") or (False, False), (broken(p, lost, scene)[0], broken(later or p, 0, scene)[1])
-    began, broke = began and head, broke and tail  # 影片只拍到半分
-    if broke or later:
-        why = "影片在這一分打完之前就結束了" if broke else f"第 {total} 拍之後有一段看不到球，後面又還在打"
-        out["total"] = cell(UNSURE, "低", f"{why}，到那時候已經打了 {total} 拍" if broke else f"{why}，不知道中間打了幾拍")
+    began, broke, open_ = began and head, broke and tail, tail and not told and (later or p).winner is None  # 影片只拍到半分；影片結束之前跟丟了，計分板也還沒變
+    if broke or later or open_:
+        why = "影片在這一分打完之前就結束了" if broke else f"第 {total} 拍之後有一段看不到球，後面又還在打" if later else "影片到這裡為止，看不出這一分打完了沒有"
+        out["total"] = cell(UNSURE, "低", f"{why}，不知道中間打了幾拍" if later and not broke else f"{why}，到那時候看到 {total} 拍")
         out["end"] = cell(round((later or p).over, 2), "低", why)
         for f, v in (("net", "沒到"), ("third", EMPTY), ("fourth", "結束"), ("fifth", "無"), ("net", "無")):  # 後面還會不會有，不知道
             if out.get(f, {}).get("v") == v:
