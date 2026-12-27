@@ -439,12 +439,13 @@ def stroke(p: Play, k: int, scene, dinks: bool) -> dict:
         d, sd, gap = stand(scene, p.shots[k]["player"], at)
         near = 0.5 * (1 + math.erf((NEAR_NET - d) / (sd * math.sqrt(2)))) if gap <= LOOK_S else 0.5
     chance = {"抽球": (1 - lob) * drive, "吊球": (1 - lob) * (1 - drive) * (1 - near), "其他": lob + (1 - lob) * (1 - drive) * near}
-    v = max(chance, key=chance.get)
-    c, how = chance[v], f"時速約 {got['kmh']:.0f} 公里、最高約 {got['apex'] * FT:.1f} 公尺"
-    few = p.raw.flights[i].n_obs < 4 or k in p.blind
+    v, second = sorted(chance, key=chance.get)[:0:-1]
+    c, few = chance[v], p.raw.flights[i].n_obs < 4 or k in p.blind
+    a, b = (("挑高球" if lob > near else "網前的丁克") if q == "其他" else q for q in (v, second))
     if c < 0.6:
-        return cell(UNSURE, "低", ("球速和弧線剛好在吊球和抽球中間" if 0.25 < drive < 0.75 else "剛好站在離非截擊區線 1 公尺的地方，分不出是吊球還是網前的丁克") + f"（{how}）")
-    return cell(v, "高" if c >= 0.88 and not few else "中" if c >= 0.75 else "低", (how + ("，飛行中有一段看不到" if few else "，不是很明顯")) if c < 0.88 or few else "")
+        return cell(UNSURE, "低", "剛好站在離非截擊區線 1 公尺的地方，分不出是吊球還是網前的丁克" if {a, b} == {"吊球", "網前的丁克"} else f"球速和弧線剛好在{a}和{b}中間")
+    why = "；".join(w for w, q in (("球飛的時候有一段看不到", few), (f"不是很明顯，也有點像{b}", c < 0.88)) if q)
+    return cell(v, "高" if c >= 0.88 and not few else "中" if c >= 0.75 else "低", why)
 
 
 # ---------------------------------------------------------------- 第四拍：碰到球的那一刻
@@ -518,14 +519,13 @@ def contact(p: Play, k: int, scene) -> dict:
     chance = {"落地": short, "高": (1 - short) * high * (1 - held), "低": (1 - short) * (1 - high) * (1 - held),
               "高擋": (1 - short) * high * held, "低擋": (1 - short) * (1 - high) * held}
     v_, c = max(chance.items(), key=lambda q: q[1])
-    gap, pace = (z - waist[0]) * FT * 100, max(v * KMH, 0.0)
     if c < 0.7:
-        why = [w for w, q in (("碰球的高度和腰幾乎一樣" if abs(gap) < 2 else f"碰球的高度和腰只差約 {abs(gap):.0f} 公分", high), (f"球拍只有輕輕動（時速約 {pace:.0f} 公里），分不出是擋還是揮", held),
+        why = [w for w, q in (("碰球的高度和腰差不多", high), ("球拍只有輕輕動，分不出是擋還是揮", held),
                               ("球幾乎貼著地面，分不出是不是先落地了", short)) if 0.15 < q < 0.85]
         return cell(UNSURE, "低", "；".join(why) or "分不清楚")
     air = v_ != "落地"
-    why = "；".join(w for w, q in ((late, hidden), ("球幾乎一落地就被打到", not air and c < 0.95), (f"碰球點只比腰{'高' if gap > 0 else '低'}約 {abs(gap):.0f} 公分", air and max(high, 1 - high) < 0.97),
-                                 ("球拍幾乎沒動", "擋" in v_), (f"碰到球時球拍的時速約 {pace:.0f} 公里，也可能算{'有揮拍' if '擋' in v_ else '擋'}", air and 0.04 < held < 0.96)) if q)
+    why = "；".join(w for w, q in ((late, hidden), ("球幾乎一落地就被打到", not air and c < 0.95), (f"碰球點只比腰{'高' if z > waist[0] else '低'}一點點", air and max(high, 1 - high) < 0.97),
+                                 ("球拍幾乎沒動", "擋" in v_), (f"球拍動得不快，也可能算{'有揮拍' if '擋' in v_ else '擋'}", air and 0.04 < held < 0.96)) if q)
     level = "高" if c >= 0.95 and not hidden and "擋" not in v_ else "中" if c >= 0.85 else "低"
     return cell(v_, level, "" if level == "高" else why)
 

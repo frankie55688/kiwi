@@ -299,7 +299,7 @@ def shot(back, mph, up, z=2.0, stop=None):
 @pytest.mark.parametrize("back, mph, up, want", [
     (22, 52, 10, "抽球"), (22, 25, 27, "吊球"), (22, 40, 52, "其他"),  # 從底線：抽、吊、挑高
     (5, 28, 12, "抽球"), (9, 15, 30, "吊球"),  # 在網前，28 mph 就是攻擊；15 mph 是軟球
-    (22, 42, 15, UNSURE),  # 不快不慢：不硬猜
+    (22, 42, 15, UNSURE), (22, 31, 34, UNSURE),  # 不快不慢、又高又深但不到挑高球：不硬猜
 ])
 def test_the_kind_of_a_shot_comes_from_its_path(back, mph, up, want):
     e, f = shot(back, mph, up)
@@ -307,6 +307,8 @@ def test_the_kind_of_a_shot_comes_from_its_path(back, mph, up, want):
     p.raw = RallyTrack(1.0, f.t1, [e, Event("bounce", f.t1, f.pos(f.t1), side="far")], [f], 0.5)
     got = cells.stroke(p, 0, s, False)
     assert got["v"] == want and (got["c"] == "高" or got["why"]), (got, cells.flatness(e, f))
+    if want == UNSURE:
+        assert ("挑高球" if up > 30 else "抽球") in got["why"] and "吊球" in got["why"] and not any(c.isdigit() for c in got["why"])  # 說得出在哪兩種中間；不寫球速
 
 
 def test_a_netted_shot_is_judged_by_its_path_too():
@@ -370,6 +372,7 @@ def test_how_the_fourth_shot_meets_the_ball(kw, want):
     p, s = volley(**kw)
     got = cells.contact(p, 3, s)
     assert (got["v"], got["c"]) == want and (got["c"] == "高" or got["why"]), got
+    assert not any(c.isdigit() for c in got.get("why", ""))  # 跟同一個人的腰比，不換算成公分
 
 
 def test_the_waist_is_measured_on_the_same_person():
