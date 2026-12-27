@@ -4,6 +4,7 @@
          重新分析時，舊的那一份收進 older，不刪。
   blind  「隱藏軟體答案」時自己先標的。按下「標完」就鎖住，不能再改。做信度只用這一份。
   mine   看得到軟體答案的時候，自己改的。
+  標完之前就在畫面上看過軟體答案的那幾分記成 peeked：不算「隱藏」，不能拿來做信度。
 
 最後採用的答案：mine → blind → 照規則推得出來的（自己改了總拍數，例如只有 4 拍，第五拍就一定是「無」）→ auto。
 每改一次就在 marks.log.jsonl 多寫一行，只加不改。
@@ -12,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import random
 import time
 
 UNSURE = "無法判斷"
@@ -144,6 +144,19 @@ def clashes(r: dict) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------- 有沒有先看過軟體的答案
+def peeked(r: dict) -> bool:
+    """標完之前，這一分的軟體答案是不是已經在畫面上看過了。"""
+    return bool(r.get("peeked") or (not r.get("locked") and (r.get("seen") or any(f in r["mine"] for f in JUDGED))))
+
+
+def _peek(sheet: dict, i: str | None):
+    """第 i 分現在就在畫面上：看得到軟體的答案就記下來。"""
+    r = next((q for q in sheet["rallies"] if q["id"] == i), None)
+    if r is not None and not sheet["blind"] and not r.get("locked") and any(f in r["auto"] for f in JUDGED):
+        r["peeked"] = True
+
+
 # ---------------------------------------------------------------- 整張表
 def fresh(about: dict | None = None) -> dict:
     return {"v": 1, "about": about or {}, "teams": {}, "rallies": [], "blind": False, "place": {}, "fill": {f: True for f in JUDGED}, "sample": None, "older": []}
@@ -205,12 +218,14 @@ def order(sheet: dict) -> dict[str, str]:
 def edit(sheet: dict, op: dict) -> list:
     """照 op 改這張表，回傳要記進紀錄檔的一行 [分, 做了什麼, 原本, 改成, 方式]。不合理的就 ValueError。"""
     do = op.get("do")
-    if do == "place":  # 看到哪裡了（下次打開從這裡繼續）
-        sheet["place"] = {k: v for k, v in (op.get("place") or {}).items() if k in ("id", "filter", "slow", "hint") and isinstance(v, (str, bool, int, float))}
-        return []
-    if do == "blind":
-        sheet["blind"] = bool(op.get("on"))
-        return ["", "blind", None, sheet["blind"], ""]
+    if do in ("place", "blind"):  # 換到另一分、打開或關掉隱藏：換之前和換之後，畫面上的是哪一分
+        _peek(sheet, sheet["place"].get("id"))
+        if do == "place":  # 看到哪裡了（下次打開從這裡繼續）
+            sheet["place"] = {k: v for k, v in (op.get("place") or {}).items() if k in ("id", "filter", "slow", "hint") and isinstance(v, (str, bool, int, float))}
+        else:
+            sheet["blind"] = bool(op.get("on"))
+        _peek(sheet, sheet["place"].get("id"))
+        return [] if do == "place" else ["", "blind", None, sheet["blind"], ""]
     if do == "fill":
         if op.get("field") not in JUDGED:
             raise ValueError("沒有這個欄位")
@@ -223,8 +238,6 @@ def edit(sheet: dict, op: dict) -> list:
         old = sheet["teams"].get(op["team"], {}).get("name")
         sheet["teams"].setdefault(op["team"], {})["name"] = name
         return ["", "team " + op["team"], old, name, ""]
-    if do == "sample":
-        return _sample(sheet, int(op.get("n") or 0), op.get("seed"))
     if do == "add":
         a, b = op.get("start"), op.get("end")
         if not (valid("start", a) and valid("end", b) and b > a):
@@ -237,13 +250,17 @@ def edit(sheet: dict, op: dict) -> list:
     r = next((q for q in sheet["rallies"] if q["id"] == op.get("id")), None)
     if r is None:
         raise ValueError("找不到這一分")
+    _peek(sheet, r["id"])
     if do == "state":  # "" 還沒看 | done 看過了 | skip 不是一分
         new, old = op.get("state"), r.get("state", "")
         if new not in ("", "done", "skip"):
             raise ValueError("沒有這種狀態")
         r["state"] = new
         if new == "done" and sheet["blind"] and not r.get("locked"):
+            r["peeked"] = peeked(r)
             r["locked"] = _now()  # 自己先標的答案從這裡開始不能再改
+            if old_ := {f: r["mine"].pop(f) for f in JUDGED if f in r["mine"]}:  # 隱藏之前改過的：另外收著，最後採用的是剛剛標的
+                r["earlier"] = {**r.get("earlier", {}), **old_}
         r.pop("kept", None)
         if new == "done":
             r["seen"], r["kept"] = _now(), {f: a["v"] for f, a in r["auto"].items() if f in FIELDS}
@@ -268,16 +285,6 @@ def edit(sheet: dict, op: dict) -> list:
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
-
-
-def _sample(sheet: dict, n: int, seed=None) -> list:
-    """隨機抽 n 分來做信度。種子記下來，別人可以抽出一樣的。"""
-    ids = [r["id"] for r in counted(sheet)]
-    if not 1 <= n <= len(ids):
-        raise ValueError(f"可以抽 1 到 {len(ids)} 分")
-    seed = int(seed) if seed is not None else random.SystemRandom().randrange(1, 10 ** 6)
-    sheet["sample"] = {"seed": seed, "n": n, "of": len(ids), "at": _now(), "ids": sorted(random.Random(seed).sample(ids, n), key=ids.index)}
-    return ["", "sample", None, {k: sheet["sample"][k] for k in ("seed", "n", "of")}, ""]
 
 
 # ---------------------------------------------------------------- 重新分析之後
@@ -345,22 +352,22 @@ def _jumps(r: dict) -> list[dict]:
 
 
 def shown(sheet: dict) -> dict:
-    """給畫面看的：加上編號、比分、對不起來的地方。隱藏模式下還沒標完的那幾分，軟體的答案根本不送出去。"""
+    """給畫面看的：加上編號、比分、對不起來的地方。隱藏模式下還沒標完的那幾分，只送隱藏的時候自己標的；
+    軟體的答案（包括以前按過確認、照著改過的）根本不送出去。"""
     num, pts, odd = number(sheet), score(sheet), order(sheet)
     rows = []
     for r in sorted(sheet["rallies"], key=lambda r: _span(r)[0]):
         hide = sheet["blind"] and not r.get("locked")
+        if hide:
+            r = {**{k: v for k, v in r.items() if k not in ("kept", "seen", "peeked", "earlier", "heard", "trail")}, "shots": _jumps(r),
+                 "auto": {k: {"v": v["v"]} for k, v in r["auto"].items() if k in ("start", "end", "new_game")}, "mine": {k: v for k, v in r["mine"].items() if k not in JUDGED}}
         q = {**r, "n": num.get(r["id"]), "score": None if hide else pts.get(r["id"]), "effect": effect(r), "ending": ending(r),
              "clash": clashes(r) + ([odd[r["id"]]] if r["id"] in odd and not hide else [])}
         if hide:
-            q["auto"] = {k: {"v": v["v"]} for k, v in r["auto"].items() if k in ("start", "end", "new_game")}
-            mine = {**r, "auto": q["auto"]}
-            q["effect"], q["ending"], q["clash"], q["hidden"] = effect(mine), ending(mine), clashes(mine), True
-            q["shots"] = _jumps(r)
-            q.pop("heard", None), q.pop("trail", None)
+            q["hidden"] = True
         elif not all(sheet["fill"].values()):  # 沒達到標準的欄位：不先填，由自己標
             q["held"] = [f for f in JUDGED if not sheet["fill"].get(f, True) and f not in r["mine"] and f not in r["blind"]]
-        q["final"] = {f: answer(q if hide else r, f) for f in FIELDS}
+        q["final"] = {f: answer(r, f) for f in FIELDS}
         q["own"] = {f: own(r, f) for f in JUDGED}
         rows.append(q)
     return {**{k: v for k, v in sheet.items() if k not in ("rallies", "older")}, "rallies": rows}

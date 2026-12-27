@@ -103,6 +103,29 @@ def test_hidden_answers_do_not_leak():
     assert r["blind"] == {"third": "抽球"} and r["mine"] == {"third": "其他"} and r["final"]["third"] == "其他"
 
 
+def test_answers_seen_before_hiding_do_not_come_back():
+    """先用一般模式確認過、改過的分，再打開隱藏：以前的答案也不能送出去；標完之後採用剛標的，而且不算信度。"""
+    s = table([rally(0, total=31), rally(1), rally(2)])
+    marks.edit(s, {"do": "place", "place": {"id": "r000"}})
+    put(s, "r000", "third", "抽球")
+    marks.edit(s, {"do": "state", "id": "r000", "state": "done"})
+    marks.edit(s, {"do": "place", "place": {"id": "r001"}})  # 只是翻到，沒有按確認：畫面上一樣看得到
+    marks.edit(s, {"do": "blind", "on": True})
+    marks.edit(s, {"do": "place", "place": {"id": "r002"}})
+    text = json.dumps(view(s, "r000"), ensure_ascii=False)
+    assert "31" not in text and "球" not in text and all(view(s, "r000")["final"][f] is None for f in marks.JUDGED)
+    for i in ("r000", "r001", "r002"):
+        put(s, i, "third", "其他")
+        marks.edit(s, {"do": "state", "id": i, "state": "done"})
+    r = view(s, "r000")
+    assert r["final"]["third"] == "其他" and r["mine"] == {} and r["earlier"] == {"third": "抽球"} and r["auto"]["third"]["v"] == "吊球"
+    assert [marks.peeked(q) for q in s["rallies"]] == [True, True, False]
+    assert agree.blind(s)["fields"]["third"]["n"] == 1 and agree.peeked(s) == 2
+    old = table([rally(0), rally(1)])  # 舊版存的檔案沒有記：按過確認的就是看過
+    old["rallies"][0]["seen"] = "2026-12-27T01:07:02+0000"
+    assert [marks.peeked(q) for q in old["rallies"]] == [True, False]
+
+
 def test_a_new_analysis_never_touches_my_answers():
     s = table([rally(0), rally(1), rally(2)])
     put(s, "r001", "fourth", "高")

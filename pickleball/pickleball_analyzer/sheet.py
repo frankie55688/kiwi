@@ -83,7 +83,7 @@ def book(sheet: dict, title: str = "", source: str = "") -> bytes:
              ("做了哪些階段", "、".join({"cut": "切出每一分", "look": "細看每一分"}.get(k, k) for k in about.get("stages") or [])), *((f"模型：{k}", v) for k, v in (about.get("models") or {}).items()), *((f"套件：{k}", v) for k, v in (about.get("packages") or {}).items()),
              *((f"設定：{k}", str(v)) for k, v in (about.get("settings") or {}).items()), *((f"這一場量到的：{k}", str(v)) for k, v in (about.get("measured") or {}).items()), *((f"{t} 隊", "　".join(x for x in ((sheet["teams"].get(t) or {}).get("name"), (sheet["teams"].get(t) or {}).get("where")) if x)) for t in marks.TEAMS),
              ("由軟體先填的欄位", "、".join(FIELDS[f][0] for f in JUDGED if sheet["fill"].get(f, True))), ("由自己標的欄位", "、".join(FIELDS[f][0] for f in JUDGED if not sheet["fill"].get(f, True)) or "無"),
-             ("信度抽樣", f"從 {s['of']} 分裡隨機抽 {s['n']} 分，亂數種子 {s['seed']}，{s['at']}；這一場抽到 {len(s['ids'])} 分" if s else "還沒抽"),
+             ("信度抽樣", f"從 {s['of']} 分裡隨機抽 {s['n']} 分，亂數種子 {s['seed']}，{s['at']}；這一場抽到 {len(s['ids'])} 分" + (f"（另外 {s['skipped']} 分抽之前就看過軟體的答案，沒有放進去抽）" if s.get("skipped") else "") if s else "還沒抽"),
              ("第一頁的顏色", "紅色：還沒確認，而且無法判斷或信心低。黃色：還沒確認，信心中。看過之後就沒有顏色"), ("場地座標", "場地寬 6.10 公尺、半場 6.71 公尺（球網到底線）。擊球位置是擊球球員兩腳中間的地面位置；正負號：近端為正，遠端為負")]
     page(wb.create_sheet("設定與版本"), ["項目", "內容"], [[k, v] for k, v in lines], {1: 26, 2: 90})
     f = io.BytesIO()

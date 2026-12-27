@@ -34,6 +34,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await p.route('**/edit', r => r.abort())  // 黑色視窗被關掉了：改的東西先留著，連上再補存
   await keys(p, 'KeyE', 'Digit3'); await p.waitForSelector('#lost:not([hidden])'); await p.reload(); await p.unroute('**/edit')
   await wait('斷線時改的補存進去', async () => (await row(1)).mine.third === '其他')
+  await p.waitForFunction(() => document.querySelector('#v').readyState >= 1 && /第 2 回合/.test(document.querySelector('#which').textContent), null, { timeout: 5000 }) // 還有東西沒存就重新打開：畫面和影片照樣出來
   await p.reload(); await p.waitForFunction(() => document.querySelector('#which').textContent)
   assert.match(await text('#which'), /第 2 回合/, '關掉再開，從上次的地方繼續'); assert.ok(await p.locator('#slow').isVisible())
 
@@ -54,6 +55,12 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await keys(p, 'Enter'); await p.waitForTimeout(200); assert.match(await text('#toast'), /總共 2 拍，第五拍球種應該填「無」.*再按一次 Enter/); assert.equal((await row(3)).state, '', '對不起來的先停一下')
   await keys(p, 'Enter'); await wait('再按一次就照這樣存', async () => (await row(3)).state === 'done')
   await p.locator('#filter').selectOption('check'); await wait('只看要確認的', async () => (await sheet()).place.filter === 'check')
+  await p.locator('#filter').selectOption('all'); await p.locator('#games .cell').nth(4).click(); const third = p.locator('.row[data-f=third]')
+  await wait('確認之後軟體又改了，要說出來', async () => /你確認過/.test(await third.innerText()) && /變成 吊球/.test(await third.innerText())); assert.match(await third.locator('.on').innerText(), /抽球/, '最後採用的還是確認過的')
+  const drawn = await p.request.post(`${base}/api/draw`, { headers: { 'X-App': 'pickle.replay' }, data: { ids: [id], n: 1 } }); assert.ok(drawn.ok(), await drawn.text())
+  await p.reload(); await p.waitForSelector('#hid:not([hidden])'); assert.match(await text('#which'), /第 2 局.*第 3 回合/, '抽完樣一打開就是抽到的那一分，答案藏起來'); assert.equal(await p.locator('#rows .on').count(), 0)
+  await p.locator('#filter').selectOption('all'); await p.locator('#games .cell').nth(0).click(); await p.locator('#blind').click(); await wait('先不隱藏', async () => !(await sheet()).blind)
+  await p.locator('#filter').selectOption('sample'); await wait('選抽樣的就自動隱藏', async () => (await sheet()).blind && /第 2 局.*第 3 回合/.test(await text('#which'))); assert.equal(await p.locator('#rows .on').count(), 0)
   await keys(p, '?'); assert.ok(await p.locator('#dlg').evaluate(d => d.open)); await keys(p, 'Escape')
   assert.deepEqual(errors, [])
   console.log('通過'); await b.close()

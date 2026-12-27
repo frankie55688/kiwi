@@ -130,7 +130,7 @@ class Desk:
     def view(self, m: Match) -> dict:
         s = self.sheet(m)
         rows = marks.counted(s)
-        return {**asdict(m), "outdated": m.state == "done" and s["about"].get("code", self.code) != self.code, "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "stage_name": STAGES.get(m.stage, ""),
+        return {**asdict(m), "outdated": m.state == "done" and s["about"].get("code", self.code) != self.code, "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "fresh": not any(marks.peeked(r) or r.get("locked") for r in rows), "stage_name": STAGES.get(m.stage, ""),
                 "sample": s.get("sample") and {"n": len(s["sample"]["ids"]), "done": sum(bool(r.get("locked")) for r in rows if r["id"] in s["sample"]["ids"])}}
 
     # ---------------------------------------------------------------- 標記表
@@ -171,21 +171,26 @@ class Desk:
             self.set(m, length=found.get("length") or 0.0, fps=found.get("fps") or 0.0, note=found.get("note") or [], done=sum(bool(r.get("looked")) for r in found["rallies"]), of=len(found["rallies"]))
 
     def draw(self, ids: list[str], n: int, seed=None) -> dict:
-        """從這幾場隨機抽 n 分來做信度。種子記下來，別人可以抽出一樣的。"""
+        """從這幾場隨機抽 n 分來做信度。種子記下來，別人可以抽出一樣的。已經看過軟體答案的那幾分不放進去抽。
+        抽好就把答案藏起來、停在抽到的第一分：打開就能標，不會先看到軟體的答案。"""
         with self.lock:
             ms = [self.matches[i] for i in ids if i in self.matches]
-            pool = [(m.id, r["id"]) for m in ms for r in marks.counted(self.sheet(m))]
+            rows = [(m.id, r) for m in ms for r in marks.counted(self.sheet(m))]
+            pool = [(i, r["id"]) for i, r in rows if not marks.peeked(r)]
+            left = len(rows) - len(pool)
             if not 1 <= n <= len(pool):
-                raise ValueError(f"這幾場一共 {len(pool)} 分，沒辦法抽 {n} 分")
+                raise ValueError(f"這幾場可以抽的有 {len(pool)} 分，沒辦法抽 {n} 分" + (f"（另外 {left} 分已經看過軟體的答案，不能拿來做信度）" if left else ""))
             if any(self.sheet(m).get("sample") and any(r.get("locked") for r in self.sheet(m)["rallies"]) for m in ms):
                 raise ValueError("已經抽過、也開始標了，不能重抽")
             seed = int(seed) if seed else random.SystemRandom().randrange(1, 10 ** 6)
             got = set(random.Random(seed).sample(pool, n))
             for m in ms:
                 s = self.sheet(m)
-                s["sample"] = {"seed": seed, "n": n, "of": len(pool), "from": [q.id for q in ms], "at": marks._now(), "ids": [r for q, r in pool if q == m.id and (q, r) in got]}
-                marks.save(self.path(m.id, "marks.json"), s, ["", "sample", None, {k: s["sample"][k] for k in ("seed", "n", "of", "from")}, ""])
-            return {"seed": seed, "n": n, "of": len(pool)}
+                s["sample"] = {"seed": seed, "n": n, "of": len(pool), "skipped": left, "from": [q.id for q in ms], "at": marks._now(), "ids": [r for q, r in pool if q == m.id and (q, r) in got]}
+                if s["sample"]["ids"]:
+                    s["blind"], s["place"] = True, {**s["place"], "id": s["sample"]["ids"][0], "filter": "sample"}
+                marks.save(self.path(m.id, "marks.json"), s, ["", "sample", None, {k: s["sample"][k] for k in ("seed", "n", "of", "skipped", "from")}, ""])
+            return {"seed": seed, "n": n, "of": len(pool), "skipped": left}
 
     # ---------------------------------------------------------------- 報告
     def old(self, m: Match, data: bytes, match: str | None = None) -> dict:
@@ -214,7 +219,7 @@ class Desk:
         """幾場合起來的一致性：隱藏答案時自己標的，和舊標記表，都和軟體原本的答案比。拿來調整過程式的那幾場分開算（tuned）。"""
         with self.lock:
             ms = [self.matches[i] for i in ids if i in self.matches] or list(self.matches.values())
-            both = lambda q: {"blind": agree.pool([agree.blind(self.sheet(m)) for m in q]), "old": agree.pool([r for m in q if (r := self.against(m))])}
+            both = lambda q: {"blind": agree.pool([agree.blind(self.sheet(m)) for m in q]), "old": agree.pool([r for m in q if (r := self.against(m))]), "peeked": sum(agree.peeked(self.sheet(m)) for m in q)}
             return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]), "mixed": len({json.dumps([a.get("code"), a.get("models")], sort_keys=True) for m in ms if (a := self.sheet(m)["about"])}) > 1,
                     "matches": [{"id": m.id, "title": m.title, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
 

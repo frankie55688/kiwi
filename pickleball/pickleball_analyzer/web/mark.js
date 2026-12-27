@@ -25,17 +25,22 @@ async function flush() {
     const r = await fetch('/api/m/' + ID + '/edit', { method: 'POST', headers: { 'X-App': 'pickle.replay' }, body: JSON.stringify({ ops: line[0].ops }) }), d = await r.json()
     const back = line[0].back ? pending.shift() : null
     line.shift(); keep(); $('#lost').hidden = true
-    if (r.ok) { D = d; draw(); back && back() } else say(d.error)
-    busy = false; flush()
+    if (r.ok) { D = d; begin(); draw(); back && back() } else say(d.error)
+    busy = false; D || line.length ? flush() : load()
   } catch { busy = false; $('#lost').hidden = false; setTimeout(flush, 1500) }
+}
+let opened = false
+function begin() { // 第一次拿到這一場的資料（可能是補存之後伺服器回的）：從上次的地方接著看
+  if (opened) return
+  opened = true; filter = D.sheet.place.filter || 'all'; slow = !!D.sheet.place.slow; v.src = 'video'
+  const l = list(); if (l.length) go((l.find(r => r.id === D.sheet.place.id) || l[0]).id, false)
 }
 async function load() {
   try {
     const r = await fetch('/api/m/' + ID); if (!r.ok) return location.replace('/')
-    const first = !D; if (busy || line.length) return first || flush()
-    D = await r.json()
-    if (first) { filter = D.sheet.place.filter || 'all'; slow = !!D.sheet.place.slow; v.src = 'video'; const p = D.sheet.place.id; const l = list(); cur = null; if (l.length) go((l.find(r => r.id === p) || l[0]).id, false) }
-    else if (!cur && list().length) go(list()[0].id, false)
+    if (busy || line.length) return flush() // 有還沒存進去的：先存，伺服器會回最新的那一份
+    D = await r.json(); begin()
+    if (!cur && list().length) go(list()[0].id, false)
     draw()
   } catch { $('#lost').hidden = !D }
 }
@@ -160,6 +165,7 @@ function done() {
   }
   const l = list(), i = l.findIndex(q => q.id === cur), next = l[i + 1]
   if (r.state === '') { undo.push([{ do: 'state', id: r.id, state: '' }]); send([{ do: 'state', id: r.id, state: 'done' }]) }
+  if (!next && filter === 'sample') { const n = D.sheet.rallies.filter(q => wanted(q) && !q.locked).length; return say(n ? `這是抽樣的最後一分，前面還有 ${n} 分沒標完` : '抽樣的都標完了。要確認其他的分：上面改選「全部」，再關掉「隱藏軟體答案」') }
   next ? go(next.id) : say(filter === 'all' ? '這是最後一分，全部看完了' : '「' + SHOW[filter].split('（')[0] + '」都看完了')
 }
 
@@ -204,7 +210,8 @@ function rows(r) {
       if (r.mine[f] != null || (own != null && !r.locked)) { tag('你改的'); s.append(a ? `軟體：${a.v}（信心${a.c}）` : '') }
       else if (r.own[f] != null && own == null) { tag('照總拍數'); s.append(a && a.v !== r.own[f] ? `軟體：${a.v}` : '') }
       else if (hold) tag('由你自己標')
-      else if (a) { if (!r.locked) tag('信心 ' + a.c, a.c); s.append(a.why || '') }
+      else if (a && (r.kept || {})[f] != null && r.kept[f] !== a.v) { tag('你確認過'); s.append(`你確認之後，軟體重算的答案變成 ${a.v}（信心${a.c}）`) }
+      else if (a) { if (!r.locked) r.looked || D.match.state !== 'running' || f === 'serve' || f === 'winner' ? tag('信心 ' + a.c, a.c) : tag('還在算'); s.append(a.why || '') }
       else tag(r.looked || D.match.state === 'done' ? '請自己標' : '還沒分析到')
     }
     const body = el('div', 'body'); body.append(chips); if (s.textContent) body.append(s)
@@ -248,7 +255,11 @@ $('#more').onclick = () => {
   for (const f in F) { const l = el('label', 'sw'), i = el('input'); i.type = 'checkbox'; i.checked = s.fill[f] !== false; i.onchange = () => send([{ do: 'fill', field: f, on: i.checked }]); l.append(i, F[f][0]); l.style.margin = '7px 0'; t.append(l) }
   dialog(el('h2', '', '設定'), el('h3', '', 'A 隊、B 隊是誰'), names, el('h3', '', '哪些欄位讓軟體先填'), el('p', '', '信度沒有達到 .80 的欄位，關掉就由你自己標，軟體只負責跳到那一拍。'), t, ...(D.match.note.length ? [el('h3', '', '軟體的提醒'), ...D.match.note.map(n => el('p', '', n))] : []))
 }
-$('#filter').onchange = e => { filter = e.target.value; e.target.blur(); const l = list().filter(wanted); if (l.length && !l.some(r => r.id === cur)) go(l[0].id); else { send([{ do: 'place', place: { id: cur, filter, slow } }]); draw(); if (!l.length) say('沒有這樣的分') } }
+$('#filter').onchange = e => {
+  filter = e.target.value; e.target.blur()
+  const pick = () => { const l = list().filter(wanted); if (l.length && !l.some(r => r.id === cur)) go(l[0].id); else { send([{ do: 'place', place: { id: cur, filter, slow } }]); draw(); if (!l.length) say('沒有這樣的分') } }
+  filter === 'sample' && !D.sheet.blind ? send([{ do: 'blind', on: true }], () => { pick(); say('做信度的分，軟體的答案先藏起來') }) : pick() // 先藏好再換過去，才不會先閃出來
+}
 $('#blind').onchange = e => { const on = e.target.checked; e.target.blur(); send([{ do: 'blind', on }], () => say(on ? '軟體的答案藏起來了' : '顯示軟體的答案')) }
 function keys(code, e) {
   const digit = /^(Digit|Numpad)(\d)$/.exec(code), f = Object.keys(F).find(f => code === 'Key' + F[f][1])
@@ -292,5 +303,5 @@ addEventListener('keydown', e => {
 }, true)
 document.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => { b.blur(); keys(b.dataset.k, {}) } })
 addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.closest('dialog')) b.blur() }) // 按過滑鼠之後，空白鍵還是播放
-load(); requestAnimationFrame(tick); setInterval(() => { if (!document.hidden && D && D.match.state !== 'done') load() }, 2500)
+load(); requestAnimationFrame(tick); setInterval(() => { if (!document.hidden && (!D || D.match.state !== 'done')) load() }, 2500)
 if (line.length) flush()

@@ -142,10 +142,15 @@ def flat(sheet: dict, who: str = "auto") -> list[dict]:
 
 
 def blind(sheet: dict) -> dict:
-    """隱藏軟體答案時標完的那幾分，和軟體原本的答案比。"""
+    """隱藏軟體答案時標完的那幾分，和軟體原本的答案比。標之前就看過軟體答案的不算。"""
     mine, auto = flat(sheet, "blind"), flat(sheet)
-    done = [k for k, r in enumerate(marks.counted(sheet)) if r.get("locked") and r["blind"]]
+    done = [k for k, r in enumerate(marks.counted(sheet)) if r.get("locked") and r["blind"] and not marks.peeked(r)]
     return compare([auto[k] for k in done], [mine[k] for k in done], pairs=[(k, k) for k in range(len(done))])
+
+
+def peeked(sheet: dict) -> int:
+    """隱藏答案標完了，可是標之前就看過軟體答案的有幾分。"""
+    return sum(bool(r.get("locked") and r["blind"] and marks.peeked(r)) for r in marks.counted(sheet))
 
 
 # ---------------------------------------------------------------- 舊的標記表

@@ -26,13 +26,15 @@ function card(m) {
   if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b(m.state === 'error' ? '再試一次' : '繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
   if (m.outdated) act.append(b('重新分析', () => again(m)))
   act.append(b('刪除', () => sure(m), 'quiet'))
-  if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a) }
+  if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a)
+    if (m.fresh && !m.tuned && !m.sample) a.onclick = e => { e.preventDefault(); dialog(`「${m.title || m.source}」要拿來做信度嗎？`, ['看過軟體答案的分，就不能拿來做信度了。', '要做信度的話先不要打開：等要一起比的幾場都分析好，在下面的「信度」抽樣，再打開來標。'], '先去抽樣', '不做信度，直接打開', () => { location.href = a.href }, () => $('#trust').scrollIntoView({ behavior: 'smooth' })) }
+  }
   d.append(left, act); if (busy) { const pb = el('div', 'pb'), i = el('i'); i.style.width = 100 * (m.of ? m.done / m.of : m.progress) + '%'; pb.append(i); d.append(pb) }
   return d
 }
-function dialog(title, texts, no, yes, fn) {
+function dialog(title, texts, no, yes, fn, back) {
   const d = $('#dlg'), f = el('form'), n = el('button', '', no), y = el('button', 'main', yes); f.method = 'dialog'; f.append(n, y); f.style.gap = '10px'
-  y.onclick = fn; d.replaceChildren(el('h2', '', title), ...texts.map(t => el('p', '', t)), f); d.showModal()
+  y.onclick = fn; n.onclick = back || null; d.replaceChildren(el('h2', '', title), ...texts.map(t => el('p', '', t)), f); d.showModal()
 }
 const sure = m => dialog(`刪除「${m.title}」？`, ['影片和標記會搬到標記工具資料夾裡的「已刪除」，沒有真的消失，需要時可以搬回來。'], '不要刪', '刪除', () => ask(`/api/m/${m.id}/delete`).then(load))
 const again = m => dialog(`用現在這一版重新分析「${m.title}」？`, ['可能要跑和第一次一樣久。你標過的都會留著；軟體的答案會換成新的，舊的也另外存著。', ...(m.sample && m.sample.done ? ['這一場已經標過信度、看過軟體的答案了。換了一版程式，照你的規則就不能再拿來當測試，要換沒用過的比賽。'] : [])], '先不要', '重新分析', () => ask(`/api/m/${m.id}/start`).then(load))
@@ -45,7 +47,7 @@ $('#file').onchange = e => {
   x.onload = () => { const ok = x.status < 300; tell($('#msg'), ok ? '加進去了，正在分析。' : (JSON.parse(x.responseText || '{}').error || '沒有成功'), !ok); load() }
   x.onerror = () => tell($('#msg'), '中斷了，請再試一次', true); x.send(f); e.target.value = ''
 }
-$('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return tell($('#msg2'), '請先在上面選要抽哪幾場', true); try { const d = await ask('/api/draw', { ids: [...picked], n: +$('#n').value }); tell($('#msg2'), `從 ${d.of} 分裡抽了 ${d.n} 分（亂數種子 ${d.seed}）。打開那幾場，上面選「抽樣的」，再打開「隱藏軟體答案」就可以開始標。`); load() } catch (x) { tell($('#msg2'), x.message, true) } }
+$('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return tell($('#msg2'), '請先在上面選要抽哪幾場', true); try { const d = await ask('/api/draw', { ids: [...picked], n: +$('#n').value }); tell($('#msg2'), `從 ${d.of} 分裡抽了 ${d.n} 分（亂數種子 ${d.seed}）。` + (d.skipped ? `另外 ${d.skipped} 分你已經看過軟體的答案，沒有放進去抽。` : '') + '現在打開那幾場就可以開始標，軟體的答案會先藏起來。'); load() } catch (x) { tell($('#msg2'), x.message, true) } }
 
 // ---------------------------------------------------------------- 一致性報告
 const FEW = 60  // 少於這麼多分，kappa 晃得太厲害，不能用來決定
@@ -63,7 +65,7 @@ function summary(rep) {
     })]
 }
 function part(title, why, d) {
-  return [el('h3', '', title), ...(why ? [el('p', '', why)] : []), el('h4', '', '和你隱藏答案時標的比'), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h4', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')])]
+  return [el('h3', '', title), ...(why ? [el('p', '', why)] : []), el('h4', '', '和你隱藏答案時標的比'), ...(d.peeked ? [el('p', 'warn', `有 ${d.peeked} 分，標之前就在畫面上看過軟體的答案，不能算信度，沒有放進來。`)] : []), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h4', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')])]
 }
 $('#rep').onclick = async () => {
   const d = await (await fetch('/api/report?' + [...picked].join())).json(), box = $('#report'); box.hidden = false

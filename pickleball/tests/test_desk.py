@@ -75,9 +75,10 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert m["match"]["title"] == "我的 比賽" and len(rows) == len(truth)
     assert [r["final"]["serve"] for r in rows] == ["AB"[q["row"]] for q in truth]
 
+    assert m["match"]["fresh"]  # 還沒看過軟體的答案：打開之前會先問要不要做信度
     a, b = rows[0]["id"], rows[1]["id"]
     s = c.post(f"/api/m/{i}/edit", {"ops": [{"do": "set", "id": a, "field": "third", "value": "抽球"}, {"do": "state", "id": a, "state": "done"}, {"do": "place", "place": {"id": b}}]})
-    assert s["sheet"]["rallies"][0]["final"]["third"] == "抽球" and s["match"]["seen"] == 1
+    assert s["sheet"]["rallies"][0]["final"]["third"] == "抽球" and s["match"]["seen"] == 1 and not s["match"]["fresh"]
     c.post(f"/api/m/{i}/edit", {"ops": [{"do": "set", "id": a, "field": "third", "value": "亂寫"}]}, 400)
     r, data = c.raw("GET", f"/m/{i}/video", Range="bytes=0-99")
     assert r.status == 206 and len(data) == 100
@@ -96,8 +97,12 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert m["match"]["state"] == "done" and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"} and m["match"]["outdated"] is False
 
     # 信度：抽樣 → 隱藏答案 → 標完 → 報告
+    assert "已經看過" in c.post("/api/draw", {"ids": [i], "n": len(truth)}, 400)["error"]
+    seen = {rows[0]["id"], b}  # 前面改過的、翻到過的那兩分，軟體的答案已經看過了，不能抽
     draw = c.post("/api/draw", {"ids": [i], "n": 3, "seed": 7})
-    assert draw == {"seed": 7, "n": 3, "of": len(truth)} and len(c.get(f"/api/m/{i}")["sheet"]["sample"]["ids"]) == 3
+    now = c.get(f"/api/m/{i}")["sheet"]
+    assert draw == {"seed": 7, "n": 3, "of": len(truth) - len(seen), "skipped": len(seen)} and len(now["sample"]["ids"]) == 3 and not seen & set(now["sample"]["ids"])
+    assert now["blind"] and now["place"]["id"] == now["sample"]["ids"][0] and now["place"]["filter"] == "sample"  # 打開就能標，不會先看到軟體的答案
     for k in c.get(f"/api/m/{i}")["sheet"]["sample"]["ids"]:
         q = truth[[r["id"] for r in rows].index(k)]
         s = c.post(f"/api/m/{i}/edit", {"ops": [{"do": "blind", "on": True}, {"do": "set", "id": k, "field": "serve", "value": "AB"[q["row"]]}, {"do": "state", "id": k, "state": "done"}]})
@@ -119,7 +124,7 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert r.status == 400
 
     rep = c.get("/api/report")
-    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None} and rep["mixed"] is False
+    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None, "peeked": 0} and rep["mixed"] is False
     j = c.desk.new("另一場", "x.mp4").id  # 不同版程式算的兩場，不可以合起來看
     c.desk.sheet(c.desk.matches[j])["about"] = {"code": "舊版"}
     assert c.get(f"/api/report?{i},{j}")["mixed"] is True and c.get(f"/api/report?{i}")["mixed"] is False
