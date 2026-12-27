@@ -424,6 +424,18 @@ def test_when_both_servers_are_at_the_net(where, unseen, want):
     assert (got["v"], got["c"]) == want and (got["c"] == "高" or got["why"])
 
 
+def test_a_moment_without_a_court_is_unknown_not_a_crash():
+    """碰球的那一刻剛好找不到球場（切鏡頭、被擋住）：不知道人站在哪裡，那一格填「無法判斷」，不能讓程式停下來。"""
+    p, s = court([(2.0, 2.4), (2.0, 2.0), (2.0, 2.0)])
+    assert cells.arrive(p, 0, "near", s)["v"] == 5
+    s.P[int(5.0 * 30) - 3:int(5.0 * 30) + 4] = np.nan
+    d, sd, gap = cells.stand(s, 1, 5.0)
+    assert d == pytest.approx(2.0 / 0.3048, abs=0.1) and sd > 5 and gap > cells.LOOK_S
+    assert cells.arrive(p, 0, "near", s)["v"] == UNSURE
+    s.feet[1][:] = np.nan
+    assert np.isnan(cells.stand(s, 1, 9.0)[0]) and cells.arrive(p, 0, "near", s)["v"] == UNSURE and not cells._as_return(p, s) and not cells._as_third(p, s)
+
+
 def test_a_missed_shot_makes_the_number_less_sure():
     p, s = court([(2.0, 2.0)] * 3)
     r = {"auto": {"serve": cells.cell("A", "高"), "winner": cells.cell("A", "高")}}

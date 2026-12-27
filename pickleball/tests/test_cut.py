@@ -71,6 +71,26 @@ def test_the_scoreboard_change_is_found_to_a_fifth_of_a_second(match):
     assert np.abs([p.after - q["change"] for p, q in zip(points, truth)]).max() < 0.25
 
 
+def test_a_change_behind_a_missing_scoreboard_is_not_guessed(match, tmp_path, monkeypatch):
+    """這一分打到一半計分板就不見了，回來的時候已經是新的比分：只知道是在那中間變的，不能拿沒有計分板的畫面來猜。"""
+    path, truth = match
+    k = next(k for k in range(2, len(truth) - 1) if truth[k]["server"] == 2 and truth[k]["won"] != truth[k]["row"])  # 換邊發球：原來那一隊的圓點會全部不見，和沒有計分板最像
+    a, b = truth[k]["change"] - 6.0, truth[k]["change"] + 4.0
+    out = str(tmp_path / "gone.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path, "-vf", f"drawbox=x=0:y=0:w=iw/2:h=ih/3:color=0x5A7828:t=fill:enable='between(t,{a:.2f},{b:.2f})'", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-g", "20", "-c:a", "copy", out], check=True)
+    q = board.read(out)
+    points, peek = board.decode(q.looks, q.dots), board._peek
+
+    def there(c, *a):
+        assert c[:, :c.shape[1] // 2, 1].std() > 3  # 沒有計分板的畫面，連看都不要看
+        return peek(c, *a)
+
+    monkeypatch.setattr(board, "_peek", there)
+    board.sharpen(out, q, points)
+    assert [(p.row, p.won) for p in points[:len(truth)]] == [(z["row"], z["won"]) for z in truth]
+    assert points[k].before < a + 0.3 and points[k].after > b - 0.3
+
+
 def test_without_dots_the_server_is_only_a_guess(tmp_path):
     truth = make(tmp_path / "m.mp4", n=6, seed=5, dots=False)
     got = cut(str(tmp_path / "m.mp4"))

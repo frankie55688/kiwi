@@ -3,12 +3,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from test_cells import court, row, sides, watch
+from test_cells import BACK, court, row, sides, watch
 
 from pickleball_analyzer import cells, sift, solve, study
-from pickleball_analyzer.court import other_side
-from pickleball_analyzer.decoder import NEVER, Event
+from pickleball_analyzer.camera import Camera
+from pickleball_analyzer.court import Court, other_side
+from pickleball_analyzer.decoder import NEVER, Event, Flight
 from pickleball_analyzer.events import RallyTrack
+from pickleball_analyzer.synthetic import SynthCamera
 
 
 # ---------------------------------------------------------------- 哪一個才是球
@@ -93,7 +95,8 @@ def fake(side_last, winner, extra=0.0, n=5):
 
 @pytest.mark.parametrize("again, want", [
     (fake("near", "near", 3.0), "new"), (fake("near", None, 3.0), "new"),
-    (fake("far", "far", 0.0), "old"), (fake("near", "near", NEVER + 5), "old"), (None, "old")])
+    (fake("far", "far", 0.0), "old"), (fake("near", "near", NEVER + 5), "old"), (None, "old"),
+    (fake("near", "near", 3.0, n=2), "old")])  # 為了對上計分板，把前面看到的好幾拍都不要了：不可以
 def test_only_contradicting_rallies_are_solved_again(monkeypatch, again, want):
     """第一分和計分板一樣，不動；第二分不一樣，重挑一次：說得通才換，不然留著原來的。"""
     rows = [{"id": k, "auto": {"serve": cells.cell("A", "高"), "winner": cells.cell("A", "高")}} for k in "ab"]
@@ -111,6 +114,7 @@ def test_only_contradicting_rallies_are_solved_again(monkeypatch, again, want):
     study._settle(rows, seen, 0.1, np.zeros(0))
     assert [s for s, _ in asked] == [seen["b"].scene] and seen["a"].plays == [first] and seen["a"].scene.rallies == ["old"]
     assert seen["b"].scene.rallies == [want] and seen["b"].plays == ([again] if want == "new" else [second])
+    assert want == "old" or again.raw.extra >= 1.0  # 照計分板挑的，一定會寫明，信心不會是「高」
 
 
 def test_an_ending_chosen_by_the_scoreboard_is_never_certain():
@@ -143,6 +147,118 @@ def test_a_last_shot_that_is_only_heard():
     assert case(last="far", winner="far")[0] is None
     s.clicks = None
     assert cells.unseen(p, "far", s) is None
+
+
+def landed(click, stands=(5.5, 12.5), out_v=(0.0, -12.0, 8.0), n=4):
+    """最後一拍是近端打的，落在遠端界內，再彈向遠端的 3 號身邊。click：落地之後幾秒有聲音。→ (Play, Scene)"""
+    p, a, t = fake("near", "near", n=n), n + 0.6, np.arange(300) / 30.0
+    p.raw.events[-1] = Event("bounce", a, np.array([5.0, 14.0, 0.12]))
+    p.raw.events.append(Event("bounce", a + 0.55, np.array([5.0, 7.0, 0.12]), dead=True))
+    p.raw.flights.append(Flight(a, a + 0.55, np.array([5.0, 14.0, 0.12]), np.array(out_v), 0.0, np.array([0.0, 0.0, -32.2])))
+    feet = {1: np.full((300, 2), [5.0, 30.0]), 2: np.full((300, 2), [15.0, 30.0]), 3: np.full((300, 2), stands), 4: np.full((300, 2), [15.0, 4.0])}
+    s = solve.Scene(100.0 + t, 30.0, np.zeros(300, int), np.repeat(Camera(Court(BACK.corners()), (960, 540)).P[None], 300, 0), np.zeros((300, 2)), feet, {z: {i: 0 for i in range(300)} for z in feet}, [], np.inf)
+    s.clicks = np.array([90.0, 100.0 + a, 100.0 + a + click])
+    for q in p.shots:
+        q["at"] += 100.0
+    p.over += 100.0
+    return p, s
+
+
+def test_a_ball_that_was_touched_but_not_returned_counts():
+    """落地之後經過對方手邊、那一刻又有聲音：有碰到、沒接好，也算一拍（信心不會是「高」）。落地聲、離人很遠、沒有聲音的都不算。"""
+    p, s = landed(0.15)
+    assert cells.grazed(p, s) == pytest.approx(104.75, abs=0.02)
+    got, shots = cells.fill(row("B", "A"), [p], ("near", 9.0), s)
+    assert got["total"]["v"] == 5 and got["total"]["c"] == "中" and "沒有接好" in got["total"]["why"]
+    assert shots[-1]["n"] == 5 and shots[-1]["side"] == "遠端" and shots[-1]["team"] == "B" and shots[-1]["c"] == "低"
+    for case in (landed(0.03), landed(0.15, stands=(15.0, 4.0)), landed(2.0)):
+        assert cells.grazed(*case) is None
+        assert cells.fill(row("B", "A"), [case[0]], ("near", 9.0), case[1])[0]["total"]["v"] == 4
+    p.touch = True  # 一落地就跟丟了，旁邊有人：聽到聲音就算
+    p.raw.events, p.raw.flights = p.raw.events[:-1], []
+    assert cells.grazed(p, s) == pytest.approx(104.75, abs=0.02)
+
+
+@pytest.mark.parametrize("v_out, gone", [((3.0, 25.0, 4.0), True), ((20.0, 12.0, 4.0), False), ((0.0, -30.0, 4.0), False)])
+def test_a_ball_that_flies_past_a_player_was_not_hit(v_out, gone):
+    """最後那一下，球照原來的方向繼續往他身後飛：沒有人碰到。轉了方向、打回去的都算。"""
+    p = fake("near", "far", n=5)
+    p.raw.events = [Event("hit", 4.0, np.array([5.0, 12.0, 3.0])), Event("hit", 5.0, np.array([5.0, 30.0, 2.0]), np.array([2.0, 32.0, -3.0]), np.array(v_out)), Event("bounce", 5.1, np.array([5.0, 31.0, 0.1]))]
+    assert cells.passed(p) == gone
+
+
+def split(s, p, k, n):
+    """把一整分拆成兩段：第 k 拍（從 1 算）打完之後，接下來 n 拍都看不到球。→ (前段, 後段)"""
+    ev, hits = p.raw.events, [e.t for e in p.raw.events if e.kind == "hit"]
+    a, b = hits[k - 1], hits[k + n - 1] if n else hits[k - 1] + 0.05
+    land = [e for e in ev if e.kind == "bounce" and a < e.t < hits[k]]
+    first = [e for e in ev if e.t <= a + 0.01] + land + ([] if land else [Event("end", a + 0.15, np.zeros(3))])
+    f = next(f for f in p.raw.flights if f.t0 - 0.01 <= b + 0.03 < f.t1)
+    x = b + 0.4 * (f.t1 - b)  # 後段：下一拍打出來之後，飛到一半才又看到
+    second = [Event("start", x, f.pos(x), None, f.vel(x), side=None), *(e for e in ev if e.t > x)]
+    cut = lambda e: RallyTrack(e[0].t, e[-1].t, e, [q for q in p.raw.flights if q.t1 > e[0].t + 0.02 and q.t0 < e[-1].t - 0.02], 0.5)
+    return tuple(cells.play(cut(e), s.feet, s.fps, s.t, s.ball) for e in (first, second))
+
+
+def test_shots_missing_in_a_short_gap_are_worked_out_or_left_open():
+    """中間有一段看不到球：照前後的球路，只有一種拍數說得通才填，而且要對；說不準就是 None，不能硬湊。"""
+    right = none = 0
+    for seed in (1403, 1406, 1410):
+        s, plays, gt = watch(seed, shots=(12, 14))
+        p = max(plays, key=lambda q: len(q.shots))
+        assert len(p.shots) >= 11
+        for n in (0, 1, 2, 3):
+            for k in range(3, len(p.shots) - n - 2):
+                a, b = split(s, p, k, n)
+                got = cells.between(a, b, s)
+                if got is None:
+                    none += 1
+                    continue
+                assert len(got) == n, (seed, n, k, got)
+                right += 1
+                if n == 1:
+                    assert abs(got[0] - p.shots[k]["at"]) < 0.5
+    assert right > none  # 說不準的不算錯，可是不能什麼都說不準
+
+
+def test_a_rally_with_a_gap_is_filled_in_as_one():
+    s, plays, gt = watch(1403, shots=(12, 14))
+    p = max(plays, key=lambda q: len(q.shots))
+    who, team = sides(gt), {"near": "A", "far": "B"}
+    r, end = row(team[who[0]], team[gt["rallies"][0]["winner"]]), ("near", 9.0)
+    whole, seen = cells.fill(r, [p], end, s)
+    got, shots = cells.fill(r, split(s, p, 5, 1), end, s)
+    assert got["total"]["v"] == whole["total"]["v"] == len(shots) and got["total"]["c"] != "高" and "推算" in got["total"]["why"]
+    assert [q["n"] for q in shots] == [q["n"] for q in seen] and [q["side"] for q in shots] == [q["side"] for q in seen]
+    assert shots[5]["c"] == "低" and "推算" in shots[5]["why"] and abs(got["end"]["v"] - whole["end"]["v"]) < 0.2
+    assert all(got[f]["v"] == whole[f]["v"] for f in ("second", "third", "fourth", "fifth"))
+    early, _ = cells.fill(r, split(s, p, 3, 1), end, s)  # 看不到的正好是第四拍：那一格不能填
+    assert early["total"]["v"] == whole["total"]["v"] and early["fourth"]["v"] == cells.UNSURE and early["third"]["v"] == whole["third"]["v"]
+
+
+def test_a_low_camera_is_never_certain():
+    """鏡頭貼在球員背後、離地不到兩公尺：球常被擋住、遠近看不準，每一格最多只能標「中」，還要寫原因。"""
+    p, s = court([(2.0, 2.4), (2.0, 2.0), (2.0, 2.0)])
+    r, tall = row("A", "A"), cells.fill(row("A", "A"), [p], ("near", 9.0), s)[0]
+    assert tall["total"]["c"] == tall["net"]["c"] == "高"
+    down = SynthCamera(position=(10, 58.0, 4.7), target=(10, 18, 3.0), focal=640.0, width=960, height=540)
+    s.P[:] = Camera(Court(down.corners()), (960, 540)).P
+    got = cells.fill(r, [p], ("near", 9.0), s)[0]
+    assert got["total"]["v"] == tall["total"]["v"] and all(got[f]["c"] != "高" for f in cells.SHOTS if f in got)
+    assert "鏡頭很低" in got["total"]["why"] and "鏡頭很低" in got["net"]["why"]
+
+
+def test_a_rally_that_is_already_at_the_net_when_it_comes_into_view():
+    """切回現場的時候，打第一拍的那一隊兩個人都已經在網前：不知道前面打了幾拍，不猜。一個在底線、一個在網前，才是接發球。"""
+    p, s = court([(6.0, 6.0), (2.0, 2.0), (2.0, 2.0)])
+    p.shots, p.served = p.shots[1:], False  # 第一個看得到的是第二拍，遠端打的
+    s.feet[3][:, 1], s.feet[4][:, 1] = -4.0, 13.0
+    r = row("A", "A")
+    got, shots = cells.fill(r, [p], ("near", 9.0), s)
+    assert got["total"]["v"] == 9 and got["third"]["v"] != "" and len(shots) == 9
+    s.feet[3][:, 1] = 13.0
+    got, shots = cells.fill(r, [p], ("near", 9.0), s)
+    assert all(got[f]["v"] == cells.UNSURE and "打到一半" in got[f]["why"] for f in cells.SHOTS) and all("打到一半" in q["why"] for q in shots)
 
 
 def test_a_rally_that_opens_with_the_return_already_in_the_air():

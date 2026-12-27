@@ -21,6 +21,7 @@ WIDTH = 960
 GOOD, LINES = 0.55, 5  # 剛換鏡頭：看得到的線至少要對上這麼多、這麼多條，才算找到球場
 KEEP, FEW = 0.3, 3  # 已經在追的：看得到兩三條線就夠（人站在線上、低角度時很常見）
 TRIES = (1, 9, 30)  # 換鏡頭之後第幾次看的時候，去找沒見過的球場（很慢；第一張常常還在轉場）
+AGAIN, OTHER, CALM = 10, 0.85, 0.97  # 同一個鏡頭也會從特寫慢慢拉開成全景：和上次去找的時候已經不像了（相關低於這個），至少隔這麼多次、畫面也停下來了（和上一次看的時候一樣），就再找一次
 WIDE = (0.04, 0.015, 0.004)  # 放寬範圍再對一次
 SURE, BETTER = 0.8, 0.05  # 線對上不到這麼多，就可能卡在差一點的位置：每看 5 張放寬再對一次，多對上這麼多才換
 ACROSS = 0.45, 3  # 橫過球場的線（底線、非截擊區線、網子）：對上這麼多成才算對上；要有這麼多條，前後的距離才可靠
@@ -55,7 +56,7 @@ class Library:
         s = [float((t * q).sum()) for q, _ in self.looks]
         return [self.looks[i][1] for i in np.argsort(s)[::-1][:most] if s[i] > 0.35]
 
-    def add(self, t: np.ndarray, th: np.ndarray, most: int = 80):
+    def add(self, t: np.ndarray, th: np.ndarray, most: int = 240):
         if all(float((t * q).sum()) < 0.93 for q, _ in self.looks) and len(self.looks) < most:
             self.looks.append((t, th))
 
@@ -144,12 +145,14 @@ class Follower:
         self.keys: list[int] = []  # 看過的是哪幾張
         self._takes, self._age, self._last, self._soft, self._held = -1, 0, None, [], 0
         self._weak: list = []  # 線對得不夠多的那幾張：找到更好的答案，再回頭改
+        self._tried: tuple[int, np.ndarray] | None = None  # 上次從白線去找球場的時候：(第幾次看, 樣子)
+        self._was: np.ndarray | None = None  # 上一次看的時候的樣子
         self._since = 0  # 從第幾張開始是一張接一張追過來的；中途換成別的答案，就從那一張重新算起
 
     def feed(self, frame: np.ndarray, look: bool = True):
         t, i = tiny(frame), len(self.th)
         if self._last is None or float((t * self._last).sum()) < 0.6:  # 切鏡頭了
-            self._takes, self._age, self._soft, self._held, self._weak = self._takes + 1, 0, [], 0, []
+            self._takes, self._age, self._soft, self._held, self._weak, self._tried = self._takes + 1, 0, [], 0, [], None
             look = True
         self.th.append(None), self.support.append(0.0), self.take.append(self._takes)
         self._last = t
@@ -188,7 +191,7 @@ class Follower:
                 if got is not None:
                     self._weak = [*self._weak[-90:], (i, _pack(soft))]
         if got is None:
-            if self._age < 2 or self._age % 3 == 0 or self._age in TRIES:
+            if self._age < 2 or self._age % 3 == 0 or self._new(t):
                 got = self._find(frame, soft, t)
             if got is None:
                 self._soft = [*self._soft[-30:], (i, _pack(soft))]
@@ -200,7 +203,11 @@ class Follower:
         if got is not None:
             self.th[i], self.support[i] = got.th, got.score
         self.keys.append(i)
-        self._age += 1
+        self._was, self._age = t, self._age + 1
+
+    def _new(self, t: np.ndarray) -> bool:
+        """值不值得從白線重新找（很慢）：剛換鏡頭，或畫面和上次找的時候已經不像了。"""
+        return self._age in TRIES or self._tried is not None and self._age - self._tried[0] >= AGAIN and float((t * self._tried[1]).sum()) < OTHER and float((t * self._was).sum()) > CALM
 
     def _find(self, frame, soft, t) -> Fit | None:
         """沒有上一張可以接：先試看過的鏡頭，再從白線重新找。"""
@@ -211,7 +218,8 @@ class Follower:
                 best = f
             if best is not None and best.score > SURE:
                 break
-        if best is None and self._age in TRIES:
+        if best is None and self._new(t):
+            self._tried = self._age, t
             try:
                 c = detect(frame)
                 th = _theta(c.camera)

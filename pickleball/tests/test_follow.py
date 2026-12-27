@@ -100,6 +100,19 @@ def test_a_camera_seen_before_is_found_at_once(seen):
     assert np.isfinite(th[first, 0]) and support[first] > 0.6
 
 
+def test_a_close_up_that_slowly_becomes_the_whole_court(monkeypatch):
+    """同一顆鏡頭先拍特寫，好幾秒之後才慢慢拉開：中間沒有切換，拉開以後也要找得到球場；而且不能每一張都從頭找（很慢）。"""
+    r, real, tried = np.random.default_rng(5), follow.detect, []
+    monkeypatch.setattr(follow, "detect", lambda f: (tried.append(1), real(f))[1])
+    f = follow.Follower()
+    for k in range(220):
+        f.feed(shot(Cam(SIZE, 625 * 8 ** (1 - np.clip((k - 120) / 50, 0, 1)), (10.1, 57.5, 10.6), (10, 30, 3)), k, r), k % 3 == 0)
+    th, support, take = f.result()
+    assert (take == 0).all() and not np.isfinite(th[:100, 0]).any()
+    assert np.isfinite(th[185:, 0]).all() and np.linalg.norm(follow.center(th[200]) - [10.1, 57.5, 10.6]) < 1.0
+    assert len(tried) <= 9
+
+
 @pytest.mark.parametrize("hidden", [None, 2])
 def test_a_court_that_only_matches_lengthwise_is_noticed_and_put_right(monkeypatch, hidden):
     """切鏡頭那一刻對歪了：場地前後差了一截，直的線還是對得上，橫的線全都沒對上。之後要自己發現，前面那幾張也要改回來。

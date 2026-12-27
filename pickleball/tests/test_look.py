@@ -16,6 +16,7 @@ from pickleball_analyzer import ahead, cells, look, marks, solve, stamp, study
 from pickleball_analyzer.calibrate import _theta
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
+from pickleball_analyzer.marks import UNSURE
 from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 
 SIZE, LAG = (960, 540), 0.17
@@ -373,6 +374,23 @@ def test_a_match_from_start_to_finish(match):
     assert found["about"]["measured"]["聲音比畫面晚"] in ("0.16 秒", "0.17 秒", "0.18 秒")
     sheet = marks.refresh(marks.fresh(), found["rallies"], found["about"], found["teams"])
     assert [r["final"]["total"] for r in marks.shown(sheet)["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+
+
+def test_one_rally_that_fails_does_not_spoil_the_others(match, monkeypatch):
+    """第二分算到一半出錯：只有那一分填「無法判斷」，後面的照樣做完，整場也不會停在最後一步。"""
+    video, out, looked, truth = match
+    fill, solved = study.cells.fill, study._solve
+    for name, broken in (("fill", lambda r, *a: 1 / 0 if r["id"] == "r1" else fill(r, *a)), ("_solve", None)):
+        with monkeypatch.context() as m:
+            if name == "fill":
+                m.setattr(study.cells, "fill", broken)
+            else:  # 最後一起重算的時候才出錯
+                m.setattr(study, "_solve", lambda w, *a: 1 / 0 if len(w.plays) and abs(w.raw.t[0] - 20) < 1 else solved(w, *a))
+            shutil.rmtree(out, ignore_errors=True)
+            found = study.study(video, out)
+        bad = found["rallies"][1]["auto"]
+        assert bad["total"]["v"] == UNSURE and "出錯" in bad["total"]["why"] and bad["serve"]["v"] in ("A", "B") and found["rallies"][1]["shots"] == []
+        assert [found["rallies"][k]["auto"]["total"]["v"] for k in (0, 2)] == [len(truth[k]["hits"]) for k in (0, 2)] and all(r["looked"] for r in found["rallies"])
 
 
 def test_a_match_analyzed_on_another_computer_only_needs_the_video(match, monkeypatch):

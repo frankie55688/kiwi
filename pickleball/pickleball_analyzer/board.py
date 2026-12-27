@@ -969,9 +969,12 @@ def sharpen(path: str, board: Board, points: list[Point], fps: float = 10.0) -> 
 
     要讀圓點和分數，不能只比畫面有沒有變：計分板有一點透明，切鏡頭的時候後面的畫面也會跟著變。
     """
-    read = Reader()
+    read, face = Reader(), board.face
+    wide = [int(round(v * WIDE)) - board.box[0] for v in face.box[::2]] if face else []
 
-    def lean(c, p: Point, left: float) -> int:  # 這一張比較像打之前（負的）還是打之後（正的）。看不出來：0
+    def lean(c, p: Point, left: float) -> int:  # 這一張比較像打之前（負的）還是打之後（正的）。看不出來、計分板不在畫面上：0
+        if face and not face.on(_small(c[None, :, slice(*wide)], face.look.shape[::-1]))[0]:
+            return 0
         dots, got = _peek(c, board, read, left)
         row, server, after = _next(p)
         v = 0

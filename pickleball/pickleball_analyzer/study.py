@@ -100,6 +100,13 @@ def _together(seen: list[Seen], clicks: np.ndarray) -> tuple[solve.Stand, float 
     return where, None if lag is None else round(lag, 2)
 
 
+def _failed(r: dict):
+    """這一分算的時候程式出錯：只有這一分填「無法判斷」，不能連累別的分。"""
+    traceback.print_exc()
+    r["auto"].update({f: {"v": UNSURE, "c": "低", "why": "細看這一分的時候程式出錯了"} for f in cells.SHOTS})
+    r["shots"] = []
+
+
 def _ends(rows: list[dict], seen: dict[str, Seen]) -> list[tuple[str | None, float]]:
     """每一分，A 隊在畫面的哪一邊（cells.ends）：由看得到的發球一起決定。"""
     first = []
@@ -119,12 +126,19 @@ def _settle(rows: list[dict], seen: dict[str, Seen], lag: float | None, clicks: 
         p, later = cells.parts(w.plays, serve) if w is not None else (None, None)
         if p is None or winner is None or (later or p).winner in (None, winner):
             continue
-        s, old = w.scene, (w.scene.rallies, w.plays)
-        solve.decode(s, clicks, lag, cells.judge(winner, s.feet, s.fps, s.t, s.ball))
-        w.plays = [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies]
-        p, later = cells.parts(w.plays, serve)
-        if p is None or (later or p).raw.extra >= NEVER or (later or p).winner not in (None, winner):
-            s.rallies, w.plays = old
+        s, old, n = w.scene, (w.scene.rallies, w.plays), len(p.shots) + (len(later.shots) if later else 0)
+        try:
+            solve.decode(s, clicks, lag, cells.judge(winner, s.feet, s.fps, s.t, s.ball))
+            w.plays = [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies]
+            p, later = cells.parts(w.plays, serve)
+        except Exception:  # noqa: BLE001 — 留著原來的答案
+            traceback.print_exc()
+            p = None
+        last = later or p
+        if p is None or last.raw.extra >= NEVER or last.winner not in (None, winner) or abs(len(p.shots) + (len(later.shots) if later else 0) - n) > 2:
+            s.rallies, w.plays = old  # 只能換最後怎麼結束：前面看到的好幾拍不能為了對上計分板就不要了
+        else:
+            last.raw.extra = max(last.raw.extra, 1.0)  # 不管差多少，都是照計分板挑的：信心最高只到「中」
 
 
 def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool]]:
@@ -134,8 +148,13 @@ def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool
         w = seen.get(r["id"])
         if w is None:
             continue
-        got, r["shots"] = cells.fill(r, w.plays, end, w.scene)
-        short[r["id"]] = cells.short(r, w.plays, end, w.scene)
+        try:
+            got, r["shots"] = cells.fill(r, w.plays, end, w.scene)
+            short[r["id"]] = cells.short(r, w.plays, end, w.scene)
+        except Exception:  # noqa: BLE001
+            _failed(r)
+            short[r["id"]] = (False, False)
+            continue
         r["auto"].pop("note", None)
         r["auto"].update({f: r["cut"][f] for f in ("start", "end")})
         r["auto"].update(got)
@@ -205,9 +224,9 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
                 short = _fill(rows, seen)[r["id"]]
             except Broken:
                 raise
-            except Exception:  # noqa: BLE001 — 一分看不出來，不能讓整場停下來
-                traceback.print_exc()
-                r["auto"].update({f: {"v": UNSURE, "c": "低", "why": "細看這一分的時候程式出錯了"} for f in cells.SHOTS})
+            except Exception:  # noqa: BLE001
+                seen.pop(r["id"], None)
+                _failed(r)
             r["looked"] = not _wider(r, short, found["length"])
             if not r["looked"]:
                 todo.append(r)
@@ -217,8 +236,12 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
         eyes.close()
     if seen:  # 前面幾分算的時候，還不知道整場的鏡頭方向和聲音差
         stand, lag = _together(list(seen.values()), clicks)
-        for w in seen.values():
-            _solve(w, stand, lag, clicks)
+        for r in rows:
+            try:
+                r["id"] in seen and _solve(seen[r["id"]], stand, lag, clicks)
+            except Exception:  # noqa: BLE001
+                seen.pop(r["id"])
+                _failed(r)
         _settle(rows, seen, lag, clicks)
         _fill(rows, seen)
         found["about"]["measured"] = {"聲音比畫面晚": "聽不出來，沒有用聲音" if lag is None else f"{lag:.2f} 秒", "鏡頭": f"{len(stand.spots)} 個位置",
