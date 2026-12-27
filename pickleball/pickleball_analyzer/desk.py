@@ -25,6 +25,7 @@ from urllib.parse import unquote, urlparse
 from . import agree, marks
 from .fetch import is_link
 from .serve import MARK, VIDEO_TYPES, WEB, Handler, Server, _reason, _stop
+from .stamp import code
 
 STAGES = {"download": "下載影片", "cut": "切出每一分", "look": "細看每一分"}
 FILES = {"video", "desk.js", "mark.js", "mark.css", "icon.png", "bc-SemiBold.woff2", "bc-Bold.woff2"}
@@ -63,7 +64,7 @@ class Desk:
     """所有比賽和它們的標記表。"""
 
     def __init__(self, root: str, cookies: str | None = None):
-        self.root, self.cookies = os.path.abspath(root), cookies
+        self.root, self.cookies, self.code = os.path.abspath(root), cookies, code()
         os.makedirs(self.root, exist_ok=True)
         self.lock, self.todo, self.matches, self.sheets, self.process = threading.RLock(), queue.Queue(), {}, {}, {}
         for name in sorted(os.listdir(self.root)):
@@ -127,7 +128,7 @@ class Desk:
     def view(self, m: Match) -> dict:
         s = self.sheet(m)
         rows = marks.counted(s)
-        return {**asdict(m), "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "stage_name": STAGES.get(m.stage, ""),
+        return {**asdict(m), "outdated": m.state == "done" and s["about"].get("code", self.code) != self.code, "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "stage_name": STAGES.get(m.stage, ""),
                 "sample": s.get("sample") and {"n": len(s["sample"]["ids"]), "done": sum(bool(r.get("locked")) for r in rows if r["id"] in s["sample"]["ids"])}}
 
     # ---------------------------------------------------------------- 標記表
@@ -203,7 +204,7 @@ class Desk:
         with self.lock:
             ms = [self.matches[i] for i in ids if i in self.matches] or list(self.matches.values())
             both = lambda q: {"blind": agree.pool([agree.blind(self.sheet(m)) for m in q]), "old": agree.pool([r for m in q if (r := self.against(m))])}
-            return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]),
+            return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]), "mixed": len({json.dumps([a.get("code"), a.get("models")], sort_keys=True) for m in ms if (a := self.sheet(m)["about"])}) > 1,
                     "matches": [{"id": m.id, "title": m.title, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
 
     # ---------------------------------------------------------------- 背景執行緒

@@ -27,13 +27,14 @@ from .ahead import Ahead, Broken
 from .cut import cut, edge
 from .fetch import fetch, is_link
 from .marks import UNSURE
+from .stamp import code
 
 STAGES = ("cut", "look")  # 目前做到哪些階段；多一個階段，舊的結果就會重算
-LOOK = 2  # 細看畫面的做法改了就加一：以前存的要重看
+LOOK = 3  # 細看畫面的做法改了就加一：以前存的要重看
+SHARP = 1000  # 畫面的高度不到這麼多：提醒畫質會影響答案
 BOARD = "board.npz"  # 這一場的計分板平常長什麼樣子（board.Face）
 ROOM = 2.0  # 細看之後，播放時前後各留幾秒
 WIDER = (20.0, 40.0)  # 看完才發現這一分被切斷了：前面或後面多看幾秒，再看一次（最多兩次）
-JUDGES = ("analytics", "ball", "board", "calibrate", "camera", "cells", "court", "cut", "decoder", "events", "eye", "fast", "finder", "follow", "look", "physics", "players", "rallies", "solve", "study")
 
 
 def _save(path: str, value: dict):
@@ -53,15 +54,6 @@ def _versions() -> dict:
         except PackageNotFoundError:
             pass
     return out
-
-
-def _code() -> str:
-    """判斷用到的程式的識別碼。改了任何一個判斷，舊的答案就會重算（看過的畫面不重看）；也查得到論文裡的答案是哪一版算的。"""
-    h = hashlib.sha256()
-    for name in JUDGES:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"), "rb") as f:
-            h.update(f.read().replace(b"\r\n", b"\n"))
-    return h.hexdigest()[:8]
 
 
 def _models() -> dict:
@@ -113,6 +105,8 @@ def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool
     for r in rows:
         w, get = seen.get(r["id"]), lambda f: r["auto"].get(f, {}).get("v")
         p = max((p for p in w.plays if p.served and p.shots), key=lambda p: len(p.shots), default=None) if w else None
+        while p and (q := cells.near(w.plays, p, -1)):  # 被拆成兩段的時候，前面那一段的第一拍才是發球
+            p = q if q.served else None
         first.append({"serve": get("serve"), "side": p.shots[0]["side"] if p else None, "new_game": bool(get("new_game"))})
     for r, end in zip(rows, cells.ends(first)):
         w = seen.get(r["id"])
@@ -230,7 +224,7 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
     if not os.path.isfile(path):
         raise ValueError(f"找不到影片檔：{path}")
     store, models = os.path.join(folder, "found.json"), _models()
-    about = {"version": __version__, "code": _code(), "stages": list(STAGES if models else STAGES[:1]), "packages": _versions(), "models": models, "settings": cells.settings() if models else {},
+    about = {"version": __version__, "code": code(), "stages": list(STAGES if models else STAGES[:1]), "packages": _versions(), "models": models, "settings": cells.settings() if models else {},
              "video": {"name": os.path.basename(path), "bytes": os.path.getsize(path)}}
     try:
         with open(store, encoding="utf-8") as f:
@@ -250,6 +244,8 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
         found["teams"] = {"A": {"where": "計分板上面那一隊"}, "B": {"where": "計分板下面那一隊"}} if found["board"] else {"A": {"where": "第一分在畫面近端的那一隊"}, "B": {"where": "第一分在畫面遠端的那一隊"}}
         if not models:
             found["note"].append("這台電腦還沒有裝好細看畫面要用的東西（onnxruntime 和兩個模型檔），所以只切出每一分，每一拍要自己找。")
+        elif min(size) < SHARP:
+            found["note"].append(f"這支影片的畫質是 {min(size)}p，球在畫面上比較小、比較容易跟丟，總拍數和球種會比較常錯。有 1080p 的版本，請改用那一版。")
         _save(store, found)
     note({"found": 1})
 

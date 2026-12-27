@@ -87,9 +87,12 @@ def test_from_a_video_file_to_a_marked_table(made):
     c = Client(d / "matches")  # 關掉再開：接著做
     m = c.get(f"/api/m/{i}")
     assert m["sheet"]["place"] == {"id": b} and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"}
+    assert m["match"]["outdated"] is False
+    c.desk.sheet(c.desk.matches[i])["about"]["code"] = "舊版"  # 程式更新了，這一場是以前算的
+    assert c.get("/api/matches")["matches"][0]["outdated"] is True
     c.post(f"/api/m/{i}/start")  # 重新分析，自己標的不會不見
     m = c.wait(i)
-    assert m["match"]["state"] == "done" and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"}
+    assert m["match"]["state"] == "done" and m["sheet"]["rallies"][0]["mine"] == {"third": "抽球"} and m["match"]["outdated"] is False
 
     # 信度：抽樣 → 隱藏答案 → 標完 → 報告
     draw = c.post("/api/draw", {"ids": [i], "n": 3, "seed": 7})
@@ -115,7 +118,11 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert r.status == 400
 
     rep = c.get("/api/report")
-    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None}
+    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None} and rep["mixed"] is False
+    j = c.desk.new("另一場", "x.mp4").id  # 不同版程式算的兩場，不可以合起來看
+    c.desk.sheet(c.desk.matches[j])["about"] = {"code": "舊版"}
+    assert c.get(f"/api/report?{i},{j}")["mixed"] is True and c.get(f"/api/report?{i}")["mixed"] is False
+    c.post(f"/api/m/{j}/delete")
     c.post(f"/api/m/{i}/tuned", {"on": True})  # 拿來調整過程式的比賽：數字分開放，不和測試的混在一起
     rep = c.get("/api/report")
     assert rep["old"] is rep["blind"] is None and rep["tuned"]["old"]["fields"]["serve"]["n"] == len(truth) and rep["matches"][0]["tuned"]

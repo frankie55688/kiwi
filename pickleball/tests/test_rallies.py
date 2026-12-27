@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import wave
 
+import cv2
 import numpy as np
 import pytest
 from noise import RATE, Hall, energy
@@ -110,3 +111,15 @@ def test_reads_sound_and_key_frames_from_a_file(tmp_path):
     silent = tmp_path / "s.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=25:d=2", "-c:v", "mpeg4", str(silent)], check=True)
     assert rallies.energy(str(silent)) is None and len(rallies.shots(str(silent))[0]) >= 1
+
+
+def test_a_turning_camera_is_not_a_cut():
+    """關鍵幀放得很密的影片：鏡頭跟著球轉，前後兩張差很多，可是平移之後就一樣。換到另一台攝影機才是切鏡頭。"""
+    r = np.random.default_rng(2)
+    wide = [cv2.GaussianBlur(cv2.resize(r.integers(0, 255, (6, 24), np.uint8), (160, 18), interpolation=cv2.INTER_CUBIC), (0, 0), 1.0) for _ in range(2)]
+    x = np.stack([w[:, a:a + 32] for w in wide for a in range(0, 50, 5)])
+    t = 1.5 * np.arange(len(x))
+    plain = x.reshape(len(x), -1).astype(float)
+    assert np.mean([np.corrcoef(p, q)[0, 1] < rallies.SAME for p, q in zip(plain, plain[1:])]) > 0.8  # 直接比的話，每一張都像切了鏡頭
+    cut, _ = rallies.look(t, x)
+    assert len(cut) == 1 and cut[0, 0] <= t[10] <= cut[0, 1]

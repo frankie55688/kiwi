@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import pytest
 
-from pickleball_analyzer import ahead, cells, look, marks, solve, study
+from pickleball_analyzer import ahead, cells, look, marks, solve, stamp, study
 from pickleball_analyzer.calibrate import _theta
 from pickleball_analyzer.camera import Camera
 from pickleball_analyzer.court import Court
@@ -361,6 +361,7 @@ def test_a_match_from_start_to_finish(match):
     told = []
     found = study.study(video, out, told.append)
     assert looked() == [0, 20, 40] and found["about"]["stages"] == ["cut", "look"]
+    assert len(found["note"]) == 1 and f"{SIZE[1]}p" in found["note"][0]  # 畫質低：要提醒
     f = [d["f"] for d in told if d.get("stage") == "look"]
     assert sum("found" in d for d in told) == 5 and f == sorted(f) and f[-1] < 1  # 每看完一分就更新
     for k, r in enumerate(found["rallies"]):
@@ -495,7 +496,7 @@ def test_every_module_that_decides_an_answer_is_in_the_record():
         name = todo.pop()
         seen.add(name)
         todo |= uses(name) - seen
-    assert seen - {"ahead", "fetch", "marks"} == set(study.JUDGES)  # 這三個只負責開行程、下載、存檔
+    assert seen - {"ahead", "fetch", "marks", "stamp"} == set(stamp.JUDGES)  # 這幾個只負責開行程、下載、存檔、算識別碼
 
 
 def test_a_graphics_card_that_gives_up_is_replaced_by_the_processor(match):

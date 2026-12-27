@@ -22,6 +22,7 @@ RHYTHM, FAST, SLOW = 0.95, 0.7, 0.45  # 兩拍之間通常隔幾秒；比它快�
 LONGEST = 4.2  # 隔這麼久就不會是同一個來回
 LEAD, TAIL = 3.5, 3.5  # 建議的範圍往前、往後多留幾秒：頭尾各可能有一兩拍沒聽到
 SAME = 0.88  # 兩張小圖的相關係數高於這個，就是同一個鏡位
+TURNED = 0.8  # 平移之後的相關係數高於這個，只是鏡頭在轉，不是切鏡頭
 LONG = 45  # 影片比這個長（秒），就值得先找回合再分析
 
 
@@ -97,6 +98,19 @@ def clicks(e: np.ndarray) -> np.ndarray:
     return ear.clicks()
 
 
+def _slid(a: np.ndarray, b: np.ndarray, dx: int = 12, dy: int = 5) -> np.ndarray:
+    """兩批小圖 (n, 高, 寬)：平移之後最像的程度，只比重疊的地方。"""
+    a, b = np.asarray(a, np.float32), np.asarray(b, np.float32)
+    (n, h, w), best = a.shape, np.full(len(a), -1.0)
+    for y in range(-dy, dy + 1):
+        for x in range(-dx, dx + 1):
+            p = a[:, max(0, y):h + min(0, y), max(0, x):w + min(0, x)].reshape(n, -1)
+            q = b[:, max(0, -y):h + min(0, -y), max(0, -x):w + min(0, -x)].reshape(n, -1)
+            p, q = p - p.mean(1, keepdims=True), q - q.mean(1, keepdims=True)
+            best = np.maximum(best, (p * q).sum(1) / (np.sqrt((p * p).sum(1) * (q * q).sum(1)) + 1e-3))
+    return best
+
+
 def look(t: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """關鍵幀的小圖 → 哪兩張之間切了鏡頭 [[最早, 最晚的秒數]…]，以及每一張的鏡位佔整支影片的比例。"""
     t, y = np.asarray(t, float), np.asarray(x, np.float32).reshape(len(x), -1)
@@ -104,6 +118,8 @@ def look(t: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     y /= np.linalg.norm(y, axis=1, keepdims=True) + 1e-3
     gap = np.diff(t)
     k = np.where((y[1:] * y[:-1]).sum(1) < SAME)[0]
+    if np.ndim(x) == 3 and len(k):
+        k = k[_slid(np.asarray(x)[k], np.asarray(x)[k + 1]) < TURNED]
     early = gap[k] < 0.9 * np.percentile(gap, 90)  # 比平常早來的關鍵幀，就是因為切了鏡頭才放的
     span = np.gradient(t)  # 每一張代表多長的時間
     share = np.array([span[y @ v > SAME].sum() for v in y]) / max(span.sum(), 1e-6)

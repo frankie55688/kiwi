@@ -39,7 +39,7 @@ class Raw:
     t: np.ndarray  # (n,) 每一張是影片的第幾秒
     size: tuple[int, int]
     th: np.ndarray  # (n, 8) 鏡頭參數；NaN = 看不到球場
-    support: np.ndarray  # (n,) 球場線對得上幾成
+    support: np.ndarray  # (n,) 球場線對得上幾成（橫過球場的線不夠多，就打折）
     take: np.ndarray  # (n,) 第幾個連續鏡頭
     ball: np.ndarray  # (m, 4) 第幾張、x、y、分數
     people: np.ndarray  # (k, 57) 第幾張、外框 4、分數、17 個關節 × 3

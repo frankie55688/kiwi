@@ -20,18 +20,22 @@ function card(m) {
   const p = el('p', m.state === 'error' ? 'bad' : '', m.state === 'error' ? m.message : m.state === 'stopped' ? m.message : m.state === 'queued' ? '排隊等分析' : busy ? `${m.stage_name || '準備中'}${m.of ? `：${m.done} / ${m.of} 分` : `：${Math.round(100 * m.progress)}%`}${m.rallies ? '，已經可以開始確認' : ''}` : `分析好了，${mmss(m.length)}，${m.rallies} 分`)
   left.append(p); if (m.rallies) left.append(el('p', '', `已看 ${m.seen} / ${m.rallies} 分${m.sample ? `　信度抽樣標完 ${m.sample.done} / ${m.sample.n} 分` : ''}`))
   for (const x of m.note) left.append(el('p', 'warn', x))
+  if (m.outdated) left.append(el('p', 'warn', '這一場是用舊版程式算的。要和其他場放在一起比，請按「重新分析」，讓每一場都用同一版。'))
   if (m.rallies) { const l = el('label', 'sw small'), i = el('input'); i.type = 'checkbox'; i.checked = m.tuned; i.onchange = () => ask(`/api/m/${m.id}/tuned`, { on: i.checked }).then(load); l.append(i, '拿來調整程式的（不算準確率）'); left.append(l) }
   const b = (t, fn, cls) => { const e = el('button', cls || '', t); e.onclick = fn; return e }
   if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b('繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
+  if (m.outdated) act.append(b('重新分析', () => again(m)))
   act.append(b('刪除', () => sure(m), 'quiet'))
   if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a) }
   d.append(left, act); if (busy) { const pb = el('div', 'pb'), i = el('i'); i.style.width = 100 * (m.of ? m.done / m.of : m.progress) + '%'; pb.append(i); d.append(pb) }
   return d
 }
-function sure(m) {
-  const d = $('#dlg'), f = el('form'), no = el('button', '', '不要刪'), yes = el('button', 'main', '刪除'); f.method = 'dialog'; f.append(no, yes); f.style.gap = '10px'
-  yes.onclick = () => ask(`/api/m/${m.id}/delete`).then(load); d.replaceChildren(el('h2', '', `刪除「${m.title}」？`), el('p', '', '影片和標記會搬到標記工具資料夾裡的「已刪除」，沒有真的消失，需要時可以搬回來。'), f); d.showModal()
+function dialog(title, texts, no, yes, fn) {
+  const d = $('#dlg'), f = el('form'), n = el('button', '', no), y = el('button', 'main', yes); f.method = 'dialog'; f.append(n, y); f.style.gap = '10px'
+  y.onclick = fn; d.replaceChildren(el('h2', '', title), ...texts.map(t => el('p', '', t)), f); d.showModal()
 }
+const sure = m => dialog(`刪除「${m.title}」？`, ['影片和標記會搬到標記工具資料夾裡的「已刪除」，沒有真的消失，需要時可以搬回來。'], '不要刪', '刪除', () => ask(`/api/m/${m.id}/delete`).then(load))
+const again = m => dialog(`用現在這一版重新分析「${m.title}」？`, ['可能要跑和第一次一樣久。你標過的都會留著；軟體的答案會換成新的，舊的也另外存著。', ...(m.sample && m.sample.done ? ['這一場已經標過信度、看過軟體的答案了。換了一版程式，照你的規則就不能再拿來當測試，要換沒用過的比賽。'] : [])], '先不要', '重新分析', () => ask(`/api/m/${m.id}/start`).then(load))
 const tell = (e, t, bad) => { e.textContent = t; e.className = bad ? 'bad' : '' }
 $('#add').onsubmit = async e => { e.preventDefault(); try { await ask('/api/matches', { source: $('#src').value }); $('#src').value = ''; tell($('#msg'), '加進去了，正在分析。'); load() } catch (x) { tell($('#msg'), x.message, true) } }
 $('#file').onchange = e => {
@@ -66,6 +70,7 @@ $('#rep').onclick = async () => {
   const up = d.matches.map(m => { const l = el('div', 'add'), f = el('label', '', `${m.title}：放舊標記表（Excel）`), i = el('input'), w = el('input'); w.type = 'text'; w.placeholder = '場次編號，例如 S1（只有一場就空著）'; i.type = 'file'; i.accept = '.xlsx'; i.onchange = async () => { try { await post(`/api/m/${m.id}/old?${encodeURIComponent(w.value.trim())}`, i.files[0]); $('#rep').click() } catch (x) { tell($('#msg2'), x.message, true) } }; f.append(i); l.append(w, f); return l })
   const of = on => d.matches.filter(m => m.tuned === on).map(m => m.title).join('、')
   box.replaceChildren(el('h2', '', '一致性報告'), el('p', '', 'kappa 達到 .80 的欄位（綠色），軟體先填、你確認；沒達到的（紅色），到標記畫面的「設定」關掉，由你自己標。「無法判斷」算不一致，漏掉的分另外列。'),
+    ...(d.mixed ? [el('p', 'warn', '這幾場不是用同一版程式和模型算的，合起來的數字不能用。請先在上面按「重新分析」，讓每一場都用同一版。')] : []),
     ...(of(false) ? part('測試的比賽：' + of(false), '', d) : []), ...(of(true) ? part('調整程式用的比賽：' + of(true), '程式就是看著這幾場調整的，數字一定偏高。只能參考，不能當成準確率。', d.tuned) : []), ...up)
   box.scrollIntoView({ behavior: 'smooth' })
 }

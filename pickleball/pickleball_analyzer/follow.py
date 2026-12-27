@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -20,6 +21,9 @@ WIDTH = 960
 GOOD, LINES = 0.55, 5  # 剛換鏡頭：看得到的線至少要對上這麼多、這麼多條，才算找到球場
 KEEP, FEW = 0.3, 3  # 已經在追的：看得到兩三條線就夠（人站在線上、低角度時很常見）
 TRIES = (1, 9, 30)  # 換鏡頭之後第幾次看的時候，去找沒見過的球場（很慢；第一張常常還在轉場）
+WIDE = (0.04, 0.015, 0.004)  # 放寬範圍再對一次
+SURE, BETTER = 0.8, 0.05  # 線對上不到這麼多，就可能卡在差一點的位置：每看 5 張放寬再對一次，多對上這麼多才換
+ACROSS = 0.45, 3  # 橫過球場的線（底線、非截擊區線、網子）：對上這麼多成才算對上；要有這麼多條，前後的距離才可靠
 
 
 def tiny(f: np.ndarray) -> np.ndarray:
@@ -58,12 +62,24 @@ class Library:
 
 _X, _N, _NET = _model()
 _LINE = _line_id(_X, _N)
+_WIDTHWISE = np.array([np.ptp(_X[_LINE == k, 1]) < 1.0 for k in range(_LINE.max() + 1)])  # 這條線是不是橫過球場的
 
 
-def lock(soft: np.ndarray, th: np.ndarray, reach=(0.012, 0.004), drift: float = 0.06) -> tuple[np.ndarray, float, int, float]:
-    """接著上一張往下追：攝影機的位置幾乎不變（drift 呎），只有方向和焦距會變，所以看得到兩三條線就夠。
+class Fit(NamedTuple):
+    th: np.ndarray  # 參數
+    share: float = 0.0  # 看得到的線對上幾成
+    count: int = 0  # 對上幾條線
+    err: float = 99.0  # 誤差像素
+    across: float = 0.0  # 橫過球場的線夠不夠：1 是夠。只有直的線對上的時候，畫面看起來差不多，球員離網多遠卻是錯的
 
-    → (參數, 看得到的線對上幾成, 對上幾條線, 誤差像素)"""
+    @property
+    def score(self) -> float:
+        """多可靠：這就是存下來的「對上幾成」。"""
+        return self.share * self.across
+
+
+def lock(soft: np.ndarray, th: np.ndarray, reach=(0.012, 0.004), drift: float = 0.06) -> Fit:
+    """接著上一張往下追：攝影機的位置幾乎不變（drift 呎），只有方向和焦距會變，所以看得到兩三條線就夠。"""
     size, C0 = (soft.shape[1], soft.shape[0]), center(th)
     p, prior = np.r_[th[:4], 0, 0, 0], np.r_[np.zeros(4), np.full(3, 1 / drift**2)]
 
@@ -97,13 +113,24 @@ def lock(soft: np.ndarray, th: np.ndarray, reach=(0.012, 0.004), drift: float = 
                 A = (J * g[:, None]).T @ J
                 p = p - np.linalg.solve(A + np.diag(prior + 1e-3 * np.diag(A) + 1e-9), (J * g[:, None]).T @ r + prior * p)
     _, n, w, off, con, inside = measure(max(4.0, 0.006 * size[0]))
-    vis = inside & ~_NET
-    good = (con > 0) & (np.abs(off) < np.maximum(2.0, 0.5 * w)) & vis
-    seen, hit = np.bincount(_LINE, vis), np.bincount(_LINE, good)
-    out = full(p)
+    good, vis = (con > 0) & (np.abs(off) < np.maximum(2.0, 0.5 * w)) & inside, inside & ~_NET
+    seen, hit = np.bincount(_LINE, inside, len(_WIDTHWISE)), np.bincount(_LINE, good, len(_WIDTHWISE))
+    wide = _WIDTHWISE & (seen >= 5)
+    across = min(1.0, float((hit[wide] >= ACROSS[0] * seen[wide]).sum()) / min(ACROSS[1], wide.sum())) if wide.any() else 0.0
+    out, good = full(p), good & ~_NET
     if vis.sum() < 20 or not sane(out):
-        return th, 0.0, 0, 99.0
-    return out, float(good.sum() / vis.sum()), int(((hit > 0.35 * seen) & (hit >= 5)).sum()), float(np.median(np.abs(off[good]))) if good.any() else 99.0
+        return Fit(th)
+    seen, hit = np.bincount(_LINE, vis), np.bincount(_LINE, good)
+    return Fit(out, float(good.sum() / vis.sum()), int(((hit > 0.35 * seen) & (hit >= 5)).sum()), float(np.median(np.abs(off[good]))) if good.any() else 99.0, across)
+
+
+def _pack(soft: np.ndarray) -> np.ndarray:
+    """白線圖存成一個位元組一格，之後回頭看用。"""
+    return np.clip(soft + 60, 0, 255).astype(np.uint8)
+
+
+def _open(s: np.ndarray) -> np.ndarray:
+    return s.astype(np.float32) - 60
 
 
 class Follower:
@@ -112,15 +139,16 @@ class Follower:
     def __init__(self, library: Library | None = None):
         self.lib = library or Library()
         self.th: list = []  # 每一張的相機參數；None = 看不到球場，或還沒看
-        self.support: list = []
+        self.support: list = []  # 每一張多可靠（Fit.score）
         self.take: list = []  # 每一張是第幾個連續鏡頭
         self.keys: list[int] = []  # 看過的是哪幾張
         self._takes, self._age, self._last, self._soft, self._held = -1, 0, None, [], 0
+        self._weak: list = []  # 線對得不夠多的那幾張：找到更好的答案，再回頭改
 
     def feed(self, frame: np.ndarray, look: bool = True):
         t, i = tiny(frame), len(self.th)
         if self._last is None or float((t * self._last).sum()) < 0.6:  # 切鏡頭了
-            self._takes, self._age, self._soft, self._held = self._takes + 1, 0, [], 0
+            self._takes, self._age, self._soft, self._held, self._weak = self._takes + 1, 0, [], 0, []
             look = True
         self.th.append(None), self.support.append(0.0), self.take.append(self._takes)
         self._last = t
@@ -128,69 +156,105 @@ class Follower:
             self._look(i, frame, t)
 
     def settled(self, i: int) -> bool:
-        """第 i 張（看過的）的答案不會再變了。這個鏡頭還沒找到球場的時候，之後可能會往回補。"""
+        """第 i 張（看過的）看不看得到球場，不會再變了。這個鏡頭還沒找到球場的時候，之後可能會往回補。"""
         return self.th[i] is not None or all(k != i for k, _ in self._soft)
 
     def _look(self, i: int, frame: np.ndarray, t: np.ndarray):
         soft = soften(line_image(frame))
         old = [k for k in self.keys[-2:] if self.take[k] == self._takes and self.th[k] is not None]
-        th, share = None, 0.0
+        got = None
         if self._age and old and old[-1] == self.keys[-1]:
             was = self.th[old[-1]]
             guess = was
             if len(old) == 2 and np.abs(was - self.th[old[0]])[:4].max() < 0.08:  # 照剛才轉動的速度往前猜
                 guess = was + (was - self.th[old[0]]) * (i - old[1]) / (old[1] - old[0])
-            for start, reach in ((guess, (0.012, 0.004)), (was, (0.04, 0.015, 0.004))):
-                th, share, count, err = lock(soft, start, reach)
-                if fine := share > KEEP and count >= FEW and err < 1.2:
+            for start, reach in ((guess, (0.012, 0.004)), (was, WIDE)):
+                got = lock(soft, start, reach)
+                if fine := got.share > KEEP and got.count >= FEW and got.err < 1.2:
                     break
             if fine:
                 self._held = 0
-                if self._age % 5 == 0 and share > GOOD and count >= LINES:
-                    self.lib.add(t, th)
+                if got.score < SURE and self._age % 5 == 0:
+                    got = self._better(soft, t, got)
+                if got.score < SURE:
+                    self._weak = [*self._weak[-90:], (i, _pack(soft))]
+                elif self._weak:
+                    self._redo(got.th)
+                if self._age % 5 == 0 and got.share > GOOD and got.count >= LINES and got.across == 1:
+                    self.lib.add(t, got.th)
             else:  # 線暫時被人擋住：先沿用
-                th, share, self._held = (was, 0.0, self._held + 1) if self._held < 4 else (None, 0.0, 0)
-        if th is None:
+                got, self._held = (Fit(was), self._held + 1) if self._held < 4 else (None, 0)
+                if got is not None:
+                    self._weak = [*self._weak[-90:], (i, _pack(soft))]
+        if got is None:
             if self._age < 2 or self._age % 3 == 0 or self._age in TRIES:
-                th, share = self._find(frame, soft, t)
-            if th is None:
-                self._soft = [*self._soft[-30:], (i, np.clip(soft + 60, 0, 255).astype(np.uint8))]
+                got = self._find(frame, soft, t)
+            if got is None:
+                self._soft = [*self._soft[-30:], (i, _pack(soft))]
             else:
-                self._back(th)
-        self.th[i], self.support[i] = th, share
+                self._back(got.th)
+                if got.score < SURE:
+                    self._weak.append((i, _pack(soft)))
+        if got is not None:
+            self.th[i], self.support[i] = got.th, got.score
         self.keys.append(i)
         self._age += 1
 
-    def _find(self, frame, soft, t):
+    def _find(self, frame, soft, t) -> Fit | None:
         """沒有上一張可以接：先試看過的鏡頭，再從白線重新找。"""
-        best = (0.0, None)
+        best = None
         for q in self.lib.near(t):
-            th, share, count, err = lock(soft, q, (0.04, 0.015, 0.004), 1.0)
-            if err < 0.8 and count >= LINES and share > best[0]:
-                best = (share, th)
-            if best[0] > 0.8:
+            f = lock(soft, q, WIDE, 1.0)
+            if f.err < 0.8 and f.count >= LINES and f.share >= GOOD and (best is None or f.score > best.score):
+                best = f
+            if best is not None and best.score > SURE:
                 break
-        if best[0] < GOOD and self._age in TRIES:
+        if best is None and self._age in TRIES:
             try:
                 c = detect(frame)
                 th = _theta(c.camera)
                 if c.trust and c.trust > 0.75 and c.error_px < 0.8 and c.support > 0.25 and sane(th):
-                    best = (max(c.support, GOOD), th)
+                    best = max((lock(soft, th, r, 1.0) for r in ((), WIDE)), key=lambda f: f.score if f.err < 1.2 else 0.0)
             except NoCourt:
                 pass
-        if best[0] < GOOD:
-            return None, 0.0
-        self.lib.add(t, best[1])
-        return best[1], best[0]
+        if best is not None and best.across == 1:
+            self.lib.add(t, best.th)
+        return best
+
+    def _better(self, soft, t, now: Fit) -> Fit:
+        """線對得不夠多：放寬範圍再對一次；隔久一點也從看過的鏡頭試。真的多對上才換，前面那幾張也回頭改。"""
+        best = now
+        for q in [now.th, *(self.lib.near(t, 3) if self._age % 15 == 0 else [])]:
+            f = lock(soft, q, WIDE, 1.0)
+            if f.score > max(now.score + BETTER, best.score) and f.count >= max(now.count, FEW) and f.err < 1.2:
+                best = f
+            if best.score > SURE:
+                break
+        if best is not now:
+            self._redo(best.th)
+        return best
+
+    def _redo(self, th: np.ndarray):
+        """現在對好了：前面對得不夠好的那幾張，往回一張一張重對，沒有變好就停。"""
+        for i, s in reversed(self._weak):
+            f = lock(_open(s), th, (0.02, 0.004))
+            if f.score >= self.support[i] + BETTER and f.count >= FEW and f.err < 1.2:
+                self.th[i], self.support[i], th = f.th, f.score, f.th
+            elif self.support[i] == 0.0:  # 線被擋住、沿用別張的：現在沿用改好的
+                self.th[i] = th
+            else:
+                break
+        self._weak = []
 
     def _back(self, th: np.ndarray):
         """找到球場之前的那幾張：往回接。"""
         for i, s in reversed(self._soft):
-            q, share, count, err = lock(s.astype(np.float32) - 60, th, (0.02, 0.004))
-            if share < KEEP or count < FEW or err > 1.2:
+            f = lock(_open(s), th, (0.02, 0.004))
+            if f.share < KEEP or f.count < FEW or f.err > 1.2:
                 break
-            th = q
-            self.th[i], self.support[i] = q, share
+            self.th[i], self.support[i], th = f.th, f.score, f.th
+            if f.score < SURE:
+                self._weak.insert(0, (i, s))
         self._soft = []
 
     def result(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

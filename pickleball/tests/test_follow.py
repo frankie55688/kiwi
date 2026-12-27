@@ -98,3 +98,38 @@ def test_a_camera_seen_before_is_found_at_once(seen):
     (th, support, _), _, truth = seen
     first = np.where(truth == 3)[0][0]
     assert np.isfinite(th[first, 0]) and support[first] > 0.6
+
+
+@pytest.mark.parametrize("hidden", [None, 2])
+def test_a_court_that_only_matches_lengthwise_is_noticed_and_put_right(monkeypatch, hidden):
+    """切鏡頭那一刻對歪了：場地前後差了一截，直的線還是對得上，橫的線全都沒對上。之後要自己發現，前面那幾張也要改回來。
+    hidden：中間有一張完全看不到線（被人擋住），那一張和它前面的也都要改。"""
+    r, cams = np.random.default_rng(5), [side(k) for k in range(24)]
+    pictures = [shot(c, k, r) for k, c in enumerate(cams)]
+    f = follow.Follower()
+    for p in pictures[:2]:
+        f.feed(p)
+    right = f.th[1]
+    turned = flipped(right, cams[1])
+    wrong = right.copy()
+    wrong[4:7] = -(cv2.Rodrigues(right[1:4])[0] * follow._FLIP) @ (follow.center(right) + [0, 2.1, 0])
+    monkeypatch.setattr(follow.Follower, "_find", lambda self, frame, soft, t: follow.lock(soft, wrong, (), 1.0))
+
+    def off(th, k):
+        g = np.array([20, 44, 0]) - GRID * [1, 1, 0] if turned else GRID
+        a, b = follow._project(th, g, SIZE), cams[k].project(GRID)
+        on = (b > 0).all(1) & (b < SIZE).all(1)
+        return float(np.linalg.norm(a - b, axis=1)[on].max())
+
+    white = follow.line_image
+    f = follow.Follower()
+    for k in range(4):
+        monkeypatch.setattr(follow, "line_image", (lambda q: white(q) * 0) if k == hidden else white)
+        f.feed(pictures[k])
+    assert min(off(f.th[k], k) for k in range(4)) > 30 and max(f.support) < 0.5  # 一開始真的卡住了，而且自己知道不可靠
+    for k in range(4, 24):
+        f.feed(pictures[k])
+    th, support, _ = f.result()
+    clear = [k for k in range(24) if k != hidden]
+    assert max(off(th[k], k) for k in clear) < 2.5 and support[clear].min() > 0.7
+    assert hidden is None or off(th[hidden], hidden) < 12 and support[hidden] == 0  # 沿用隔壁那一張的，而且記著不可靠
