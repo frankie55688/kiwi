@@ -14,7 +14,7 @@ if shutil.which("ffmpeg") is None:
 from broadcast import make, rules  # noqa: E402
 
 from pickleball_analyzer import board  # noqa: E402
-from pickleball_analyzer.cut import cut  # noqa: E402
+from pickleball_analyzer.cut import closing, cut  # noqa: E402
 from pickleball_analyzer.marks import UNSURE  # noqa: E402
 
 
@@ -227,6 +227,16 @@ def test_the_end_of_a_match_is_not_another_rally():
     q = looks(truth[: end + 1], rng)[:-3] + [board.Look(900.0 + 2 * k, True, None, None, truth[end]["final"][2], 0.95) for k in range(5)]
     got = board.decode(q)
     assert len(got) == end + 1 and got[-1].won == truth[end]["won"] and got[-1].sure == "高"
+
+
+def test_the_last_point_of_a_match_belongs_to_the_server():
+    """比賽一結束，計分板就收掉，看不到最後一分變了。發球隊差 1 分就贏、之後計分板又沒有再出現，就是發球隊得分；其他情形不能猜。"""
+    last = lambda row, points, won=-1: board.Point(900.0, float("inf"), row, 2, points, won)  # noqa: E731
+    assert closing(last(0, (10, 5)), 1100.0) and closing(last(1, (5, 10)), 1100.0) and closing(last(0, (12, 11)), 1100.0)
+    assert not closing(last(0, (10, 5)), 920.0)  # 影片馬上就結束了：可能只是剪到這裡
+    assert not closing(last(1, (10, 5)), 1100.0)  # 發球的不是領先的那一隊
+    assert not closing(last(0, (10, 10)), 1100.0) and not closing(last(0, (9, 5)), 1100.0)  # 再得 1 分還贏不了
+    assert not closing(last(0, (10, 5), won=1), 1100.0)
 
 
 def test_nothing_to_read():

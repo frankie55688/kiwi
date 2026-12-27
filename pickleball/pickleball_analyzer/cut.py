@@ -24,6 +24,7 @@ REACH, AFTER = 25.0, 8.0  # 聲音可能只聽到後面的雜音：計分板變�
 OVER = 0.9  # 最後一拍之後，大約幾秒球才死
 STEADY = 0.6  # 計分板有這麼多時間都在畫面上，才能說「不在的時候就是重播」
 BEGUN = 4.0  # 影片開始不到幾秒計分板就變了：那是影片開始之前打完的一分
+GONE = 40.0  # 秒：最後一分打完，計分板這麼久都沒有再出現，才當作比賽結束了
 ONE = 60.0  # 計分板從頭到尾都沒有變：影片不到這麼長，或聽起來也只有一分，才相信真的只有一分
 
 
@@ -188,6 +189,14 @@ def _row(k: int, p, s: Span | None, lo: float, hi: float) -> dict:
     return {"id": f"r{round(10 * (s.first if s else lo)):06d}", "auto": auto, "shots": [], "play": [round(v, 2) for v in play], "room": [round(v, 2) for v in room], "heard": [round(h, 2) for h in s.hits] if s else []}
 
 
+def closing(p, length: float) -> bool:
+    """這是不是比賽的最後一分：發球隊再得 1 分就贏，而且打完之後計分板就收掉了，一直到影片最後都沒有再出現。
+
+    換邊計分的一局只會在發球隊得分的時候結束，所以這一分是發球隊得分。"""
+    mine, his = p.points[p.row] + 1, p.points[1 - p.row]
+    return p.won < 0 <= p.row and mine >= 11 and mine - his >= 2 and length - p.before > GONE
+
+
 def edge(play: list[float], length: float) -> list[bool]:
     """這一段是不是一直到影片的最前面、最後面：可能只拍到半分。"""
     return [play[0] < 0.05, play[1] > length - 0.5]
@@ -227,6 +236,8 @@ def cut(path: str, box=None, tell=None, face: str | None = None) -> dict:
             if p.won < 0 and (s is None or s.score < 2.0):  # 影片最後：計分板還沒變，也聽不出在打球
                 continue
             rows.append(_row(i, p, s, lo, hi))
+            if closing(p, length):
+                rows[-1]["auto"]["winner"] = _cell(TEAMS[p.row], "中", "打完這一分，計分板就沒有再出現。發球隊再得 1 分就贏，一局只會在發球隊得分的時候結束")
             if only:
                 rows[-1]["auto"]["serve"].update(c="中", why="這段影片裡發球的記號一直沒有變，沒辦法核對")
         if len(real) < len(points):
