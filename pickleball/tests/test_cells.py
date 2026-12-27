@@ -201,12 +201,12 @@ def test_a_torn_rally_is_solved_again_as_one(monkeypatch):
     assert solve.torn([over]) and not solve.torn([late])  # 真的死球之後，沒有人 0.2 秒就再打一下
     s = watch(1400)[0]
     asked, torn, one = [], [track(1, 2, 3), track(4, 5)], [track(1, 2, 3, 4, 5)]
-    monkeypatch.setattr(solve, "reconstruct", lambda P, ball, fps, feet, cfg, **k: asked.append(cfg) or (torn if cfg is None else one))
-    assert solve.decode(s) == one and asked == [None, solve.WHOLE]
+    monkeypatch.setattr(solve, "reconstruct", lambda P, ball, fps, feet, cfg, **k: asked.append(cfg) or (torn if cfg is solve.LIVE else one))
+    assert solve.decode(s) == one and asked == [solve.LIVE, solve.WHOLE]
     one = [track(1, 2, 3, 4)]  # 只多一拍：可能是死球之後順手碰的，不改
     assert solve.decode(s) == torn
     torn, asked = [track(1, 2, 3, 4, 5)], []
-    assert solve.decode(s) == torn and asked == [None]
+    assert solve.decode(s) == torn and asked == [solve.LIVE]
 
 
 def test_positions_are_not_trusted_when_only_some_court_lines_fit():

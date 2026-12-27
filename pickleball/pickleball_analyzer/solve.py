@@ -30,7 +30,8 @@ HOVER = 4, 2.0  # 連續幾張都在幾個像素以內：停著不動。飛行�
 WIPE = 2.5  # 秒：重播和現場之間的過場動畫，最長多久
 SAME_SPOT = 6.0  # ft：相機位置差這麼多以內，是同一台
 REPLY, QUICK = 2.6, 0.6  # 秒：球打過去，對方最慢這麼久之內會打到；真的死球之後，沒有人這麼快就再打一下（實測最快 0.9）
-WHOLE = DecoderConfig(cost_restart=80.0, cost_tap=30.0)  # 看起來把球判死了、其實還在打的時候，再解一次用的：不讓它輕易說「死球之後又有人打」
+LIVE = DecoderConfig(quickest=0.22)  # 兩邊在網前對抽，最快也要隔這麼久（實測最快 0.25）；更快的多半是切鏡頭的時候認錯球
+WHOLE = DecoderConfig(quickest=0.22, cost_restart=80.0, cost_tap=30.0)  # 看起來把球判死了、其實還在打的時候，再解一次用的：不讓它輕易說「死球之後又有人打」
 
 
 @dataclass
@@ -357,7 +358,7 @@ def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None,
     """3D 解碼。結果的時間是從第一張算起的秒數。judge(回合們) → 另外要付的代價：已經知道這一分誰贏的話，用它挑結尾（見 cells.judge）。"""
     heard = None if clicks is None or lag is None else hearing(np.asarray(clicks, float), s.t, lag)
     s.clicks = None if heard is None else np.sort(np.asarray(clicks, float)) - lag
-    run = lambda cfg=None: reconstruct(s.P, s.ball, s.fps, s.feet, cfg, cam=s.cam, view=np.arange(len(s.t)), sides={p: NEAR if p < 3 else FAR for p in s.feet}, workers=1, heard=heard, judge=judge)  # noqa: E731
+    run = lambda cfg=LIVE: reconstruct(s.P, s.ball, s.fps, s.feet, cfg, cam=s.cam, view=np.arange(len(s.t)), sides={p: NEAR if p < 3 else FAR for p in s.feet}, workers=1, heard=heard, judge=judge)  # noqa: E731
     s.rallies = run()
     if torn(s.rallies) and (judge is None or max((r.extra for r in s.rallies), default=0.0) >= NEVER):
         whole, most = run(WHOLE), lambda q: max((sum(e.kind == "hit" for e in r.events) for r in q), default=0)

@@ -41,6 +41,8 @@ class DecoderConfig:
     tie: float = 12.0  # 粗略搜尋的代價差在這以內，就要精算才知道哪一種對
     max_flight_s: float = 2.8
     min_flight_s: float = 0.06
+    quickest: float = 0.0  # 秒：對面打過來的球，再快也要這麼久才打得回去（0：不管）
+    cost_quick: float = 15.0
     # 代價 = 負對數機率
     cost_hit: float = 9.0
     cost_bounce: float = 5.0
@@ -870,7 +872,7 @@ class RallyDecoder:
         d = vin - np.column_stack([np.zeros_like(fwd), 32.0 * fwd, np.full_like(fwd, 8.0)])
         Ch = loosen(every, d, (16.0, 26.0, 13.0))
         mu, var, ok, idle, deep = priors
-        early = np.where(after_hit & (kind < 2), cfg.cost_early_volley, 0.0)
+        early = np.where(after_hit & (kind < 2), cfg.cost_early_volley, 0.0) + np.where(self.lab_hit[src] & (T[k_i] < cfg.quickest), cfg.cost_quick, 0.0)
         shot = np.where(src == self.START, 2, np.minimum(kind + 1, 2)) * self.H
         for h in range(self.H):
             sc = self.lab_side[h]

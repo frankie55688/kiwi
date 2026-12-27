@@ -1,4 +1,5 @@
 """哪一個候選是球（sift.py）、球路和計分板對不上的時候再挑一次結尾、沒看到的發球和最後一拍。都是模擬的。"""
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -126,6 +127,17 @@ def test_an_ending_chosen_by_the_scoreboard_is_never_certain():
         plays[0].raw.extra = paid
         got = cells.fill(r, plays, ("near", 9.0), s)[0]["total"]
         assert got["c"] == level and ("兩種可能" in got.get("why", "")) == (level != "高")
+
+
+def test_an_impossibly_fast_exchange_is_not_an_answer(monkeypatch):
+    """兩邊對抽最快也要 0.2 秒多：切鏡頭的時候認錯球，會算出隔 0.1 秒的兩拍。不夠久的兩拍，要罰得到。"""
+    s, _, _ = watch(1400, shots=(12, 14))
+    volleys = lambda: [b.t - a.t for r in s.rallies for a, b in zip(r.events, r.events[1:]) if a.kind == b.kind == "hit"]  # noqa: E731
+    assert volleys() and min(volleys()) > solve.LIVE.quickest and 0.2 < solve.LIVE.quickest == solve.WHOLE.quickest < 0.25
+    for name in ("LIVE", "WHOLE"):  # 把門檻調到不可能，就一拍截擊都不會有
+        monkeypatch.setattr(solve, name, replace(getattr(solve, name), quickest=9.0, cost_quick=1e6))
+    solve.decode(s)
+    assert s.rallies and not volleys()
 
 
 # ---------------------------------------------------------------- 看不到的那一拍
