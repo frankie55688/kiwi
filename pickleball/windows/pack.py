@@ -80,6 +80,8 @@ def later(folder: str, link: str) -> dict[str, bytes]:
     found["about"]["video"] = {"link": video_id(link), "name": "從連結下載"}
     m.update(file="", source=link, state="stopped", tuned=True, message=f"這一場已經分析好了（{len(found['rallies'])} 分），只差影片。按「繼續」會下載影片，下載完就能開始標，不用再等分析。")
     text = {"match.json": m, "found.json": found, "marks.json": marks.refresh(marks.fresh(), found["rallies"], found["about"], found.get("teams") or {})}
+    if os.path.isfile(os.path.join(folder, "old.json")):  # 舊標記表：一致性報告一打開就有
+        text["old.json"] = load("old.json")
     return {f"app/samples/{m['id']}/{k}": json.dumps(v, ensure_ascii=False).encode() for k, v in text.items()}
 
 

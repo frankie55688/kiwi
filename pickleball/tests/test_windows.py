@@ -165,8 +165,11 @@ def test_the_package(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):  # 還沒算完的，不能只附結果
         p.pack(str(tmp_path / "x.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
     (match / "found.json").write_text(json.dumps({**old, "rallies": [{**old["rallies"][0], "looked": True}], "about": {**old["about"], "code": p.code()}}))
+    (match / "old.json").write_text(json.dumps([{"game": 1, "n": 1, "total": 5}]))
     p.pack(str(tmp_path / "l.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
+    (match / "old.json").unlink()
     z = zipfile.ZipFile(tmp_path / "l.zip")
+    assert json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/old.json"))[0]["total"] == 5
     m, got = (json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/{n}.json")) for n in ("match", "found"))
     assert not any(n.endswith(".mp4") for n in z.namelist()) and m["file"] == "" and m["state"] == "stopped" and m["source"].endswith("abcdefghijk") and "只差影片" in m["message"]
     assert got["about"]["video"]["link"] == "abcdefghijk" and "s.mp4" not in json.dumps(got)
