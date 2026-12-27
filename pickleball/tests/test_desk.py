@@ -6,6 +6,7 @@ import threading
 import time
 from urllib.parse import quote
 
+import cv2
 import pytest
 
 pytest.importorskip("PIL")
@@ -18,6 +19,7 @@ from broadcast import make  # noqa: E402
 from pickleball_analyzer import marks  # noqa: E402
 from pickleball_analyzer.desk import Desk, Page  # noqa: E402
 from pickleball_analyzer.serve import Server  # noqa: E402
+from pickleball_analyzer.stamp import code  # noqa: E402
 
 
 class Client:
@@ -126,8 +128,17 @@ def test_from_a_video_file_to_a_marked_table(made):
     rep = c.get("/api/report")
     assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None, "peeked": 0} and rep["mixed"] is False
     j = c.desk.new("另一場", "x.mp4").id  # 不同版程式算的兩場，不可以合起來看
-    c.desk.sheet(c.desk.matches[j])["about"] = {"code": "舊版"}
+    assert [q["id"] for q in c.get("/api/report")["matches"]] == [i]  # 還沒有切出任何一分的，不列
+    c.desk.sheets[j] = {**json.loads(json.dumps(c.desk.sheet(c.desk.matches[i]))), "about": {"code": "舊版"}}
     assert c.get(f"/api/report?{i},{j}")["mixed"] is True and c.get(f"/api/report?{i}")["mixed"] is False
+    shutil.copy(d / "matches" / i / "old.json", d / "matches" / j / "old.json")
+    n = lambda q: c.get("/api/report")[q]["fields"]["serve"]["n"]  # noqa: E731
+    assert (n("old"), n("blind"), c.get("/api/report")["same"]) == (2 * len(truth), 6, [])
+    link = "https://youtu.be/abcdefghij3"
+    for q in (i, j):
+        c.desk.set(c.desk.matches[q], source=link)
+    c.desk.sheet(c.desk.matches[j])["rallies"] = c.desk.sheet(c.desk.matches[j])["rallies"][:2]
+    assert (n("old"), n("blind")) == (len(truth), 3) and len(c.get("/api/report")["same"][0]) == 2  # 同一部影片加了兩次：同一分只算一次
     c.post(f"/api/m/{j}/delete")
     c.post(f"/api/m/{i}/tuned", {"on": True})  # 拿來調整過程式的比賽：數字分開放，不和測試的混在一起
     rep = c.get("/api/report")
@@ -165,6 +176,31 @@ def test_new_answers_from_an_update_are_merged(tmp_path):
     assert json.loads((d / "marks.json").read_text())["about"]["code"] == "新"
     write(9, "新")  # 同一版：不重併
     assert Desk(str(tmp_path)).sheet(m)["rallies"][0]["auto"]["total"]["v"] == 8
+
+
+def test_a_match_that_only_lacks_its_video(made, tmp_path):
+    """答案都算好、只差影片的一場（附在 ZIP 裡的整場就是這樣）：可以自己放影片檔，不用重算；不是同一部就不收。"""
+    d, truth = made
+    cap = cv2.VideoCapture(str(d / "我的 比賽.mp4"))
+    length = cap.get(cv2.CAP_PROP_FRAME_COUNT) / cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    cell = lambda v: {"v": v, "c": "高"}  # noqa: E731
+    rally = {"id": "r1", "auto": {"start": cell(1.0), "end": cell(9.0), "total": cell(7)}, "shots": [], "looked": True}
+    about = {"version": "1", "code": code(), "models": {}, "video": {"link": "abcdefghijk", "name": "從連結下載"}}
+    for name, seconds in (("m1", length), ("m2", length + 30)):
+        (tmp_path / name).mkdir()
+        marks.save(str(tmp_path / name / "marks.json"), marks.refresh(marks.fresh(), [rally], about, {}))
+        (tmp_path / name / "found.json").write_text(json.dumps({"about": about, "rallies": [rally], "teams": {}, "length": seconds, "fps": 60.0}))
+        (tmp_path / name / "match.json").write_text(json.dumps({"id": name, "title": name, "source": "https://youtu.be/abcdefghijk", "state": "stopped", "length": seconds, "done": 1, "of": 1, "tuned": True}))
+    c, data = Client(tmp_path), (d / "我的 比賽.mp4").read_bytes()
+    assert c.get("/api/m/m1")["match"]["waiting"] is True and c.raw("GET", "/m/m1/video")[0].status == 404
+    r, got = c.raw("POST", "/api/m/m2/video", data, X_File_Name=quote("我的 比賽.mp4"))
+    assert r.status == 400 and "不是同一部" in json.loads(got)["error"] and not (tmp_path / "m2" / "video.mp4").exists() and c.get("/api/m/m2")["match"]["waiting"] is True
+    r, got = c.raw("POST", "/api/m/m1/video", data, X_File_Name=quote("我的 比賽.mp4"))
+    m = json.loads(got)
+    assert r.status == 200 and m["state"] == "done" and m["file"] == "video.mp4" and m["waiting"] is False and m["rallies"] == 1
+    assert c.raw("GET", "/m/m1/video")[0].status in (200, 206) and c.raw("POST", "/api/m/m1/video", b"x", X_File_Name="a.mp4")[0].status == 409
+    c.close()
 
 
 def test_upload_and_safety(made):

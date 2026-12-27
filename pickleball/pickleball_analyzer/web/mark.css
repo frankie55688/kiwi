@@ -106,8 +106,8 @@ td.hit{background:#2f5a41}td.miss{background:#4c2b2b}
 .home{max-width:1000px;margin:0 auto;padding:34px 20px 80px;display:grid;gap:26px}.home h1{font-size:34px;line-height:1.25}.home>header p{color:var(--mute)}
 .card{background:var(--panel);border-radius:14px;padding:20px 22px;display:grid;gap:12px}
 .card h2{font-size:22px}.card h3{font-size:20px;margin-top:10px}.card h4{font-size:18px;font-weight:600}.card p{color:var(--mute)}.warn{color:var(--mid)!important}
-.add{display:flex;gap:10px;flex-wrap:wrap}.add input[type=text]{flex:1;min-width:280px;height:52px}.add button,.add label{min-height:52px;font-size:19px;padding:0 20px}
-.add label{background:var(--raise);border-radius:8px;display:grid;place-items:center;cursor:pointer}.add label:hover{background:#343e4c}.add label:focus-within{outline:3px solid var(--pick);outline-offset:2px}.add input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.add{display:flex;gap:10px;flex-wrap:wrap}.add input[type=text]{flex:1;min-width:280px;height:52px}.add button,.add label{min-height:52px;font-size:19px;padding:0 20px}.act label.btn{min-height:46px;padding:0 20px}
+.add label,label.btn{background:var(--raise);border-radius:8px;display:grid;place-items:center;cursor:pointer}.add label:hover,label.btn:hover{background:#343e4c}.add label:focus-within,label.btn:focus-within{outline:3px solid var(--pick);outline-offset:2px}.home input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 .match{display:grid;grid-template-columns:1fr auto;gap:4px 18px;align-items:center;padding:16px 0;border-top:1px solid var(--line)}.match:first-child{border-top:0;padding-top:4px}
 .match h3{font-size:20px;overflow-wrap:anywhere}.match p{font-size:17px}.match .act{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .match a.main{display:grid;place-items:center;min-height:46px;padding:0 20px;border-radius:8px;text-decoration:none}

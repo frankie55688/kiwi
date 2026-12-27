@@ -128,10 +128,29 @@ class Desk:
             os.makedirs(os.path.join(self.root, "已刪除"), exist_ok=True)
             shutil.move(self.path(m.id), os.path.join(self.root, "已刪除", m.id))
 
+    def waiting(self, m: Match) -> bool:
+        """每一分的答案都有了，只差影片（windows/pack.py --later 附的）。"""
+        return m.state in ("stopped", "error") and not m.file and 0 < m.of == m.done and self.sheet(m)["about"].get("code") == self.code
+
+    def give(self, m: Match, file: str) -> str | None:
+        """把影片放進只差影片的那一場。長度不一樣就不是同一部 → 回傳原因。"""
+        import cv2
+
+        if not self.waiting(m):
+            return "這一場已經在下載影片了"
+        cap = cv2.VideoCapture(file)
+        length = cap.get(cv2.CAP_PROP_FRAME_COUNT) / (cap.get(cv2.CAP_PROP_FPS) or 1.0)
+        cap.release()
+        if abs(length - m.length) >= 1.0:
+            say = lambda s: f"{int(s) // 60} 分 {int(s) % 60} 秒"  # noqa: E731
+            return f"這個影片長 {say(length)}，分析的那一部長 {say(m.length)}，不是同一部，或是有剪過。" if length > 0 else "這個影片檔打不開"
+        self.set(m, file=os.path.basename(file), state="done", message="")
+        return None
+
     def view(self, m: Match) -> dict:
         s = self.sheet(m)
         rows = marks.counted(s)
-        return {**asdict(m), "outdated": m.state == "done" and s["about"].get("code", self.code) != self.code, "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "fresh": not any(marks.peeked(r) or r.get("locked") for r in rows), "stage_name": STAGES.get(m.stage, ""),
+        return {**asdict(m), "waiting": self.waiting(m), "outdated": m.state == "done" and s["about"].get("code", self.code) != self.code, "rallies": len(rows), "seen": sum(r.get("state") == "done" for r in rows), "fresh": not any(marks.peeked(r) or r.get("locked") for r in rows), "stage_name": STAGES.get(m.stage, ""),
                 "sample": s.get("sample") and {"n": len(s["sample"]["ids"]), "done": sum(bool(r.get("locked")) for r in rows if r["id"] in s["sample"]["ids"])}}
 
     # ---------------------------------------------------------------- 標記表
@@ -217,12 +236,18 @@ class Desk:
         return {k: v for k, v in rep.items() if k in ("rallies", "fields", "swapped")}
 
     def report(self, ids: list[str]) -> dict:
-        """幾場合起來的一致性：隱藏答案時自己標的，和舊標記表，都和軟體原本的答案比。拿來調整過程式的那幾場分開算（tuned）。"""
+        """幾場合起來的一致性：隱藏答案時自己標的，和舊標記表，都和軟體原本的答案比。拿來調整過程式的那幾場分開算（tuned）。
+
+        同一部影片加了兩次（附的前五分鐘和整場就是），同一分不能算兩次：每一種比較只用分數比較多的那一場。"""
         with self.lock:
-            ms = [self.matches[i] for i in ids if i in self.matches] or list(self.matches.values())
-            both = lambda q: {"blind": agree.pool([agree.blind(self.sheet(m)) for m in q]), "old": agree.pool([r for m in q if (r := self.against(m))]), "peeked": sum(agree.peeked(self.sheet(m)) for m in q)}
-            return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]), "mixed": len({json.dumps([a.get("code"), a.get("models")], sort_keys=True) for m in ms if (a := self.sheet(m)["about"])}) > 1,
-                    "matches": [{"id": m.id, "title": m.title, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
+            ms = [m for m in [self.matches[i] for i in ids if i in self.matches] or list(self.matches.values()) if marks.counted(self.sheet(m))]
+            groups: dict = {}
+            for m in ms:
+                groups.setdefault(video_id(m.source) if is_link(m.source) else (m.source, round(m.length)), []).append(m)
+            once = lambda q, get: agree.pool([max(r, key=lambda x: x["rallies"]["matched"]) for g in groups.values() if (r := [x for m in g if m in q and (x := get(m))])])
+            both = lambda q: {"blind": once(q, lambda m: agree.blind(self.sheet(m))), "old": once(q, self.against), "peeked": sum(agree.peeked(self.sheet(m)) for m in q)}
+            return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]), "same": [[m.title or m.source for m in g] for g in groups.values() if len(g) > 1], "mixed": len({json.dumps([a.get("code"), a.get("models")], sort_keys=True) for m in ms if (a := self.sheet(m)["about"])}) > 1,
+                    "matches": [{"id": m.id, "title": m.title or m.source, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
 
     # ---------------------------------------------------------------- 背景執行緒
     def _work(self):
@@ -337,6 +362,9 @@ class Page(Handler):
         path, size = unquote(url.path), int(self.headers.get("Content-Length") or 0)
         if path == "/api/upload":
             return self._upload(size)
+        if m := re.fullmatch(r"/api/m/([\w-]+)/video", path):
+            q = self._match(m[1])
+            return q and self._upload(size, q)
         if size > 32 << 20:
             self.close_connection = True
             return self._error(413, "檔案太大了")
@@ -388,7 +416,8 @@ class Page(Handler):
         self.desk.start(m)
         self._json(self.desk.view(m), 201)
 
-    def _upload(self, size: int):
+    def _upload(self, size: int, only: Match | None = None):
+        """放影片檔進來，加成新的一場。only：答案都有了、只差影片的那一場，就放進那一場，不用重算。"""
         name = os.path.basename(unquote(self.headers.get("X-File-Name") or "video.mp4"))
         ext = os.path.splitext(name)[1].lower()
         self.close_connection = True  # 提早拒絕時，剩下的內容不讀了
@@ -398,15 +427,24 @@ class Page(Handler):
             return self._error(413, "檔案是空的")
         if shutil.disk_usage(self.desk.root).free < size + (1 << 30):
             return self._error(507, "電腦的硬碟空間不夠")
-        m = self.desk.new(os.path.splitext(name)[0], name, "video" + ext)
-        left = size
+        if only and not self.desk.waiting(only):
+            return self._error(409, "這一場不缺影片")
+        m = only or self.desk.new(os.path.splitext(name)[0], name, "video" + ext)
+        left, to = size, self.desk.path(m.id, "video" + ext)
         try:
-            with open(self.desk.video(m), "wb") as f:
+            with open(to, "wb") as f:
                 while left > 0 and (chunk := self.rfile.read(min(1 << 20, left))):
                     f.write(chunk)
                     left -= len(chunk)
         except OSError:
             left = 1
+        if only:
+            why = "上傳中斷了，請再試一次" if left else self.desk.give(m, to)
+            if why:
+                os.path.isfile(to) and os.remove(to)
+                return self._error(400, why)
+            self.close_connection = False
+            return self._json(self.desk.view(m))
         if left:
             with self.desk.lock:
                 self.desk.matches.pop(m.id, None)

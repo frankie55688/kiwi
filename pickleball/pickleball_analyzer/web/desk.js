@@ -6,10 +6,17 @@ const ask = (url, d) => post(url, JSON.stringify(d || {}))
 let all = [], picked = new Set(JSON.parse(localStorage.getItem('test') || '[]'))
 const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0')
 
+const said = {}  // 哪一場正在放影片進來 → [說什麼, 是不是錯誤, 還在放]
+let drawn = ''
+const show = () => {  // 有變才重畫；選檔的視窗開著的時候不動
+  const now = JSON.stringify([all, said]); if (now === drawn || document.activeElement?.matches('#list input[type=file]')) return
+  drawn = now; $('#list').replaceChildren(...all.map(card))
+}
+
 async function load() {
   try { all = (await (await fetch('/api/matches')).json()).matches } catch { return }
   $('#box').hidden = $('#trust').hidden = !all.length
-  if (!$('#list').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') $('#list').replaceChildren(...all.map(card))
+  show()
   const now = all.map(m => m.id + m.title).join(); if ($('#pick').dataset.k !== now) {
     $('#pick').dataset.k = now; $('#pick').replaceChildren(...all.map(m => { const l = el('label', 'sw'), i = el('input'); i.type = 'checkbox'; i.checked = picked.has(m.id); i.onchange = () => { i.checked ? picked.add(m.id) : picked.delete(m.id); localStorage.setItem('test', JSON.stringify([...picked])) }; l.append(i, m.title || m.source); l.style.margin = '6px 0'; return l }))
   }
@@ -18,13 +25,16 @@ function card(m) {
   const d = el('div', 'match'), left = el('div'), act = el('div', 'act'), busy = m.state === 'running' || m.state === 'queued'
   left.append(el('h3', '', m.title || m.source))
   const p = el('p', m.state === 'error' ? 'bad' : '', m.state === 'error' ? m.message : m.state === 'stopped' ? m.message : m.state === 'queued' ? '排隊等分析' : busy ? `${m.stage_name || '準備中'}${m.of ? `：${m.done} / ${m.of} 分` : `：${Math.round(100 * m.progress)}%`}${m.rallies ? '，已經可以開始確認' : ''}` : `分析好了，${mmss(m.length)}，${m.rallies} 分`)
+  const s = said[m.id]; if (s && (s[2] || (s[1] && !busy && m.state !== 'done'))) { p.textContent = s[0]; p.className = s[1] ? 'bad' : '' }
   left.append(p); if (m.rallies) left.append(el('p', '', `已看 ${m.seen} / ${m.rallies} 分${m.sample ? `　信度抽樣標完 ${m.sample.done} / ${m.sample.n} 分` : ''}`))
   for (const x of m.note) left.append(el('p', 'warn', x))
   if (m.outdated) left.append(el('p', 'warn', '這一場是用舊版程式算的。要和其他場放在一起比，請按「重新分析」，讓每一場都用同一版。'))
   if (m.rallies) { const l = el('label', 'sw small'), i = el('input'); i.type = 'checkbox'; i.checked = m.tuned; i.onchange = () => ask(`/api/m/${m.id}/tuned`, { on: i.checked }).then(load); l.append(i, '拿來調整程式的（不算準確率）'); left.append(l) }
   const b = (t, fn, cls) => { const e = el('button', cls || '', t); e.onclick = fn; return e }
+  if (s && s[2]) { d.append(left); return d }
   if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b(m.state === 'error' ? '再試一次' : '繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
   if (m.outdated) act.append(b('重新分析', () => again(m)))
+  if (m.waiting) { const l = el('label', 'btn', '我有影片檔'), i = el('input'); i.type = 'file'; i.accept = 'video/*,.mkv,.ts'; i.onchange = () => { i.blur(); send(i, `/api/m/${m.id}/video`, (t, bad, going) => { said[m.id] = [t, bad, going]; show() }) }; i.oncancel = () => i.blur(); l.append(i); act.append(l) }
   act.append(b('刪除', () => sure(m), 'quiet'))
   if (m.state === 'done' || (m.rallies && m.file)) { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a)
     if (m.fresh && !m.tuned && !m.sample) a.onclick = e => { e.preventDefault(); dialog(`「${m.title || m.source}」要拿來做信度嗎？`, ['看過軟體答案的分，就不能拿來做信度了。', '要做信度的話先不要打開：等要一起比的幾場都分析好，在下面的「信度」抽樣，再打開來標。'], '先去抽樣', '不做信度，直接打開', () => { location.href = a.href }, () => $('#trust').scrollIntoView({ behavior: 'smooth' })) }
@@ -40,12 +50,13 @@ const sure = m => dialog(`刪除「${m.title}」？`, ['影片和標記會搬到
 const again = m => dialog(`用現在這一版重新分析「${m.title}」？`, ['可能要跑和第一次一樣久。你標過的都會留著；軟體的答案會換成新的，舊的也另外存著。', ...(m.sample && m.sample.done ? ['這一場已經標過信度、看過軟體的答案了。換了一版程式，照你的規則就不能再拿來當測試，要換沒用過的比賽。'] : [])], '先不要', '重新分析', () => ask(`/api/m/${m.id}/start`).then(load))
 const tell = (e, t, bad) => { e.textContent = t; e.className = bad ? 'bad' : '' }
 $('#add').onsubmit = async e => { e.preventDefault(); try { await ask('/api/matches', { source: $('#src').value }); $('#src').value = ''; tell($('#msg'), '加進去了，正在分析。'); load() } catch (x) { tell($('#msg'), x.message, true) } }
-$('#file').onchange = e => {
-  const f = e.target.files[0]; if (!f) return
-  const x = new XMLHttpRequest(); x.open('POST', '/api/upload'); x.setRequestHeader('X-App', 'pickle.replay'); x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
-  x.upload.onprogress = p => tell($('#msg'), `正在放進來：${Math.round(100 * p.loaded / p.total)}%`)
-  x.onload = () => { const ok = x.status < 300; tell($('#msg'), ok ? '加進去了，正在分析。' : (JSON.parse(x.responseText || '{}').error || '沒有成功'), !ok); load() }
-  x.onerror = () => tell($('#msg'), '中斷了，請再試一次', true); x.send(f); e.target.value = ''
+$('#file').onchange = e => send(e.target, '/api/upload', (t, bad) => tell($('#msg'), t, bad))
+function send(input, url, say) {
+  const f = input.files[0]; if (!f) return
+  const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('X-App', 'pickle.replay'); x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
+  x.upload.onprogress = p => say(`正在放進來：${Math.round(100 * p.loaded / p.total)}%`, false, true)
+  x.onload = () => { const ok = x.status < 300; say(ok ? '加進去了，正在分析。' : (JSON.parse(x.responseText || '{}').error || '沒有成功'), !ok); load() }
+  x.onerror = () => say('中斷了，請再試一次', true); x.send(f); input.value = ''
 }
 $('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return tell($('#msg2'), '請先在上面選要抽哪幾場', true); try { const d = await ask('/api/draw', { ids: [...picked], n: +$('#n').value }); tell($('#msg2'), `從 ${d.of} 分裡抽了 ${d.n} 分（亂數種子 ${d.seed}）。` + (d.skipped ? `另外 ${d.skipped} 分你已經看過軟體的答案，沒有放進去抽。` : '') + '現在打開那幾場就可以開始標，軟體的答案會先藏起來。'); load() } catch (x) { tell($('#msg2'), x.message, true) } }
 
@@ -73,6 +84,7 @@ $('#rep').onclick = async () => {
   const of = on => d.matches.filter(m => m.tuned === on).map(m => m.title).join('、')
   box.replaceChildren(el('h2', '', '一致性報告'), el('p', '', 'kappa 達到 .80 的欄位（綠色），軟體先填、你確認；沒達到的（紅色），到標記畫面的「設定」關掉，由你自己標。「無法判斷」算不一致，漏掉的分另外列。'),
     ...(d.mixed ? [el('p', 'warn', '這幾場不是用同一版程式和模型算的，合起來的數字不能用。請先在上面按「重新分析」，讓每一場都用同一版。')] : []),
+    ...d.same.map(q => el('p', '', q.map(t => `「${t}」`).join('和') + '是同一部影片，同一分不會算兩次：只用分數比較多的那一場。')),
     ...(of(false) ? part('測試的比賽：' + of(false), '', d) : []), ...(of(true) ? part('調整程式用的比賽：' + of(true), '程式就是看著這幾場調整的，數字一定偏高。只能參考，不能當成準確率。', d.tuned) : []), ...up)
   box.scrollIntoView({ behavior: 'smooth' })
 }
