@@ -23,7 +23,7 @@ function card(m) {
   if (m.outdated) left.append(el('p', 'warn', '這一場是用舊版程式算的。要和其他場放在一起比，請按「重新分析」，讓每一場都用同一版。'))
   if (m.rallies) { const l = el('label', 'sw small'), i = el('input'); i.type = 'checkbox'; i.checked = m.tuned; i.onchange = () => ask(`/api/m/${m.id}/tuned`, { on: i.checked }).then(load); l.append(i, '拿來調整程式的（不算準確率）'); left.append(l) }
   const b = (t, fn, cls) => { const e = el('button', cls || '', t); e.onclick = fn; return e }
-  if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b('繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
+  if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b(m.state === 'error' ? '再試一次' : '繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
   if (m.outdated) act.append(b('重新分析', () => again(m)))
   act.append(b('刪除', () => sure(m), 'quiet'))
   if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a) }

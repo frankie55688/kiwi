@@ -171,9 +171,11 @@ def test_links_into_the_local_network_are_refused(url, tmp_path):
 
 
 def test_download_errors_are_readable():
-    assert "上傳檔案" in explain("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
-    assert "私人" in explain("ERROR: Private video")
-    assert "找不到" in explain("Video unavailable")
+    for said, told in (("ERROR: [youtube] abc: Sign in to confirm you're not a bot", "要求登入"), ("ERROR: Private video", "私人"), ("Video unavailable", "找不到這支影片"),
+                       ("ERROR: unable to download video data: HTTP Error 403: Forbidden", "還沒跟上"), ("ERROR: [youtube] a404b: Requested format is not available", "還沒跟上"),
+                       ("Unable to connect to proxy: Tunnel connection failed: 403 Forbidden", "網路有通"), ("Failed to resolve 'www.youtube.com' ([Errno 11001] getaddrinfo failed)", "網路有通"),
+                       ("[WinError 10054] 遠端主機已強制關閉一個現存的連線。", "網路有通"), ("[WinError 112] 磁碟空間不足。", "硬碟空間")):
+        assert told in explain(said), said
 
 
 def test_going_back_for_a_few_pictures_gives_the_same_pictures(tmp_path):

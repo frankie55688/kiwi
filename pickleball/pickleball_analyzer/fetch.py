@@ -6,23 +6,29 @@
 from __future__ import annotations
 
 import glob
+import importlib
 import ipaddress
 import os
 import re
 import shutil
 import socket
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
 PROBLEMS = (  # (錯誤訊息裡的關鍵字, 給人看的說明)
     ("confirm you.re not a bot|sign in to confirm|login required|log in|cookies",
-     "這個網站要求登入（雲端主機常被 YouTube／Instagram 擋下）。請改用「上傳檔案」，或在自己的電腦上執行。"),
+     "這個網站要求登入才能下載（在雲端主機上執行時常常會這樣）。請改用影片檔。"),
     ("private video|members-only|join this channel", "這是私人或會員限定的影片，無法下載。"),
-    ("not available in your country|geo", "這支影片在伺服器所在的地區不能播放。"),
-    ("unavailable|removed|404|does not exist", "找不到這支影片，可能已被刪除或連結不完整。"),
-    ("tunnel|proxy|allowlist|403 forbidden|name resolution|getaddrinfo|timed out|unreachable|refused",
-     "伺服器的網路連不到這個網站。請改用「上傳檔案」，或允許這個網站的連線。"),
+    ("not available in your country|geo", "這支影片在這個地區不能播放。"),
+    (r"unavailable|video is not available|removed|\b404\b|does not exist", "找不到這支影片，可能已被刪除或連結不完整。"),
+    (r"no space left|not enough space|winerror 112\b", "硬碟空間不夠，沒辦法下載。請清出空間再試一次。"),
+    (r"tunnel|proxy|allowlist|name ?resolution|failed to resolve|getaddrinfo|timed out|unreachable|refused|connection (aborted|reset)|winerror 100\d\d",
+     "連不到這個網站。請確認網路有通，再試一次；還是不行就改用影片檔。"),
+    (r"\b403\b|forbidden|format is not available|unable to extract|nsig|signature",
+     "這個網站沒有給影片：可能是剛改版，下載工具還沒跟上。請過幾天再試，或改用影片檔。"),
     ("unsupported url|no video", "這個連結裡找不到影片。請確認是影片頁面的連結。"),
     ("drm", "這支影片有版權保護（DRM），無法下載。"),
 )
@@ -114,6 +120,36 @@ def explain(error: Exception | str) -> str:
     return "下載失敗：" + re.sub(r"\s+", " ", re.sub(r"\x1b\[[0-9;]*m|ERROR:\s*", "", text))[:200]
 
 
+def fresh(*more: str):
+    """影片網站常常改版，舊的下載工具會抓不到，或只抓得到很模糊的版本。所以每次下載前先換成最新的；已經是最新的話只要一兩秒。
+
+    只有 Windows 安裝包會這樣做：PICKLEBALL_UV 是它附的安裝工具，東西都裝在它自己的資料夾裡。更新不了就用原本的。"""
+    tool = os.environ.get("PICKLEBALL_UV")
+    if not tool:
+        return
+    try:
+        subprocess.run([tool, "pip", "install", "--quiet", "--python", sys.executable, "--upgrade-package", "yt-dlp", *more, "yt-dlp[default,deno]"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    importlib.invalidate_caches()
+
+
+def _library():
+    """yt-dlp。這個行程第一次用到時先更新；上一次更新到一半被關掉、打不開的話，整個重裝。"""
+    if "yt_dlp" not in sys.modules:
+        fresh()
+    try:
+        import yt_dlp
+    except ImportError:
+        fresh("--reinstall-package", "yt-dlp")
+        try:
+            import yt_dlp
+        except ImportError as e:
+            raise FetchError('貼連結需要 yt-dlp：pip install "yt-dlp[default]"', str(e)) from e
+    return yt_dlp
+
+
 class _Site:
     """一個連結：先問資料，再下載。錯誤統一變成 FetchError。"""
 
@@ -121,13 +157,10 @@ class _Site:
     WITH_SOUND = "bv*[vcodec!^=av01]+ba/bv*[vcodec!^=av01]/bv*+ba/bv*/b"  # 畫面和聲音常常是分開的兩個檔案，要有 ffmpeg 才能合起來
 
     def __init__(self, url: str, cookies: str | None = None):
-        try:
-            import yt_dlp
-        except ImportError as e:
-            raise FetchError('貼連結需要 yt-dlp：pip install "yt-dlp[default]"', str(e)) from e
-        self.lib, self.url, self.info = yt_dlp, url.strip(), None
+        self.url, self.info = url.strip(), None
         if not is_link(self.url) or not _public(self.url):
             raise FetchError("這不是可以下載的影片連結。")
+        self.lib = _library()
         self.tool = shutil.which("ffmpeg")
         self.opts = {
             "format": self.WITH_SOUND if self.tool else self.PICTURE, "merge_output_format": "mp4/mkv", "outtmpl": "%(id).80s.%(ext)s",

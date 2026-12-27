@@ -4,6 +4,7 @@ import http.server
 import os
 import shutil
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -81,3 +82,15 @@ def test_only_public_addresses(monkeypatch, tmp_path):
     for url in ("http://127.0.0.1/a.mp4", "http://localhost/a.mp4", "http://nas.local/a.mp4", "http://169.254.169.254/x"):
         with pytest.raises(F.FetchError, match="不是可以下載"):
             F.fetch(url, str(tmp_path))
+
+
+def test_the_downloader_is_updated_before_a_download(site, tmp_path):
+    """影片網站改版之後，舊的下載工具會抓不到：Windows 安裝包每次下載前先更新。更新不了，也要照樣用原本的下載。"""
+    said, tool = tmp_path / "said.txt", tmp_path / "uv"
+    tool.write_text(f'#!/bin/sh\necho "$@" >> "{said}"\nexit 1\n')
+    tool.chmod(0o755)
+    go = "import sys; from pickleball_analyzer import fetch as F; F._public = lambda url: True; [print(F.fetch(sys.argv[1], sys.argv[2] + str(k)).path) for k in range(2)]"
+    for uv in (tool, tmp_path / "沒有這個檔"):
+        r = subprocess.run([sys.executable, "-c", go, f"{site}/single.mp4", str(tmp_path / uv.name)], env={**os.environ, "PICKLEBALL_UV": str(uv), "PYTHONPATH": os.path.dirname(os.path.dirname(F.__file__)), "PYTHONUTF8": "1"}, capture_output=True, encoding="utf-8")
+        assert r.returncode == 0 and probe(r.stdout.splitlines()[-1])[1] == 360, r.stderr
+    assert said.read_text().count("--upgrade-package yt-dlp yt-dlp[default,deno]") == 1  # 一個行程只更新一次

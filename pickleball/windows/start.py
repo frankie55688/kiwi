@@ -35,10 +35,14 @@ def ask(cmd: list[str], **more) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", **more)
 
 
+def tool() -> str:
+    """uv：負責下載和安裝的工具。"""
+    return os.environ.get("UV") or os.path.join(APP, "uv.exe")
+
+
 def uv(*args: str) -> bool:
-    """執行 uv（負責下載和安裝的工具）。它自己會顯示進度。"""
-    tool = os.environ.get("UV") or os.path.join(APP, "uv.exe")
-    return subprocess.run([tool, *args]).returncode == 0
+    """執行 uv。它自己會顯示進度。"""
+    return subprocess.run([tool(), *args]).returncode == 0
 
 
 def key() -> str:
@@ -99,7 +103,8 @@ def install():
 
 def env() -> dict:
     """每個程式都從 app 資料夾裡面找東西。"""
-    return {**os.environ, "PATH": BIN + os.pathsep + os.environ.get("PATH", ""), "PYTHONPATH": APP, "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1", "PICKLEBALL_MODELS": os.path.join(APP, "models")}
+    return {**os.environ, "PATH": BIN + os.pathsep + os.environ.get("PATH", ""), "PYTHONPATH": APP, "PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1", "PICKLEBALL_MODELS": os.path.join(APP, "models"),
+            "PICKLEBALL_UV": tool()}  # 貼連結的時候用它更新下載工具
 
 
 def made_by(folder: str):
