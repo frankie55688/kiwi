@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -136,11 +136,20 @@ class Stand:
 
     spots: list[np.ndarray] = field(default_factory=list)
     turn: list[bool] = field(default_factory=list)
-    sure: list[float] = field(default_factory=list)  # 對數勝算；主鏡頭是無限大
+    score: dict[tuple, float] = field(default_factory=dict)  # 每一種轉法 → 對數機率
 
     def of(self, spot: np.ndarray) -> int:
         d = [np.linalg.norm(q - spot) for q in self.spots]
         return int(np.argmin(d)) if d and min(d) < 2.5 * SAME_SPOT else -1
+
+    def sure(self, i: int, j: int = 0) -> float:
+        """第 i、j 台的方向是不是一致，有多確定（對數勝算）。第 0 台是主鏡頭。"""
+        if i == j:
+            return np.inf
+        if min(i, j) < 0:
+            return 0.0
+        same = self.turn[i] == self.turn[j]
+        return max(self.score.values()) - max(v for f, v in self.score.items() if (f[i] == f[j]) != same)
 
 
 def stand(seen: list[tuple[np.ndarray, int]], proof: list[tuple]) -> Stand:
@@ -168,8 +177,7 @@ def stand(seen: list[tuple[np.ndarray, int]], proof: list[tuple]) -> Stand:
     n = len(spots)
     score = {f: sum(v if f[i] == f[j] else -v for (i, j), v in odds.items()) / 2 for f in itertools.product((False,), *[(False, True)] * (n - 1))}
     best = max(score, key=lambda f: (score[f], -sum(f)))
-    s.turn = list(best)
-    s.sure = [np.inf] + [score[best] - max(v for f, v in score.items() if f[k] != best[k]) for k in range(1, n)]
+    s.turn, s.score = list(best), score
     return s
 
 
@@ -267,7 +275,7 @@ class Scene:
     feet: dict[int, np.ndarray]  # 球員 1、2 近端，3、4 遠端
     tracks: dict[int, dict]  # 球員 → {第幾張: (x, y, 外框, 關節)}
     shots: list[Shot]
-    sure: float  # 場邊鏡頭的方向有多確定（對數勝算，最不確定的那一台）
+    where: Stand | None = None  # 換算到球場時用的鏡頭方向
     joints: dict[int, dict[int, np.ndarray]] = field(default_factory=dict)  # 球員 → {第幾張: 17 個關節在虛擬相機裡的 (x, y, 分數)}
     replays: list[tuple[float, float]] = field(default_factory=list)  # 哪幾段是重播、廣告（計分板不在畫面上）：影片的第幾秒到第幾秒
     rallies: list[RallyTrack] = field(default_factory=list)
@@ -284,11 +292,10 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     cam, P, ball = np.full(n, -1), np.zeros((n, 3, 4)), np.full((n, 2), np.nan)
     frame = raw.ball[:, 0].astype(int) if len(raw.ball) else np.zeros(0, int)
     who = raw.people[:, 0].astype(int) if len(raw.people) else np.zeros(0, int)
-    dets, courts, sure, moves = {}, {}, np.inf, {}
+    dets, courts, moves = {}, {}, {}
     for k, s in enumerate(cut):
         j = where.of(s.spot)
         turn = s.turn ^ (where.turn[j] if j >= 0 else False)
-        sure = min(sure, where.sure[j] if j >= 0 else 0.0)
         p, _, move = follow.virtual(s.th, raw.size)
         P[s.rows], cam[s.rows] = p @ _TURN if turn else p, k
         a, b = s.rows[0], s.rows[-1] + 1
@@ -309,7 +316,7 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     tracks = associate(dets, courts, fps, 2)
     feet = {p: fill(t, n, fps, cam)[0] for p, t in tracks.items()}
     joints = {p: {f: _moved(v[3], *moves[f]) for f, v in t.items() if v[3] is not None and f in moves} for p, t in tracks.items()}
-    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints, _replays(raw, cam), fit=raw.support)
+    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, where, joints, _replays(raw, cam), fit=raw.support)
 
 
 def _replays(raw: Raw, cam: np.ndarray) -> list[tuple[float, float]]:
@@ -365,6 +372,18 @@ def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None,
         if most(whole) > most(s.rallies) + 1:  # 接起來真的多了好幾拍才算；只多一拍，可能是死球之後順手碰的
             s.rallies = whole
     return s.rallies
+
+
+def rival(raw: Raw, where: Stand, k: int, at: float) -> float:
+    """第 k 台攝影機如果轉 180 度，球路的代價會多多少（負的：轉過來才說得通）。at：畫面切到它、或從它切走的那一刻，是影片的第幾秒。
+
+    球員都站在網前的時候左右對稱，看站的位置分不出方向；可是切鏡頭的那一下，球不會自己換邊。"""
+    cost = []
+    for flip in (False, True):
+        s = scene(raw, replace(where, turn=[bool(t) != (flip and j == k) for j, t in enumerate(where.turn)]))
+        t = at - s.t[0]
+        cost.append(next((r.whole for r in decode(s) if r.start - 0.5 <= t <= r.end + 0.5), np.nan))
+    return float(np.nan_to_num(cost[1] - cost[0]))
 
 
 def torn(rallies: list[RallyTrack]) -> bool:

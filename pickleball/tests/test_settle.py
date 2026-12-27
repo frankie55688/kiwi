@@ -102,7 +102,8 @@ def test_only_contradicting_rallies_are_solved_again(monkeypatch, again, want):
     """第一分和計分板一樣，不動；第二分不一樣，重挑一次：說得通才換，不然留著原來的。"""
     rows = [{"id": k, "auto": {"serve": cells.cell("A", "高"), "winner": cells.cell("A", "高")}} for k in "ab"]
     first, second, asked = fake("near", "near"), fake("far", "far", n=6), []
-    scene = lambda: SimpleNamespace(feet={}, fps=30.0, t=np.arange(9.0), ball=np.zeros((9, 2)), rallies=["old"])  # noqa: E731
+    main = {"cam": np.zeros(9, int), "shots": [SimpleNamespace(spot=np.zeros(3))], "where": solve.Stand([np.zeros(3)], [False], {(False,): 0.0})}
+    scene = lambda: SimpleNamespace(feet={}, fps=30.0, t=np.arange(9.0), ball=np.zeros((9, 2)), rallies=["old"], **main)  # noqa: E731
     seen = {"a": SimpleNamespace(scene=scene(), plays=[first]), "b": SimpleNamespace(scene=scene(), plays=[second])}
 
     def decode(s, clicks, lag, judge):
@@ -140,6 +141,36 @@ def test_an_impossibly_fast_exchange_is_not_an_answer(monkeypatch):
     assert s.rallies and not volleys()
 
 
+# ---------------------------------------------------------------- 用聲音、不用聲音各算一次
+def test_an_answer_that_needs_the_sound_is_less_sure():
+    c = cells.cell
+    got = {"total": c(7, "高"), "third": c("吊球", "中", "看不清楚"), "fourth": c("低", "低"), "fifth": c("抽球", "高"), "net": c(cells.UNSURE, "低", "被擋住"), "start": c(3.0, "高")}
+    cells.twice(got, {"total": c(5, "高"), "third": c(cells.UNSURE, "低"), "fourth": c("高", "中"), "fifth": c("抽球", "低"), "net": c("沒到", "高"), "start": c(4.0, "高")})
+    assert [(got[f]["v"], got[f]["c"]) for f in got] == [(7, "中"), ("吊球", "低"), ("低", "低"), ("抽球", "高"), (cells.UNSURE, "低"), (3.0, "高")]  # 答案不改，只是比較沒把握
+    assert "「5」" in got["total"]["why"] and got["third"]["why"] == "看不清楚；不用聲音就看不出來" and "「高」" in got["fourth"]["why"] and "why" not in got["fifth"] and got["net"]["why"] == "被擋住"
+
+
+def test_every_rally_is_also_solved_without_the_sound(monkeypatch):
+    """不用聲音的那一次只算一次，聲音晚幾秒由它來量：用聲音算出來的時間會往聲音靠，拿來量會越量越偏。"""
+    s, _, gt = watch(1403)
+    asked, decode, clicks = [], solve.decode, np.array([h["t"] + 0.12 for h in gt["hits"]])
+    monkeypatch.setattr(solve, "scene", lambda raw, where: s)
+    monkeypatch.setattr(solve, "decode", lambda scene, *a: asked.append(a) or decode(scene, *a))
+    w = study.Seen(None, [], [])
+    study._solve(w, None, None, clicks)
+    assert w.plays is w.deaf and asked == [()] and s.clicks is None
+    deaf = w.deaf
+    study._solve(w, None, 0.12, clicks)
+    assert w.deaf is deaf and w.plays is not deaf and len(asked) == 2 and s.clicks is not None
+    study._solve(w, None, 0.13, clicks)
+    assert len(asked) == 2  # 差不到一張畫面，不用重算
+    study._solve(w, None, 0.18, clicks)
+    assert len(asked) == 3 and w.deaf is deaf
+    at = np.cumsum(np.random.default_rng(1).uniform(0.5, 1.6, 30))
+    play = lambda off: [SimpleNamespace(shots=[{"at": t + off} for t in at])]  # noqa: E731
+    assert abs(study._together([SimpleNamespace(cut=[], proof=[], deaf=play(0.0), plays=play(0.06))], at + 0.12)[1] - 0.12) < 0.02
+
+
 # ---------------------------------------------------------------- 看不到的那一拍
 def test_a_last_shot_that_is_only_heard():
     """球飛到得分那一隊的人手邊就不見了，那一刻有擊球聲：多算一拍，那一拍的球種不亂猜。沒有聲音、離人很遠、本來就是得分隊打的，都不算。"""
@@ -149,7 +180,7 @@ def test_a_last_shot_that_is_only_heard():
         p.raw.events[-1] = Event("end", n + 0.6, np.array(at))
         t = np.arange(300) / 30.0
         feet = {1: np.full((300, 2), [5.0, 30.0]), 2: np.full((300, 2), [15.0, 30.0]), 3: np.full((300, 2), [5.0, 13.0]), 4: np.full((300, 2), [15.0, 13.0])}
-        s = solve.Scene(100.0 + t, 30.0, np.zeros(300, int), np.zeros((300, 3, 4)), np.zeros((300, 2)), feet, {z: {i: 0 for i in range(300)} for z in feet}, [], np.inf)
+        s = solve.Scene(100.0 + t, 30.0, np.zeros(300, int), np.zeros((300, 3, 4)), np.zeros((300, 2)), feet, {z: {i: 0 for i in range(300)} for z in feet}, [])
         s.clicks = np.array([90.0, 100 + n + 0.6 + click])
         return cells.unseen(p, winner, s), p, s
 
@@ -168,7 +199,7 @@ def landed(click, stands=(5.5, 12.5), out_v=(0.0, -12.0, 8.0), n=4):
     p.raw.events.append(Event("bounce", a + 0.55, np.array([5.0, 7.0, 0.12]), dead=True))
     p.raw.flights.append(Flight(a, a + 0.55, np.array([5.0, 14.0, 0.12]), np.array(out_v), 0.0, np.array([0.0, 0.0, -32.2])))
     feet = {1: np.full((300, 2), [5.0, 30.0]), 2: np.full((300, 2), [15.0, 30.0]), 3: np.full((300, 2), stands), 4: np.full((300, 2), [15.0, 4.0])}
-    s = solve.Scene(100.0 + t, 30.0, np.zeros(300, int), np.repeat(Camera(Court(BACK.corners()), (960, 540)).P[None], 300, 0), np.zeros((300, 2)), feet, {z: {i: 0 for i in range(300)} for z in feet}, [], np.inf)
+    s = solve.Scene(100.0 + t, 30.0, np.zeros(300, int), np.repeat(Camera(Court(BACK.corners()), (960, 540)).P[None], 300, 0), np.zeros((300, 2)), feet, {z: {i: 0 for i in range(300)} for z in feet}, [])
     s.clicks = np.array([90.0, 100.0 + a, 100.0 + a + click])
     for q in p.shots:
         q["at"] += 100.0

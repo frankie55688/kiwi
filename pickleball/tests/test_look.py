@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import cv2
@@ -22,6 +23,7 @@ from pickleball_analyzer.synthetic import SynthCamera, simulate_tracks
 SIZE, LAG = (960, 540), 0.17
 MAIN = SynthCamera(960, 540, 640.0, (10, 57.5, 10.6), (10, 18, 0.0))
 LEFT = SynthCamera(960, 540, 520.0, (-19, 24, 9.5), (10, 22, 0.0))  # 架在左邊；校正分不出左右
+BACK = SynthCamera(960, 540, 640.0, (10, -19.0, 13.0), (10, 26, 0.0))  # 架在另一頭的底線後面；校正也分不出是哪一頭
 
 
 def theta(cam: SynthCamera, turn=False) -> np.ndarray:
@@ -29,11 +31,11 @@ def theta(cam: SynthCamera, turn=False) -> np.ndarray:
     return _theta(Camera(Court(c[[2, 3, 0, 1]] if turn else c), SIZE))
 
 
-def rally(seed, at, cuts=(), turn=False, start=0.0):
+def rally(seed, at, cuts=(), turn=False, start=0.0, cams=(MAIN, LEFT)):
     """模擬的一分 → (Raw, 標準答案)。at：在影片的第幾秒；cuts：第幾秒切到左邊的鏡頭、再切回來；turn：校正選到轉了 180 度的那一種。"""
-    d = simulate_tracks(seed, n_rallies=1, cams=[MAIN, LEFT], cuts=list(cuts), foot_noise=0.15)
+    d = simulate_tracks(seed, n_rallies=1, cams=list(cams), cuts=list(cuts), foot_noise=0.15)
     n, r = len(d["traj"]), np.random.default_rng(seed)
-    th = np.stack([theta(MAIN), theta(LEFT, turn)])[d["cam"]]
+    th = np.stack([theta(c, turn and k > 0) for k, c in enumerate(cams)])[d["cam"]]
     ball = [(i, *uv, 0.6) for i, uv in enumerate(d["traj"]) if np.isfinite(uv[0]) and i / d["fps"] >= start]
     ball += [(i, 700.0, 300.0, 0.7) for i in range(n)]  # 一直在那裡的鞋子
     people = []
@@ -284,7 +286,7 @@ def test_a_camera_at_the_side_is_turned_the_right_way(turn):
     raw, gt = rally(1401, 0.0, cuts=(2.6, 5.0), turn=turn)
     cut = solve.shots(raw)
     where = solve.stand([(s.spot, len(s.rows)) for s in cut], solve.evidence(raw, cut))
-    assert len(where.spots) == 2 and where.turn == [False, True] and where.sure[1] > 3
+    assert len(where.spots) == 2 and where.turn == [False, True] and where.sure(1) > 3
     s = solve.scene(raw, where)
     assert np.unique(s.cam).tolist() == [0, 1, 2]
     seen = [p for p in s.feet if len(s.tracks[p]) > 20]
@@ -292,6 +294,36 @@ def test_a_camera_at_the_side_is_turned_the_right_way(turn):
     solve.decode(s)
     hits = [e for q in s.rallies for e in q.events if e.kind == "hit"]
     assert [{"near": "近端", "far": "遠端"}[e.side] for e in hits] == sides(gt)
+
+
+def test_the_ball_and_the_serve_tell_which_way_a_camera_points():
+    """球員都站在網前、左右對稱的時候，看站的位置分不出方向：要看切過去的那一下球路說不說得通，或發球的是不是計分板說的那一隊。"""
+    raw, gt = rally(1401, 0.0, cuts=(2.6, 5.0))
+    cut, t = solve.shots(raw), raw.t
+    right = solve.stand([(s.spot, len(s.rows)) for s in cut], solve.evidence(raw, cut))
+    at = (t[cut[0].rows[-1]] + t[cut[1].rows[0]]) / 2
+    more = solve.rival(raw, right, 1, at)
+    assert right.turn == [False, True] and more > 4 and solve.rival(raw, replace(right, turn=[False, False]), 1, at) == pytest.approx(-more)
+
+    seen, rows = {}, []
+    for k, (q, truth) in enumerate(((raw, gt), rally(1400, 20.0, cams=(BACK,)))):  # 第二分從頭到尾都從球場的另一頭拍：畫面裡近的其實是遠端
+        seen[f"r{k}"] = study.Seen(q, solve.shots(q), [])  # 沒有「站的位置」這個證據
+        rows.append({"id": f"r{k}", "auto": {"serve": cells.cell({"近端": "A", "遠端": "B"}[sides(truth)[0]], "高")}})
+
+    def again(more=()):
+        where, _ = study._together(list(seen.values()), np.zeros(0), more)
+        for w in seen.values():
+            study._solve(w, where, None, np.zeros(0))
+        return where
+
+    where, both = again(), lambda: max(seen["r0"].plays, key=lambda p: len(p.shots))
+    main, side, back = (where.of(c.spot) for c in (cut[0], cut[1], seen["r1"].cut[0]))
+    assert len({main, side, back}) == 3 and where.sure(main, side) == where.sure(main, back) == 0 and cells.turned_over(both(), seen["r0"].scene)
+    where = study._aim(rows, seen, where, again)
+    assert where.turn[main] != where.turn[side] and where.sure(main, side) >= cells.AIMED and not cells.turned_over(both(), seen["r0"].scene)
+    assert where.turn[main] != where.turn[back] and where.sure(main, back) >= 2
+    ends = {"近端": "near", "遠端": "far"} if not where.turn[main] else {"近端": "far", "遠端": "near"}
+    assert [q["side"] for q in both().shots] == [ends[q] for q in sides(gt)]
 
 
 # ---------------------------------------------------------------- 整場

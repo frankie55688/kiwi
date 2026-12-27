@@ -23,6 +23,8 @@ class RallyTrack:
     flights: list[Flight] = field(default_factory=list)
     rmse_px: float = 0.0
     extra: float = 0.0  # 見 decoder.Decoded.extra
+    rushed: int = 0  # 見 decoder.Decoded.rushed
+    whole: float = 0.0  # 見 decoder.Decoded.whole
 
     @property
     def partial(self) -> bool:
@@ -107,7 +109,7 @@ def _track(d) -> RallyTrack:
     ev, fl = settle(d.events, d.flights)
     seen = np.array([f.n_obs for f in fl], float)
     rmse = float(np.sqrt((seen * np.square([f.rmse_px for f in fl])).sum() / max(1.0, seen.sum())))
-    return RallyTrack(ev[0].t, ev[-1].t, ev, fl, rmse, d.extra)
+    return RallyTrack(ev[0].t, ev[-1].t, ev, fl, rmse, d.extra, d.rushed, d.whole)
 
 
 def _decode_span(args):

@@ -16,13 +16,14 @@ from .analytics import build_rally
 from .court import NEAR, other_side, side_of
 from .decoder import DRAG_K, NEVER
 from .events import RallyTrack
-from .marks import EMPTY, UNSURE, implied
+from .marks import EMPTY, LEVELS, UNSURE, implied
 
 SERVE_S = 1.25  # 發球到接發球大約多久（看不到發球的時候往回推）
 APART = 8.0  # 兩段來回隔不到這麼久：多半是同一分，中間有一段看不到球
 BLIND_S = 0.45  # 兩拍之間這麼久看不到球：可能漏了一拍
 CLOSE, QUIET = 0.36, 0.13  # 兩拍隔不到幾秒、離最近的一聲又都超過幾秒：打得這麼快，不會兩拍都沒聲音
 BESIDE = 3.0  # ft：球離人這麼近，就在他手邊
+AIMED = 4.0  # 鏡頭的方向（對數勝算）比這還有把握，才當成確定
 STRAIGHT = 0.7  # 碰球前後的方向（cos）比這還一致、又繼續往他身後飛：沒有人碰到（真的有碰到的最高 0.42）
 GRAZE_S = 0.07, 0.6  # 落地之後幾秒到幾秒之間的聲音，才可能是對方碰到的（更早的是落地聲）
 AFTER = 2.5  # 看不到球之後這麼久以內又有人碰球：後面可能還有
@@ -131,6 +132,15 @@ def without_last(p: Play, feet: dict, fps: float, t: np.ndarray, ball: np.ndarra
     if k < 1 or len(p.shots) < 2:
         return None
     return play(RallyTrack(p.raw.start, ev[k - 1].t if ev[k - 1].kind != "hit" else ev[k].t, ev[:k], p.raw.flights[:k], p.raw.rmse_px), feet, fps, t, ball)
+
+
+def twice(got: dict, deaf: dict):
+    """同一分不用聲音再算一次（deaf）：撞網、落地的聲音會被當成有人打，兩次答案不一樣的格子，信心降一級，寫出另一個答案。"""
+    for f in SHOTS:
+        a, b = got.get(f), deaf.get(f)
+        if a and b and a["v"] not in (UNSURE, b["v"]):
+            other = "不用聲音就看不出來" if b["v"] == UNSURE else f"不用聲音再算一次是「{b['v']}」，兩次不一樣"
+            a.update(c=LEVELS[min(LEVELS.index(a["c"]) + 1, 2)], why="；".join(x for x in (a.get("why"), other) if x))
 
 
 def judge(winner: str, feet: dict, fps: float, t: np.ndarray, ball: np.ndarray):
@@ -342,6 +352,13 @@ def covered(p: Play, lost: int, scene) -> str:
     return "middle" if any(a > first and b < last for a, b in runs) else ""
 
 
+def turned_over(p: Play, scene) -> bool:
+    """這一分中間切到（或切離）一個方向還不確定的鏡頭：近端和遠端可能弄反。"""
+    i = np.minimum(np.searchsorted(scene.t, [q["at"] for q in p.shots]), len(scene.t) - 1)
+    on = {scene.where.of(scene.shots[k].spot) for k in scene.cam[i] if k >= 0} if scene.where else set()
+    return any(scene.where.sure(a, b) < AIMED for a in on for b in on if a != b)
+
+
 def remark(p: Play | None, lost: int, replay: str, scene) -> str:
     """備註：影片裡真的沒拍到的才寫。拍到了、只是軟體看不清楚的，寫在那一格的理由裡，不寫在備註。"""
     if replay or (p is None and scene is not None and scene.replays):
@@ -406,6 +423,10 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         doubt.append((1.0, "看不出最後一球落在哪裡，也沒有計分板可以核對"))
     if (raw := (later or p).raw) and raw.extra > 0.5:
         doubt.append((0.6 + min(1.0, raw.extra / 10), "最後一拍怎麼結束，看起來有兩種可能，選了和計分板對得上的那一種"))
+    if scene is not None and turned_over(p, scene):
+        doubt.append((1.0, "有一個鏡頭分不出是從哪一邊拍的，切過去之後可能多算或少算一拍"))
+    if any(q.raw and q.raw.rushed for q in (p, later) if q):
+        doubt.append((0.6, "有兩拍隔不到 0.2 秒，不可能，當成看錯拿掉了"))
     if p.touch and not later and last is None:
         doubt.append((1.0, "最後一球落地之後跟丟了，旁邊就有人，可能有人碰到（那就要多一拍）"))
     lost, before = missing(p, serve)

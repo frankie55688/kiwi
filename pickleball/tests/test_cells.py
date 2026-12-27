@@ -22,7 +22,7 @@ def watch(seed, start=0.0, shots=(5, 9), last=np.inf):
     n, fps, hits = int(min(len(d["traj"]), last * d["fps"])), d["fps"], np.array([h["t"] for h in d["gt"]["hits"]])
     P = np.repeat(Camera(Court(BACK.corners()), (960, 540)).P[None], n, 0)
     ball, d["feet"] = np.where((np.arange(n) / fps < start)[:, None], np.nan, d["traj"][:n]), {k: v[:n] for k, v in d["feet"].items()}
-    s = solve.Scene(100.0 + np.arange(n) / fps, fps, np.zeros(n, int), P, ball, d["feet"], {}, [], np.inf)
+    s = solve.Scene(100.0 + np.arange(n) / fps, fps, np.zeros(n, int), P, ball, d["feet"], {}, [])
     solve.decode(s, np.sort(np.r_[100.0 + hits + LAG, 100.4, 103.1]), LAG)
     return s, [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies], d["gt"]
 
@@ -403,7 +403,7 @@ def court(where, unseen=()):
     for k in unseen:
         gone |= np.abs(np.arange(n) / fps - at[k]) < 0.5
     tracks = {z: {i: 0 for i in range(0, n, 3) if z != 2 or not gone[i]} for z in feet}
-    s = solve.Scene(np.arange(n) / fps, fps, np.zeros(n, int), P, np.zeros((n, 2)), feet, tracks, [], np.inf)
+    s = solve.Scene(np.arange(n) / fps, fps, np.zeros(n, int), P, np.zeros((n, 2)), feet, tracks, [])
     shots = [{"t": at[k], "at": at[k], "side": "near" if k % 2 else "far", "contact": [10.0, 30.0 if k % 2 else 14.0, 2.0]} for k in at]
     return cells.Play(shots, True, 1.0, 10.0, "near", "winner", raw=RallyTrack(1.0, 10.0, [Event("hit", 1.0, np.array([5.0, 46.0, 2.0]))], [], 0.5)), s
 

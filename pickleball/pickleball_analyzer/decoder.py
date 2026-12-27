@@ -41,7 +41,7 @@ class DecoderConfig:
     tie: float = 12.0  # 粗略搜尋的代價差在這以內，就要精算才知道哪一種對
     max_flight_s: float = 2.8
     min_flight_s: float = 0.06
-    quickest: float = 0.0  # 秒：對面打過來的球，再快也要這麼久才打得回去（0：不管）
+    quickest: float = 0.0  # 秒：對面打過來的球，再快也要這麼久才打得回去；更快的兩拍是看錯，拿掉（0：不管）
     cost_quick: float = 15.0
     # 代價 = 負對數機率
     cost_hit: float = 9.0
@@ -129,6 +129,8 @@ class Decoded:
     cost: float = np.inf
     rmse_px: float = 0.0
     extra: float = 0.0  # 照 judge 的說法挑了別的結尾，比最像的那一種多付多少代價
+    rushed: int = 0  # 拿掉了幾組快到不可能的兩拍
+    whole: float = 0.0  # 這一段（可能不只一個回合）最好的解，粗略搜尋時的總代價
 
 
 def drag_basis(dt, kappa):
@@ -601,7 +603,11 @@ class RallyDecoder:
         def refine(path, end):
             key = (tuple(path), end)
             if key not in done:
-                done[key] = _Refiner(self, path, end).run()
+                r, n = _Refiner(self, path, end).run(), 0
+                while (i := self._rushed(r, path, end)) is not None:  # 粗略搜尋的時候看起來還夠久，精算之後才發現不可能
+                    path, n = path[:i] + path[i + 2:], n + 1
+                    r = _Refiner(self, path, end).run()
+                r.rushed, done[key] = n, r
             return done[key]
 
         def real(way):
@@ -619,8 +625,15 @@ class RallyDecoder:
                 best = total, way
         out = real(best[1])
         for r in out:
-            r.extra = max(0.0, best[0] - likely) if judge else 0.0
+            r.extra, r.whole = max(0.0, best[0] - likely) if judge else 0.0, float(self.dp_cost)
         return out
+
+    def _rushed(self, r: Decoded, path: list, end: int | None) -> int | None:
+        """哪一拍和下一拍隔得太近，近到不可能（前三拍不算：少了發球或接發球，後面的規則就不對了）。"""
+        if len(path) + (end is not None) < 4:
+            return None
+        rally = [self.lab_hit[lab] and self.lab_type[lab] == 2 for _, lab in path]
+        return next((i for i in range(len(path) - 1) if rally[i] and rally[i + 1] and r.events[i + 1].t - r.events[i].t < self.cfg.quickest - 0.02), None)
 
     def _ways(self, more: int = 1) -> list[tuple[float, list]]:
         """粗略搜尋裡代價最低的幾種結尾：[(總代價, [(事件, 結束的那一幀, 這個回合球路本身的代價), …])]。最後一拍是誰打的、怎麼結束的，至少要有一樣不同。"""
