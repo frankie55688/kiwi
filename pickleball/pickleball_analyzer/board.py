@@ -410,14 +410,17 @@ def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None))
     rows = float(np.median([p[1] for p in got.values()])), float(np.median([p[2] for p in got.values()]))
     high = float(np.median([p[3] for p in got.values()]))
     work = sorted({*work, *got})  # 樣子變了很多（例如多了一欄），可是分數還讀得到：也算有看到
-    found = {k: dots_in(ms[k]) for k in work}
-    lit, lanes, _ = _serving(found, rows, high)
+    right = max(core.indices(c.shape[2])[1], max(columns) + high) + 3 * high  # 發球記號一定緊跟著計分板：再右邊的是球場和觀眾席
+    found = {k: [m for m in dots_in(ms[k]) if m.cx < right] for k in work}
+    lit, lanes, _ = _serving(found, rows, high, got)
     lanes = [[x] if x is not None else [] for x in lanes]
     for run in _dark(work, lit):  # 有的計分板多了一欄之後，圓點會跟著搬家：很久都沒看到圓點的那幾段，再找一次
-        more, at, sure = _serving({k: found[k] for k in run}, rows, high)
+        more, at, sure = _serving({k: found[k] for k in run}, rows, high, got)
         if sure:
             lit.update(more)
             lanes = [v + [x] for v, x in zip(lanes, at)]
+    if len({r for r, _ in lit.values()}) < 2:  # 沒看過兩隊輪流亮（影片很短，或根本不是圓點）：要更小心
+        lit, lanes = _always({k: [m for m in found[k] if _alone(m, ms[k], high)] for k in work}, rows, high)
 
     def told(lit: dict) -> list[Look]:
         out = []
@@ -433,7 +436,10 @@ def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None))
     _, points, path = _solve(looks, True)
     odd = bad = _odd(points, path) if dots else UNFIT
     if bad:  # 沒有圓點，或圓點和規則有出入：看是哪一塊跟著發球隊亮起來。一樣合規則的話，常常換邊的那個才是（只變過一兩次的，多半是計分板換了樣子）
-        best, x = bad, [_strip(c, y, *Lamp.fine(rows))[work] for y in rows]
+        half, k = Lamp.fine(rows)
+        best, x = bad, [_strip(c, y, half, k)[work] for y in rows]
+        for v in x:
+            v[:, Lamp.place(v.shape[1] // 4, c.shape[2] // k, k) > right] = 0
         for q in Lamp.find(t[work], x, c.shape[2], [got.get(k) for k in work], rows, high, columns):
             lit = {k: (int(b > 0), None if q.single else int(max(a, b))) for k, (a, b) in zip(work, q.tell(x)) if (a > 0) != (b > 0) and min(a, b) == 0}
             other = told(lit)
@@ -441,11 +447,19 @@ def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None))
             v = _odd(points, path)
             turns = sum(a.row != b.row for a, b in zip(points, points[1:]))
             cost = v - 0.004 * min(turns, 10) + 0.03 * q.doubt
-            if len(lit) > 0.6 * len(work) and v < min(bad, UNFIT) and cost < best:
+            if len(lit) > 0.6 * len(work) and v < min(bad, UNFIT) and cost < best and _proved(points, turns):
                 best, looks, dots, lamp, odd = cost, other, True, q, v
         if odd > UNFIT:  # 讀到的「記號」跟規則常常對不起來：那不是發球記號，不能拿來用
-            looks, dots, lanes = told({}), False, [[], []]
+            dots = False
+    if not dots:
+        looks, lanes = told({}), [[], []]
     return dict(rows=rows, columns=columns, looks=looks, dots=dots, lanes=tuple(map(tuple, lanes)), high=high, face=face, lamp=lamp, vivid=vivid, odd=float(odd) if dots else 0.0)
+
+
+def _proved(points: list["Point"], turns: int) -> bool:
+    """「跟著發球隊亮的那一塊」看它換過夠多次邊、都對得上規則，才相信。影片短的時候，切一次鏡頭，背景也會剛好像那樣變。"""
+    scored = [p.row for p in points if p.won == p.row >= 0]  # 兩隊都在自己發球的時候得過分，也算證據
+    return turns >= 4 or turns >= 2 and (len(points) >= 10 or len(scored) >= 3 and len(set(scored)) == 2)
 
 
 def _dark(work: list[int], lit: dict) -> list[list[int]]:
@@ -475,12 +489,14 @@ def _lamps(ds: list[Mark], rows: tuple[float, float], high: float) -> list[tuple
     return out
 
 
-def _serving(found: dict[int, list[Mark]], rows: tuple[float, float], high: float) -> tuple[dict[int, tuple[int, int]], tuple, bool]:
-    """每一張上的圓點 → {第幾張: (哪一隊, 幾個點)}、兩隊的圓點在哪裡、是不是很確定。圓點不管排成直的、橫的，在名字的哪一邊：正好只有一隊亮著的那兩個位置就是。"""
-    groups = {k: _lamps(ds, rows, high) for k, ds in found.items()}
+def _serving(found: dict[int, list[Mark]], rows: tuple[float, float], high: float, clear=None) -> tuple[dict[int, tuple[int, int]], tuple, bool]:
+    """每一張上的圓點 → {第幾張: (哪一隊, 幾個點)}、兩隊的圓點在哪裡、是不是很確定。圓點不管排成直的、橫的，在名字的哪一邊：正好只有一隊亮著的那兩個位置就是。
+    clear：分數也讀得到的那幾張。位置只從這些看：計分板被別的字蓋住的時候，字裡也會有像圓點的東西。"""
+    every = {k: _lamps(ds, rows, high) for k, ds in found.items()}
+    groups = {k: v for k, v in every.items() if clear is None or k in clear}
     spots = [[(None, 0)] + _group([x for v in groups.values() for q, x, _ in v if q == r], 12) for r in (0, 1)]
-    n, best = max(len(found), 1), (0.0, None, False)
-    lit = lambda k, r, x: next((c for q, z, c in groups[k] if q == r and x is not None and abs(z - x) <= 12), 0)
+    n, best = max(len(groups), 1), (0.0, None, False)
+    lit = lambda k, r, x: next((c for q, z, c in every[k] if q == r and x is not None and abs(z - x) <= 12), 0)
     for a, _ in spots[0]:
         for b, _ in spots[1]:
             many = np.array([(lit(k, 0, a), lit(k, 1, b)) for k in groups]).reshape(-1, 2)
@@ -495,11 +511,36 @@ def _serving(found: dict[int, list[Mark]], rows: tuple[float, float], high: floa
     if best[1] is None or best[0] < 0.4:
         return {}, (None, None), False
     out = {}
-    for k in groups:
+    for k in every:
         c = [lit(k, r, best[1][r]) for r in (0, 1)]
         if (c[0] > 0) != (c[1] > 0):
             out[k] = (0, c[0]) if c[0] else (1, c[1])
     return out, best[1], best[2] and best[0] > 0.8
+
+
+def _always(found: dict[int, list[Mark]], rows: tuple[float, float], high: float) -> tuple[dict, list]:
+    """整段影片都是同一隊發球：圓點從頭亮到尾，和商標、隊名裡的點分不出來。整個計分板只有一個地方像，才當成是它。回傳同 _serving 的前兩個。"""
+    groups = {k: _lamps(ds, rows, high) for k, ds in found.items()}
+    on = []
+    for r in (0, 1):
+        for x, _ in _group([x for v in groups.values() for q, x, _ in v if q == r], 12):
+            lit = {k: (r, c) for k, v in groups.items() if (c := next((c for q, z, c in v if q == r and abs(z - x) <= 12), 0))}
+            if len(lit) > 0.8 * len(groups):
+                on.append((lit, [[x] if q == r else [] for q in (0, 1)]))
+    return on[0] if len(on) == 1 else ({}, [[], []])
+
+
+def _alone(d: Mark, ms: list[Mark], high: float) -> bool:
+    """圓點旁邊是空的。隊名裡的字（O、D 中間的洞，或糊掉的 o）也會像圓點，可是緊貼著別的字，或在別的字裡面。"""
+    for m in ms:
+        if m is d or min(m.y1, d.y1) <= max(m.y0, d.y0):
+            continue
+        if m.light != d.light:
+            if m.x0 <= d.x0 and m.x1 >= d.x1 and m.y0 <= d.y0 and m.y1 >= d.y1:
+                return False
+        elif max(m.x0 - d.x1, d.x0 - m.x1) < 0.3 * high and max(abs(m.w - d.w), abs(m.h - d.h)) > 2:
+            return False
+    return True
 
 
 def _second(many: np.ndarray) -> bool:
@@ -567,6 +608,11 @@ class Lamp:
         """一列看上下各幾個像素、縮小幾倍。"""
         return int(0.47 * (rows[1] - rows[0])), max(1, int(round((rows[1] - rows[0]) / 13)))
 
+    @staticmethod
+    def place(m: int, W: int, k: int) -> np.ndarray:
+        """_strip 的每個特徵在哪個 x。"""
+        return np.r_[np.arange(3 * m) // 3, np.arange(m)] % W * k + k / 2
+
     @classmethod
     def find(cls, t: np.ndarray, x: list, wide: int, got: list, rows: tuple[float, float], high: float, columns: list[float]):
         """一個一個拿出可能的發球記號（Lamp），最可能的在前面；是不是真的，要看它合不合規則。
@@ -605,7 +651,7 @@ class Lamp:
         """知道每一張是誰發球了 → 兩列沒亮、亮的時候各長什麼樣子。亮的時候又分成兩種樣子的話，就是第一位、第二位發球員。"""
         at = np.where(lab >= 0)[0]
         m = x[0].shape[1] // 4  # 幾個點：前面每個點有三個顏色，後面每個點一個「有沒有東西」
-        place = np.r_[np.arange(3 * m) // 3, np.arange(m)] % W * k + k / 2  # 每個特徵在哪個 x
+        place = cls.place(m, W, k)
         clear = np.all([np.abs(place - q) > 1.4 * high for q in columns], axis=0)
         turns = np.where(np.diff(lab[at]) != 0)[0]  # 換邊：at[i] 是上一隊的最後一張，at[i + 1] 是下一隊的第一張
         score = lambda ks: next((got[k][4:6] for k in ks if got[k] is not None), None)
@@ -834,6 +880,8 @@ def _solve(looks: list[Look], dots: bool) -> tuple[float, list[Point], list[tupl
         last = q.t
         c, zero = clear(cost)
         layers, best, pick = [], c + STAY, np.zeros(n, int)
+        if gap < NEXT:  # 歸零之後，不可能幾秒內又打完一分
+            c = cost
         for m in range(1, 5):  # 這兩張之間打了 m 分
             price = RALLY if m <= max(1, gap / NEXT) else HIDDEN
             c, src, how = one(c, price)
@@ -871,7 +919,7 @@ def _solve(looks: list[Look], dots: bool) -> tuple[float, list[Point], list[tupl
                              "高" if m == 1 and read_ok and dots else "中" if not crowded and dots else "低",
                              "" if m == 1 and read_ok and dots else "看不到發球的圓點，只用分數推" if not dots else f"計分板有 {b.t - a.t:.0f} 秒沒更新或看不到，這段時間裡有 {m} 分" if m > 1 else "計分板有一格讀不清楚，用規則推的"))
             at, closed = p, False
-        if zero[at] >= 0:
+        if zero[at] >= 0 and (m == 0 or b.t - a.t >= NEXT):
             at, closed = int(zero[at]), True
         path.append((a, s[at]))
     out.reverse()
@@ -886,7 +934,7 @@ def _solve(looks: list[Look], dots: bool) -> tuple[float, list[Point], list[tupl
                 p.hidden, p.sure, p.why = True, "中", "計分板沒有標第幾位發球員，這一分是照規則推出來的（換第二位發球），時間用擊球聲找"
     if _finished(tail[2], tail[3]):  # 這一局打完了，後面沒有打到一半的
         return price, out, path
-    out.append(Point(seen[-1].t, float("inf"), int(tail[0]), int(tail[1]), (int(tail[2]), int(tail[3])), -1, bool(ends and ends[-1]), "高" if _agrees(seen[-1], tail) and dots else "中", "影片到這裡為止，計分板還沒變"))
+    out.append(Point(seen[-1].t, float("inf"), int(tail[0]), int(tail[1]), (int(tail[2]), int(tail[3])), -1, bool(ends[-1] if ends else tail[2] == tail[3] == 0), "高" if _agrees(seen[-1], tail) and dots else "中", "影片到這裡為止，計分板還沒變"))
     return price, out, path
 
 

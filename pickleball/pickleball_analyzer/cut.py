@@ -23,6 +23,8 @@ EARLY, TAIL = 8.5, 1.0  # 聽到的第一拍之前、最後一拍之後，至少
 REACH, AFTER = 25.0, 8.0  # 聲音可能只聽到後面的雜音：計分板變之前這麼多秒都要看；最後一拍之後最多再看幾秒
 OVER = 0.9  # 最後一拍之後，大約幾秒球才死
 STEADY = 0.6  # 計分板有這麼多時間都在畫面上，才能說「不在的時候就是重播」
+BEGUN = 4.0  # 影片開始不到幾秒計分板就變了：那是影片開始之前打完的一分
+ONE = 60.0  # 計分板從頭到尾都沒有變：影片不到這麼長，或聽起來也只有一分，才相信真的只有一分
 
 
 @dataclass
@@ -210,33 +212,38 @@ def cut(path: str, box=None, tell=None, face: str | None = None) -> dict:
     if tell:
         tell(0.95)
     c = rallies.clicks(e) if e is not None else np.zeros((0, 3))
-    note, rows = [], []
-    if len(points) > 1:
+    note, rows, heard = [], [], rallies.find(e, frames) if e is not None else []
+    only = len(points) == 1 and b.dots and (length < ONE or len(heard) < 2)  # 計分板從頭到尾都沒有變，可是看得到誰發球：這段影片裡只有一分，還沒打完
+    if len(points) > 1 or only:
         real = [p for p in points if p.row >= 0]  # 規則不允許的跳動：不是一分
         if b.single:
             real = unseen(real, c, frames, length)
         got = spans(real, c, frames, length)
         for i, (p, s) in enumerate(zip(real, got)):
             lo, hi = real[i - 1].after if i else 0.0, min(p.after, length)
+            if i == 0 and p.after < BEGUN:
+                note.append("影片一開始計分板就變了：那一分在影片開始之前就打完，所以沒有列進來。")
+                continue
             if p.won < 0 and (s is None or s.score < 2.0):  # 影片最後：計分板還沒變，也聽不出在打球
                 continue
             rows.append(_row(i, p, s, lo, hi))
+            if only:
+                rows[-1]["auto"]["serve"].update(c="中", why="這段影片裡發球的記號一直沒有變，沒辦法核對")
         if len(real) < len(points):
             note.append(f"計分板有 {len(points) - len(real)} 次跳到規則不允許的樣子（可能是裁判改分），請檢查前後那幾分。")
         if b.single:
             note.append("這個計分板只標哪一隊發球，沒有標第幾位發球員：第一位發球員輸掉的那一分，計分板看不出來，是照規則和擊球聲補上的。每一局最後一輪可能少一分，請留意。")
-        if b.dots and b.odd > 0.03:
+        if b.dots and b.odd > 0.03 and not only:
             note.append(f"計分板的發球記號有 {100 * b.odd:.0f}% 的時候和換邊計分的規則對不起來，可能有幾分讀錯，請多留意發球隊。")
         if not b.dots:
             note.append("計分板上找不到發球的圓點：換發球、沒有得分的那幾分看不出來，很可能漏掉幾分，發球隊也只是用分數推的，請從頭檢查。")
-        heard = len(rallies.find(e, frames)) if e is not None else 0
-        if heard > 1.3 * len(rows) + 3:  # 只聽聲音本來就會漏掉一些，所以聽到的還比較多，就是計分板漏了
-            note.append(f"只聽擊球聲就像有 {heard} 分，計分板只看出 {len(rows)} 分，很可能漏掉幾分，請從頭檢查。")
+        if len(heard) > 1.3 * len(rows) + 3:  # 只聽聲音本來就會漏掉一些，所以聽到的還比較多，就是計分板漏了
+            note.append(f"只聽擊球聲就像有 {len(heard)} 分，計分板只看出 {len(rows)} 分，很可能漏掉幾分，請從頭檢查。")
         if not steady:
             note.append("計分板常常不在畫面上，所以分不出哪些是重播：重播也可能被當成這一分，看的時候請留意。")
     else:
         note.append(("計分板從頭到尾都沒有變，看不出是誰發球、誰得分" if points else "讀不到計分板") + "：只用擊球聲切，發球隊和得分隊要自己標。")
-        for i, r in enumerate(rallies.find(e, frames) if e is not None else []):
+        for i, r in enumerate(heard):
             rows.append(_row(i, None, Span(r["first"], r["last"], [], 0.0, (r["start"], r["end"])), r["start"], r["end"]))
         for i, r in enumerate(rows):  # 沒有計分板：到前後那兩分為止
             r["room"] = [rows[i - 1]["play"][1] if i else 0.0, rows[i + 1]["play"][0] if i + 1 < len(rows) else round(length, 2)]

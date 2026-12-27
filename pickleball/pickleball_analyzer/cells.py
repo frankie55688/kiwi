@@ -343,7 +343,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     shots = []
     t0 = p.shots[0]["at"]
     for k in range(lost):
-        shots.append({"n": k + 1, "t": round(t0 - SERVE_S * (lost - k), 2), "side": SIDES[serve if k % 2 == 0 else other_side(serve)] if serve else None,
+        shots.append({"n": k + 1, "t": round(max(0.0, t0 - SERVE_S * (lost - k)), 2), "side": SIDES[serve if k % 2 == 0 else other_side(serve)] if serve else None,
                       "team": board["serve"] if serve and k % 2 == 0 else team.get(other_side(serve)) if serve else None, "c": "低", "why": "沒拍到，時間是往回推的"})
     for k, s in enumerate(p.shots):
         vaguely = loose(scene, s["t"])

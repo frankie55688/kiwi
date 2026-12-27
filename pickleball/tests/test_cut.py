@@ -1,5 +1,6 @@
 """計分板 → 每一分誰發球、誰得分；加上擊球聲 → 每一分的時間。影片是合成的（broadcast.py）。"""
 import shutil
+import subprocess
 import sys
 
 import cv2
@@ -14,6 +15,7 @@ from broadcast import make, rules  # noqa: E402
 
 from pickleball_analyzer import board  # noqa: E402
 from pickleball_analyzer.cut import cut  # noqa: E402
+from pickleball_analyzer.marks import UNSURE  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -34,6 +36,30 @@ def test_every_rally_of_a_match(match):
         assert r["play"][0] < q["hits"][0] and r["play"][1] > q["hits"][-1]  # 播放的範圍包住整分
         assert abs(a["start"]["v"] - q["hits"][0]) < 1.6 and abs(a["end"]["v"] - q["hits"][-1] - 0.9) < 1.6
     assert [bool(r["auto"]["new_game"]["v"]) for r in rows[1:]] == [a["game"] != b["game"] for a, b in zip(truth, truth[1:])]
+
+
+def clip(path, out, a, b):
+    """剪出第 a 秒到第 b 秒。"""
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i", path, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-g", "10", "-c:a", "aac", str(out)], check=True)
+    return str(out)
+
+
+@pytest.mark.parametrize("k", [1, 6])
+def test_a_clip_of_a_single_rally(match, tmp_path, k):
+    """只剪一分，計分板從頭到尾都沒有變：就是一分。沒看過發球記號換邊，所以發球隊只能是「中」；得分隊看不到，不能猜。"""
+    path, truth = match
+    got = cut(clip(path, tmp_path / "c.mp4", truth[k - 1]["change"] + 0.5, truth[k]["change"] - 0.5))
+    assert len(got["rallies"]) == 1
+    a = got["rallies"][0]["auto"]
+    assert (a["serve"]["v"], a["serve"]["c"]) == ("AB"[truth[k]["row"]], "中") and a["winner"]["v"] == UNSURE
+
+
+def test_a_clip_that_starts_after_a_rally_is_over(match, tmp_path):
+    """影片從上一分剛打完的時候開始：計分板馬上就變，可是那一分不在影片裡。後面幾分都要對。"""
+    path, truth = match
+    got = cut(clip(path, tmp_path / "c.mp4", truth[3]["change"] - 1.5, truth[6]["change"] + 3))
+    assert [(r["auto"]["serve"]["v"], r["auto"]["winner"]["v"]) for r in got["rallies"]] == [("AB"[q["row"]], "AB"[q["won"]]) for q in truth[4:7]]
+    assert len(got["note"]) == 1 and "開始之前" in got["note"][0]
 
 
 def test_the_scoreboard_change_is_found_to_a_fifth_of_a_second(match):
@@ -144,6 +170,27 @@ def test_the_serving_dots_are_the_ones_that_take_turns():
     assert got == {}  # 只有一隊發球的一小段：分不出哪一個才是，不猜
     got, lanes, _ = board._serving({k: [logo, *serve(0, 1 + (k > 4))] for k in range(9)}, rows, 21.0)
     assert [got[k] for k in range(9)] == [(0, 1 + (k > 4)) for k in range(9)]  # 中途換成第二位發球員：認得出來
+
+
+def test_a_title_over_the_scoreboard_is_not_a_serving_dot():
+    """計分板被別的字蓋住的那幾張（分數讀不到），字裡像圓點的東西不能決定發球記號在哪裡。"""
+    dot = lambda x, y: board.Mark(int(x) - 6, int(y) - 6, int(x) + 6, int(y) + 6, np.ones((12, 12)))
+    rows = (62.0, 96.0)
+    frames = {k: [dot(347, rows[0]), dot(363, rows[0])] if 2 <= k < 27 else [dot(90, rows[1])] for k in range(30)}
+    got, lanes, _ = board._serving(frames, rows, 21.0, clear=range(2, 27))
+    assert all(r == 0 for r, _ in got.values())
+    got, lanes = board._always(frames, rows, 21.0)
+    assert set(got) == set(range(2, 27)) and set(got.values()) == {(0, 2)} and [round(x) for x in lanes[0]] == [347] and lanes[1] == []
+    for k in range(30):  # 還有一個一直亮著的點：分不出哪一個才是，不猜
+        frames[k].append(dot(206, rows[1]))
+    assert board._always(frames, rows, 21.0)[0] == {}
+
+
+def test_a_reset_and_a_rally_cannot_share_two_seconds():
+    """計分板剛歸零的那一瞬間，不可能又打完一分。"""
+    q = [board.Look(0.0, True, 1, 1)] + [board.Look(0.5 * k, True, 0, 2, (1, 0), 0.95) for k in range(1, 50)]
+    got = board.decode(q)
+    assert len(got) == 1 and (got[0].row, got[0].server, got[0].points, got[0].won) == (0, 2, (1, 0), -1)
 
 
 def test_a_change_after_the_last_key_frame_still_counts(tmp_path, monkeypatch):

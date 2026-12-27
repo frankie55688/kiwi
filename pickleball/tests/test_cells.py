@@ -267,6 +267,7 @@ def test_a_clip_that_starts_in_the_middle_of_a_rally():
     got, shots = cells.fill(r, plays, ("near", 9.0), s)
     assert all(got[f]["v"] == UNSURE and "一開始就已經在打了" in got[f]["why"] for f in ("total", "second", "third", "fourth", "fifth", "net"))
     assert all(q["c"] == "低" for q in shots)
+    assert got["start"]["v"] == 0.0 and got["start"]["c"] == "低" and all(q["t"] >= 0 for q in shots)  # 不能寫影片開始之前的時間
 
 
 def test_nothing_to_see():
