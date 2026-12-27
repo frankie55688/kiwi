@@ -4,7 +4,8 @@
 所以把計分板的變化照規則串起來，就知道總共幾分、有沒有漏掉，而且和「聽擊球聲」完全獨立，可以互相核對。
 
   1. 只解關鍵幀。鏡頭怎麼切都不動的那一塊就是計分板（locate）。
-  2. 圓點：一位發球員一個點。數字：很小的卷積網路，用很多種字型訓練的，沒看過任何一場比賽（digits.npz）。
+  2. 誰發球：先找圓點（一位發球員一個點）。圓點不合規則，就找「跟著發球隊亮起來的那一塊」（Lamp），三角形、數字、色塊都可以。
+     分數：很小的卷積網路，用很多種字型訓練的，沒看過任何一場比賽（digits.npz）。
   3. 每一張讀到的東西都可能錯，所以用規則找最合理的一串（decode）。規則不允許的變化代價很高，但不是不可能（裁判會改分）。
 
 讀不到就回傳 None，不硬猜。row 0 是計分板上面那一隊，row 1 是下面那一隊。
@@ -27,6 +28,7 @@ WIDE = 1920  # 讀字的時候，把畫面當成這麼寬
 OTHER = 0.6  # 兩張小圖的相關係數低於這個，就是不同的鏡頭
 NEXT = 7.0  # 兩分之間最少隔幾秒
 MORE = 60, 320  # 找到的計分板，左邊、右邊再多看幾個像素：每局多一欄的話，五局要多四欄
+UNFIT = 0.08  # 發球記號和規則對不起來的超過這個比例：讀到的不是發球記號
 
 
 # ---------------------------------------------------------------- 讀關鍵幀
@@ -148,7 +150,7 @@ class Mark:
     img: np.ndarray = field(repr=False)
     fill: float = 0.0
     level: float = 0.0
-    light: bool = True  # 亮的字，還是暗的字
+    light: int = True  # 亮的字，還是暗的字（2、3：鮮豔底色上的）
 
     @property
     def cx(self):
@@ -167,12 +169,12 @@ class Mark:
         return self.x1 - self.x0
 
 
-def marks_in(c: np.ndarray) -> list[Mark]:
-    """計分板的彩色小圖 → 上面每一個細小的亮的（或暗的）東西。"""
+def marks_in(c: np.ndarray, vivid: bool = False) -> list[Mark]:
+    """計分板的彩色小圖 → 上面每一個細小的亮的（或暗的）東西。vivid：鮮豔的底色（橘、黃）上的白字、黑字也要找。"""
     out = []
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (27, 27))
-    for light in (True, False):
-        g = c.max(2) if light else 255 - c.min(2)
+    for light in (True, False, 2, 3) if vivid else (True, False):
+        g = c.max(2) if light is True else 255 - c.min(2) if light is False else c.min(2) if light == 2 else 255 - c.max(2)
         top = cv2.morphologyEx(g, cv2.MORPH_TOPHAT, k)
         n, lab, st, _ = cv2.connectedComponentsWithStats((top > 55).astype(np.uint8), connectivity=4)
         for i in range(1, n):
@@ -279,6 +281,14 @@ class Board:
     lanes: tuple = ((), ())  # 兩隊的圓點可能在哪裡（最左邊那一點的 x）
     high: float = 20.0  # 分數的字高
     face: Face | None = None
+    lamp: "Lamp | None" = None  # 發球記號是用「哪一塊跟著亮」找到的，才有
+    vivid: bool = False  # 分數印在鮮豔的底色上
+    odd: float = 0.0  # 讀到的發球記號，有幾成和換邊計分的規則對不起來
+
+    @property
+    def single(self) -> bool:
+        """只標哪一隊發球，沒有標第幾位發球員。"""
+        return self.lamp is not None and self.lamp.single
 
 
 def _group(v: list[float], near: float) -> list[tuple[float, int]]:
@@ -371,24 +381,32 @@ def _track(got: dict[int, tuple], columns: list[float]) -> float:
     return sum(k if k >= 1 else -2 for k in ok)
 
 
-def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None)) -> tuple | None:
-    """一塊計分板的每一張 → (兩列的 y, 分數在哪幾欄, 每張的 Look, 有沒有圓點, 圓點在哪裡, 字高, 平常的樣子)。不是計分板：None。core：計分板本身在小圖的哪幾欄（兩邊多留的不算）。"""
+def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None)) -> dict | None:
+    """一塊計分板的每一張 → Board 的內容。不是計分板：None。core：計分板本身在小圖的哪幾欄（兩邊多留的不算）。"""
     g = _small(c[:, :, core])
     face = Face.of(g)
     seen = face.on(g)
     if seen.sum() < 5:
         return None
-    work = [k for k in range(len(c)) if seen[k]]
-    with ThreadPoolExecutor(4) as ex:
-        ms = list(ex.map(marks_in, c))
-    pairs = {k: _pairs(_numbers(m, read)) for k, m in enumerate(ms)}
-    cols = [g for g in _group([p[0] for k in work for p in pairs[k] if p[6] > 0.5], 7) if g[1] >= max(5, 0.04 * len(work))][-8:]
-    # 會照規則變的那一欄就是這一局的分數；都沒變就用最右邊的。每局往右多一欄的計分板：連著的幾欄接起來，才會一直照規則變
-    tries = [[g[0]] for g in cols if g[1] >= 0.3 * len(work)] + [[g[0] for g in cols[i:j]] for i in range(len(cols)) for j in range(i + 2, len(cols) + 1)]
-    tries = [(x, got) for x in tries if len(got := _scores(pairs, x)) >= 0.3 * len(work)]
-    if not tries:
+    work, best = [k for k in range(len(c)) if seen[k]], None
+    for vivid in (False, True):  # 鮮豔底色上的字要多看一次：原本的看法已經讀得到會變的分數，就不必
+        with ThreadPoolExecutor(4) as ex:
+            ms = list(ex.map(lambda q: marks_in(q, vivid), c))
+        pairs = {k: _pairs(_numbers(m, read)) for k, m in enumerate(ms)}
+        cols = [g for g in _group([p[0] for k in work for p in pairs[k] if p[6] > 0.5], 7) if g[1] >= max(5, 0.04 * len(work))][-8:]
+        # 會照規則變的那一欄就是這一局的分數；都沒變就用最右邊的。每局往右多一欄的計分板：連著的幾欄接起來，才會一直照規則變
+        tries = [[g[0]] for g in cols if g[1] >= 0.3 * len(work)] + [[g[0] for g in cols[i:j]] for i in range(len(cols)) for j in range(i + 2, len(cols) + 1)]
+        tries = [(x, got) for x in tries if len(got := _scores(pairs, x)) >= 0.3 * len(work)]
+        if tries:
+            columns, got = max(tries, key=lambda q: (_track(q[1], q[0]), -len(q[0]), q[0][-1]))
+            v = _track(got, columns), len(got)
+            if best is None or v > best[0]:
+                best = v, vivid, ms, columns, got
+        if best and best[0][0] >= 2 and best[0][1] >= 0.8 * len(work):
+            break
+    if best is None:
         return None
-    columns, got = max(tries, key=lambda q: (_track(q[1], q[0]), -len(q[0]), q[0][-1]))
+    _, vivid, ms, columns, got = best
     rows = float(np.median([p[1] for p in got.values()])), float(np.median([p[2] for p in got.values()]))
     high = float(np.median([p[3] for p in got.values()]))
     work = sorted({*work, *got})  # 樣子變了很多（例如多了一欄），可是分數還讀得到：也算有看到
@@ -400,14 +418,34 @@ def _look(t: np.ndarray, c: np.ndarray, read: Reader, core: slice = slice(None))
         if sure:
             lit.update(more)
             lanes = [v + [x] for v, x in zip(lanes, at)]
-    looks = []
-    for k in range(len(c)):
-        q = Look(float(t[k]), bool(seen[k]) or k in got)
-        if k in got:
-            q.points, q.sure, q.column = got[k][4:6], got[k][6], got[k][0]
-        q.row, q.server = lit.get(k, (None, None))
-        looks.append(q)
-    return rows, columns, looks, len(lit) > 0.4 * len(work), tuple(map(tuple, lanes)), high, face
+
+    def told(lit: dict) -> list[Look]:
+        out = []
+        for k in range(len(c)):
+            q = Look(float(t[k]), bool(seen[k]) or k in got)
+            if k in got:
+                q.points, q.sure, q.column = got[k][4:6], got[k][6], got[k][0]
+            q.row, q.server = lit.get(k, (None, None))
+            out.append(q)
+        return out
+
+    looks, dots, lamp = told(lit), len(lit) > 0.4 * len(work), None
+    _, points, path = _solve(looks, True)
+    odd = bad = _odd(points, path) if dots else UNFIT
+    if bad:  # 沒有圓點，或圓點和規則有出入：看是哪一塊跟著發球隊亮起來。一樣合規則的話，常常換邊的那個才是（只變過一兩次的，多半是計分板換了樣子）
+        best, x = bad, [_strip(c, y, *Lamp.fine(rows))[work] for y in rows]
+        for q in Lamp.find(t[work], x, c.shape[2], [got.get(k) for k in work], rows, high, columns):
+            lit = {k: (int(b > 0), None if q.single else int(max(a, b))) for k, (a, b) in zip(work, q.tell(x)) if (a > 0) != (b > 0) and min(a, b) == 0}
+            other = told(lit)
+            _, points, path = _solve(other, True)
+            v = _odd(points, path)
+            turns = sum(a.row != b.row for a, b in zip(points, points[1:]))
+            cost = v - 0.004 * min(turns, 10) + 0.03 * q.doubt
+            if len(lit) > 0.6 * len(work) and v < min(bad, UNFIT) and cost < best:
+                best, looks, dots, lamp, odd = cost, other, True, q, v
+        if odd > UNFIT:  # 讀到的「記號」跟規則常常對不起來：那不是發球記號，不能拿來用
+            looks, dots, lanes = told({}), False, [[], []]
+    return dict(rows=rows, columns=columns, looks=looks, dots=dots, lanes=tuple(map(tuple, lanes)), high=high, face=face, lamp=lamp, vivid=vivid, odd=float(odd) if dots else 0.0)
 
 
 def _dark(work: list[int], lit: dict) -> list[list[int]]:
@@ -470,6 +508,188 @@ def _second(many: np.ndarray) -> bool:
     return (d == 1).sum() >= 2 and (d == 2).sum() >= 2 and bool((np.diff(d) >= 0).all())
 
 
+def _strip(c: np.ndarray, y: float, half: int, k: int) -> np.ndarray:
+    """計分板的其中一列 (n, h, w, 3) → 縮小 k 倍，攤平成 (n, 特徵)：每個點的顏色，還有「這附近有沒有東西」（1 和 2 長得不一樣，可是都算有東西）。"""
+    n, h, w = c.shape[:3]
+    y0, H, W = int(round(y)) - half, 2 * half // k, w // k
+    a, b = max(0, y0), min(h, y0 + 2 * half)
+    out = np.zeros((n, H * W * 4), np.float32)
+    for i in range(n):  # 一張一張縮：整場有一千多張，全部攤開很吃記憶體
+        s = np.zeros((2 * half, w, 3), np.uint8)
+        s[a - y0:b - y0] = c[i, a:b]
+        g = s[:H * k, :W * k].reshape(H, k, W, k, 3).mean((1, 3), dtype=np.float32)
+        m = cv2.blur(g, (5, 5))
+        out[i, :H * W * 3] = g.ravel()
+        out[i, H * W * 3:] = 255 * np.minimum(np.sqrt(np.maximum(cv2.blur(g * g, (5, 5)) - m * m, 0).max(2)) / 20, 1).ravel()
+    return out
+
+
+def _halves(u: np.ndarray) -> tuple[np.ndarray, float]:
+    """一排數字分成兩堆，兩堆各自最集中：(是不是大的那一堆, 兩堆離多遠：是各自散開程度的幾倍)。"""
+    v = np.sort(u)
+    n, s, q = len(v), np.cumsum(v), np.cumsum(v * v)
+    i = np.arange(1, n)
+    inside = (q[i - 1] - s[i - 1] ** 2 / i) + (q[-1] - q[i - 1] - (s[-1] - s[i - 1]) ** 2 / (n - i))
+    k = int(np.argmin(inside)) + 1
+    big = u >= (v[k - 1] + v[k]) / 2
+    return big, float((v[k:].mean() - v[:k].mean()) / (np.sqrt(max(inside[k - 1], 0.0) / n) + 1e-3))
+
+
+@dataclass
+class Lamp:
+    """發球記號。跟著發球隊亮起來的那一塊就是：圓點、三角形、數字、色塊都可以，不必先知道它長什麼樣子。"""
+
+    rows: tuple[float, float]
+    half: int
+    k: int
+    spot: list[np.ndarray]  # 兩列各看哪幾個點
+    dark: list[np.ndarray]  # 沒亮的時候
+    lit: list[list[np.ndarray]]  # 亮的時候：第 1、2 位發球員各長什麼樣子
+    rough: list[np.ndarray]  # 平常會晃多少
+    single: bool  # 只標哪一隊發球，沒有標第幾位
+    doubt: bool = False  # 本來看得出第幾位，這是當作看不出來的讀法：另一種讀法不合規則的時候才用
+
+    def read(self, c: np.ndarray) -> np.ndarray:
+        """(n, h, w, 3) → (n, 2)：兩列各亮著第幾位發球員。0：沒亮。-1：看不清楚。"""
+        return self.tell([_strip(c, y, self.half, self.k) for y in self.rows])
+
+    def tell(self, x: list[np.ndarray]) -> np.ndarray:
+        """同 read，可是兩列的小圖（_strip）已經做好了。"""
+        out = np.zeros((len(x[0]), 2), int)
+        for r in (0, 1):
+            d = np.stack([(((x[r][:, self.spot[r]] - v) / self.rough[r]) ** 2).mean(1) for v in (self.dark[r], *self.lit[r])], 1)
+            near = np.sort(d, 1)
+            out[:, r] = np.where(near[:, 0] < 0.7 * near[:, 1], d.argmin(1), -1)
+        return out
+
+    @staticmethod
+    def fine(rows: tuple[float, float]) -> tuple[int, int]:
+        """一列看上下各幾個像素、縮小幾倍。"""
+        return int(0.47 * (rows[1] - rows[0])), max(1, int(round((rows[1] - rows[0]) / 13)))
+
+    @classmethod
+    def find(cls, t: np.ndarray, x: list, wide: int, got: list, rows: tuple[float, float], high: float, columns: list[float]):
+        """一個一個拿出可能的發球記號（Lamp），最可能的在前面；是不是真的，要看它合不合規則。
+        t：看得到計分板的每一張是第幾秒。x：那幾張的兩列（_strip，大小照 fine）。wide：原本多寬。got：每一張的分數（_pairs 的一個，沒讀到是 None）。
+
+        一、這一列亮、那一列就暗，永遠相反的兩塊。二、雙打換邊計分，得分的一定是發球隊：分數剛變的那兩張，就知道是誰在發球。"""
+        have, at, who = [k for k, q in enumerate(got) if q is not None], [], []
+        for i, j in zip(have, have[1:]):
+            step = got[j][4] - got[i][4], got[j][5] - got[i][5]
+            if step in ((1, 0), (0, 1)) and abs(got[j][0] - got[i][0]) < 9 and t[j] - t[i] < 12:
+                at, who = at + [i, j], who + 2 * [int(step == (0, 1))]
+        at, who = np.array(at, int), np.array(who, int)
+        half, k = cls.fine(rows)
+        for lab in _opposite(x):
+            if len(at):
+                same = (lab[at] == who).mean()
+                if max(same, 1 - same) < 0.85:
+                    continue
+                lab = lab if same > 0.5 else 1 - lab
+            for lab in (lab,) if len(at) else (lab, 1 - lab):
+                for _ in range(3):
+                    fit = _follow(x, lab)
+                    if fit is None:
+                        break
+                    g = np.stack([(x[r][:, use] - mid) @ w for r, (use, w, mid) in enumerate(fit)], 1)  # 兩列亮不亮：+1 亮，-1 沒亮
+                    lab = np.where((g[:, 0] > 0.2) & (g[:, 1] < -0.2), 0, np.where((g[:, 1] > 0.2) & (g[:, 0] < -0.2), 1, -1))
+                if fit is not None and (lab >= 0).mean() > 0.6 and min((lab == 0).sum(), (lab == 1).sum()) >= 2 and (not len(at) or (lab[at] == who).mean() > 0.85):
+                    args = x, lab, [f[0] for f in fit], got, rows, half, k, wide // k, high, columns
+                    lamp = cls._of(*args)
+                    yield lamp
+                    if not lamp.single:
+                        yield cls._of(*args, split=False)
+
+    @classmethod
+    def _of(cls, x: list, lab: np.ndarray, seeds: list, got: list, rows, half: int, k: int, W: int, high: float, columns: list[float], split: bool = True) -> "Lamp":
+        """知道每一張是誰發球了 → 兩列沒亮、亮的時候各長什麼樣子。亮的時候又分成兩種樣子的話，就是第一位、第二位發球員。"""
+        at = np.where(lab >= 0)[0]
+        m = x[0].shape[1] // 4  # 幾個點：前面每個點有三個顏色，後面每個點一個「有沒有東西」
+        place = np.r_[np.arange(3 * m) // 3, np.arange(m)] % W * k + k / 2  # 每個特徵在哪個 x
+        clear = np.all([np.abs(place - q) > 1.4 * high for q in columns], axis=0)
+        turns = np.where(np.diff(lab[at]) != 0)[0]  # 換邊：at[i] 是上一隊的最後一張，at[i + 1] 是下一隊的第一張
+        score = lambda ks: next((got[k][4:6] for k in ks if got[k] is not None), None)
+        fresh = [score(range(at[i + 1], len(got))) == (0, 0) != score(range(at[i], -1, -1)) for i in turns]  # 新的一局是第二位先發球
+        spot, dark, lit, rough = [], [], [], []
+        for r in (0, 1):
+            on, off, use = at[lab[at] == r], at[lab[at] != r], seeds[r]
+            base, sway = np.median(x[r][off], 0), x[r][off].var(0)
+            now = x[r][on] - base
+            around = clear & (place > place[use].min() - 2.4 * high) & (place < place[use].max() + 2.4 * high)
+            more = np.where((now.var(0) > 3 * sway + 40) & around)[0]
+            looks = [np.median(now, 0)]
+            if split and len(more) >= 3 and len(on) >= 6:
+                m = now[:, more] - now[:, more].mean(0)
+                for i, v in enumerate(np.linalg.svd(m, full_matrices=False)[2][:4]):  # 旁邊可能還有別的東西在變（新的一局多一欄比分），一個一個試
+                    big, far = _halves(m @ v)
+                    swaps = (np.diff(big.astype(int)) != 0)[np.diff(on) <= 2]
+                    if far < 8 or min(big.sum(), (~big).sum()) < max(2, 0.03 * len(on)) or swaps.mean() > 0.35:
+                        continue
+                    where = dict(zip(on.tolist(), big.tolist()))
+                    first = [where[int(at[k + 1])] == (not f) for k, f in zip(turns, fresh) if lab[at[k + 1]] == r]  # 是 True：big 是第一位
+                    last = [not where[int(at[k])] for k, f in zip(turns, fresh) if lab[at[k]] == r and not f]
+                    vote = sum(2 * q - 1 for q in first + last)
+                    if abs(vote) < 0.75 * len(first + last) or i and not (first and last):  # 換邊之後一定是第一位，換邊之前一定是第二位：和這個對不起來的，是別的東西在變
+                        continue
+                    looks = [np.median(now[big == q], 0) for q in (False, True)]
+                    if vote > 0 or vote == 0 and np.abs(looks[0]).sum() > np.abs(looks[1]).sum():  # 沒有換過邊：亮得比較多的是第二位
+                        looks.reverse()
+                    break
+            near = around & (np.max([np.abs(q) for q in looks], 0) > 12)
+            near[use] = True
+            spot.append(np.where(near)[0])
+            dark.append(base[near])
+            lit.append([(base + q)[near] for q in looks])
+            rough.append(np.sqrt(sway[near] + 25.0))
+        single = len(lit[0]) == len(lit[1]) == 1
+        if not single and min(map(len, lit)) == 1:  # 有一隊只看到一種樣子：照規則，換邊之後的第一張是第一位，換邊之前的最後一張是第二位
+            r = int(len(lit[1]) == 1)
+            vote = sum((1 if f else -1) for i, f in zip(turns, fresh) if lab[at[i + 1]] == r) + sum(1 for i, f in zip(turns, fresh) if lab[at[i]] == r and not f)
+            never = np.full(len(spot[r]), 1e6)
+            lit[r] = [never, lit[r][0]] if vote > 0 else [lit[r][0], never]
+        return cls(rows, half, k, spot, dark, lit, rough, single, not split)
+
+
+def _opposite(x: list[np.ndarray], most: int = 8):
+    """兩列各找一個點，一個亮、另一個就暗，從頭到尾都相反：發球記號就是這樣。→ 每一張比較像上面那一列亮（0）還是下面那一列亮（1）。最像的在前面。"""
+    z, some = [], np.unique(np.linspace(0, len(x[0]) - 1, 600).astype(int))
+    for q in x:
+        sway = q[some].std(0)
+        use = np.argsort(-sway)[:4000]
+        use = use[sway[use] > 10]
+        z.append((q[:, use] - q[some][:, use].mean(0)) / (sway[use] + 5))
+    if not z[0].shape[1] or not z[1].shape[1]:
+        return
+    a, b = z[0][some], z[1][some]
+    c = a.T @ b / len(some)
+    for _ in range(most):
+        i, j = np.unravel_index(int(c.argmin()), c.shape)
+        if c[i, j] > -0.6:
+            return
+        up, _ = _halves(z[0][:, i] - z[1][:, j])
+        yield np.where(up, 0, 1)
+        c[np.abs(a.T @ a[:, i]) > 0.6 * len(some)] = 0  # 和這一對一樣的都不必再試
+        c[:, np.abs(b.T @ b[:, j]) > 0.6 * len(some)] = 0
+
+
+def _follow(x: list[np.ndarray], lab: np.ndarray):
+    """已經猜了每一張是誰發球 → 每一列看哪幾個點、各占多少、亮和暗的中間值。沒有跟著變的點：None。"""
+    out = []
+    for r in (0, 1):
+        on, off = x[r][lab == r], x[r][lab == 1 - r]
+        if len(on) < 2 or len(off) < 2:
+            return None
+        a, b = on.mean(0), off.mean(0)
+        v = (on.var(0) * len(on) + off.var(0) * len(off)) / (len(on) + len(off)) + 16.0
+        z = np.abs(a - b) / np.sqrt(v) * (np.abs(a - b) > 12)
+        use = np.where(z > max(1.5, 0.4 * min(float(z.max()), 20.0)))[0]
+        if len(use) < 3:
+            return None
+        w = (a - b)[use] / v[use]
+        out.append((use, 2 * w / (w * (a - b)[use]).sum(), (a + b)[use] / 2))
+    return out
+
+
 def read(path: str, box: tuple[float, float, float, float] | None = None, tell=None) -> Board | None:
     """影片 → 計分板和每一張關鍵幀讀到的東西。找不到或讀不到：None。box：自己指定計分板在哪裡（0–1，左上右下）。"""
     if shutil.which("ffmpeg") is None:
@@ -494,7 +714,7 @@ def read(path: str, box: tuple[float, float, float, float] | None = None, tell=N
         got = _look(at, seen, reader, slice(core[0] - crop[0], core[1] - crop[0]))
         if got is None:
             continue
-        b = Board(crop, *got)
+        b = Board(crop, **got)
         b.face.box = core[0] / WIDE, crop[1] / (WIDE * H / W), core[1] / WIDE, crop[3] / (WIDE * H / W)
         good = sum(q.points is not None for q in b.looks) + (sum(q.row is not None for q in b.looks) if b.dots else 0)
         if best is None or good > best[0]:
@@ -516,6 +736,7 @@ class Point:
     new_game: bool = False  # 這一局的第一分
     sure: str = "高"
     why: str = ""
+    hidden: bool = False  # 計分板看不出這一分：在前後兩次變動之間的某個時候打的
 
 
 TOP = 26  # 分數最多算到幾分
@@ -544,9 +765,29 @@ def _finished(a, b):
 
 def decode(looks: list[Look], dots: bool = True) -> list[Point]:
     """每一張讀到的東西 → 一分一分。用動態規劃找最符合規則的那一串。"""
+    return _solve(looks, dots)[1]
+
+
+def _clash(path: list[tuple[Look, np.ndarray]]) -> float:
+    """讀到的發球記號，有多少張和照規則串出來的不一樣。"""
+    told = [(q, z) for q, z in path if q.row is not None]
+    return float(np.mean([q.row != z[0] or q.server not in (None, z[1]) for q, z in told])) if told else 1.0
+
+
+def _odd(points: list[Point], path: list) -> float:
+    """這樣讀，有多不合理：記號和規則對不起來的比例，加上不允許的跳動、隔不到幾秒又打完一分（整場比賽裡有一兩次不算什麼，所以看每二十分有幾次）。平均不到 9 秒就打完一分的，不可能。"""
+    done = [p for p in points if np.isfinite(p.after) and not p.hidden]
+    if len(points) > 5 and path[0][0].t - path[-1][0].t < 9 * len(points):
+        return 1.0
+    wrong = sum(p.row < 0 for p in done) + sum(b.after - a.before < 0.8 * NEXT for a, b in zip(done, done[1:]))
+    return _clash(path) + 0.05 * wrong * min(1.0, 20 / max(len(done), 1))
+
+
+def _solve(looks: list[Look], dots: bool) -> tuple[float, list[Point], list[tuple[Look, np.ndarray]]]:
+    """→ (代價, 每一分, 每一張讀到的和串出來的狀態)。"""
     seen = [q for q in looks if q.seen and (q.points is not None or q.row is not None)]
     if len(seen) < 3:
-        return []
+        return float("inf"), [], []
     s = _states()
     win, lose, over = _steps(s)
     n = len(s)
@@ -558,7 +799,7 @@ def decode(looks: list[Look], dots: bool = True) -> list[Point]:
         if q.points is not None:
             c += 3.0 * q.sure * ((s[:, 2] != q.points[0]).astype(float) + (s[:, 3] != q.points[1]))
         if q.row is not None:
-            c += 3.0 * (s[:, 0] != q.row) + 2.0 * ((s[:, 0] == q.row) & (s[:, 1] != q.server))
+            c += 3.0 * (s[:, 0] != q.row) + 2.0 * ((s[:, 0] == q.row) & (s[:, 1] != q.server) & (q.server is not None))
         return c
 
     def one(cost, price):  # 再打一分：(代價, 從哪個狀態來, 這一分怎麼結束 0 贏 1 輸 2 贏了一局)
@@ -608,6 +849,7 @@ def decode(looks: list[Look], dots: bool = True) -> list[Point]:
         cost = best + misfit(q)
     at = int(np.argmin(cost))
     out: list[Point] = []
+    path = [(seen[-1], s[at])]
     closed = False  # 剛剛倒著走過「歸零」：再往前一分就是那一局的最後一分
     for k in range(len(back) - 1, -1, -1):
         zero, layers, pick, j = back[k]
@@ -616,6 +858,7 @@ def decode(looks: list[Look], dots: bool = True) -> list[Point]:
         if m < 0:
             out.append(Point(a.t, b.t, -1, 0, (0, 0), -1, sure="低", why="計分板跳到規則不允許的樣子"))
             at = j
+            path.append((a, s[at]))
             continue
         for i in range(m, 0, -1):
             src, how = layers[i - 1]
@@ -630,21 +873,27 @@ def decode(looks: list[Look], dots: bool = True) -> list[Point]:
             at, closed = p, False
         if zero[at] >= 0:
             at, closed = int(zero[at]), True
+        path.append((a, s[at]))
     out.reverse()
     ends = [p.new_game for p in out]  # 前面記的是「這一分結束了一局」，改成「下一分是新的一局」
     for k, p in enumerate(out):
         p.new_game = k == 0 and p.points == (0, 0) or k > 0 and ends[k - 1]
     tail = s[int(np.argmin(cost))]
+    price = float(cost.min())
+    if any(q.row is not None and q.server is None for q in seen):  # 只標哪一隊發球：第一位發球員輸掉的那一分，計分板完全沒有變
+        for p in out:
+            if p.row >= 0 and p.server == 1 and p.won != p.row:
+                p.hidden, p.sure, p.why = True, "中", "計分板沒有標第幾位發球員，這一分是照規則推出來的（換第二位發球），時間用擊球聲找"
     if _finished(tail[2], tail[3]):  # 這一局打完了，後面沒有打到一半的
-        return out
+        return price, out, path
     out.append(Point(seen[-1].t, float("inf"), int(tail[0]), int(tail[1]), (int(tail[2]), int(tail[3])), -1, bool(ends and ends[-1]), "高" if _agrees(seen[-1], tail) and dots else "中", "影片到這裡為止，計分板還沒變"))
-    return out
+    return price, out, path
 
 
 def _peek(c: np.ndarray, b: Board, read: Reader, left: float = 0.0) -> tuple[list[int], tuple[int, int] | None]:
     """只看圓點和分數那幾格（快很多）：(兩隊各亮幾個點, 這一局的分數)。left：只看這一欄和它右邊的。"""
-    h, dots = b.high, []
-    for y, lanes in zip(b.rows, b.lanes):
+    h, dots = b.high, [max(0, int(n)) for n in b.lamp.read(c[None])[0]] if b.lamp else []
+    for y, lanes in zip(b.rows, () if b.lamp else b.lanes):
         n, y0 = 0, max(0, int(y - h))
         for x in lanes:
             x0 = max(0, int(x - h))
@@ -654,7 +903,7 @@ def _peek(c: np.ndarray, b: Board, read: Reader, left: float = 0.0) -> tuple[lis
     y0 = max(0, int(b.rows[0] - 1.1 * h))
     for x in sorted((x for x in b.columns if x >= left - 9), reverse=True):
         x0 = max(0, int(x - 1.6 * h))
-        if q := _best(_pairs(_numbers(marks_in(c[y0:int(b.rows[1] + 1.1 * h), x0:int(x + 1.6 * h)]), read)), x - x0):
+        if q := _best(_pairs(_numbers(marks_in(c[y0:int(b.rows[1] + 1.1 * h), x0:int(x + 1.6 * h)], b.vivid), read)), x - x0):
             return dots, q[4:6]
     return dots, None
 
@@ -679,7 +928,7 @@ def sharpen(path: str, board: Board, points: list[Point], fps: float = 10.0) -> 
         row, server, after = _next(p)
         v = 0
         for r in (0, 1):
-            old, new = p.server * (p.row == r), server * (row == r)
+            old, new = (int(q == r) if board.single else n * (q == r) for q, n in ((p.row, p.server), (row, server)))
             v += 0 if old == new else (dots[r] == new) - (dots[r] == old)
         if got and p.points not in after:
             v += 2 * ((got in after) - (got == p.points))
@@ -692,7 +941,7 @@ def sharpen(path: str, board: Board, points: list[Point], fps: float = 10.0) -> 
         return next((k for k in reversed(ks[:i]) if v[k] < 0), None), next((k for k in ks[i:] if v[k] > 0), None)
 
     def one(p: Point):
-        if p.row < 0 or not np.isfinite(p.after) or p.after - p.before > 40:
+        if p.row < 0 or p.hidden or not np.isfinite(p.after) or p.after - p.before > 40:
             return
         t, c = _crop(path, board.box, False, p.before, p.after + 0.15, fps)
         if len(t) < 3:
@@ -713,4 +962,4 @@ def sharpen(path: str, board: Board, points: list[Point], fps: float = 10.0) -> 
 def _agrees(q: Look, z: np.ndarray) -> bool:
     if q.row is None and _finished(z[2], z[3]):  # 一局打完，圓點可以先熄掉
         return q.points == (int(z[2]), int(z[3]))
-    return q.row == int(z[0]) and q.server == int(z[1]) and q.points == (int(z[2]), int(z[3]))
+    return q.row == int(z[0]) and q.server in (None, int(z[1])) and q.points == (int(z[2]), int(z[3]))

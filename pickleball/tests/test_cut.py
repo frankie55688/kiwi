@@ -52,6 +52,32 @@ def test_without_dots_the_server_is_only_a_guess(tmp_path):
     assert all(r["auto"]["serve"]["c"] != "高" for r in got["rallies"]) and len(got["rallies"]) <= len(truth)
 
 
+@pytest.mark.parametrize("seed, more", [(1, {"dots": "number", "grow": True}), (4, {"box": (230, 120, 20)})])
+def test_other_scoreboards_read_the_same(tmp_path, seed, more):
+    """發球記號寫成數字、分數印在鮮豔的底色上：一樣讀得到每一分誰發球、第幾位、誰得分。"""
+    truth = make(tmp_path / "m.mp4", n=9, seed=seed, sound=False, **more)
+    b = board.read(str(tmp_path / "m.mp4"))
+    assert b.dots and not b.single
+    got = [p for p in board.decode(b.looks, b.dots) if p.won >= 0]
+    assert [(p.row, p.server, p.points, p.won) for p in got] == [(q["row"], q["server"], q["points"], q["won"]) for q in truth]
+    assert all(p.sure == "高" for p in got)
+
+
+@pytest.mark.parametrize("seed, dots", [(1, "one"), (7, "bar")])
+def test_a_board_that_only_marks_the_team(tmp_path, seed, dots):
+    """只標哪一隊發球：第一位發球員輸掉的那一分，計分板完全沒有變，靠規則和擊球聲補上，而且要說清楚。"""
+    truth = make(tmp_path / "m.mp4", n=12, seed=seed, points=(4, 3), dots=dots)
+    hidden = [q["server"] == 1 and q["won"] != q["row"] for q in truth]
+    assert sum(hidden[:-1]) >= 1 and not hidden[-1]  # 真的有看不出來的分
+    got = cut(str(tmp_path / "m.mp4"))
+    assert any("第幾位發球員" in n for n in got["note"])
+    rows = got["rallies"]
+    assert [(r["auto"]["serve"]["v"], r["auto"]["winner"]["v"]) for r in rows] == [("AB"[q["row"]], "AB"[q["won"]]) for q in truth]
+    for r, q, h in zip(rows, truth, hidden):
+        assert r["play"][0] < q["hits"][0] and r["play"][1] > q["hits"][-1] and abs(r["auto"]["start"]["v"] - q["hits"][0]) < 1.6
+        assert not h or r["auto"]["winner"]["c"] != "高"
+
+
 def test_silent_video_still_lists_the_rallies(tmp_path):
     truth = make(tmp_path / "m.mp4", n=5, seed=6, sound=False)
     got = cut(str(tmp_path / "m.mp4"))

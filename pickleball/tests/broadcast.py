@@ -30,23 +30,28 @@ def rules(n, rng, row=0, points=(0, 0), server=2):
     return out
 
 
-def scoreboard(state, dots=True, past=()):
-    """計分板的小圖。past：打完的那幾局的比分，每一局一欄，這一局的那一欄往右移。"""
+def scoreboard(state, dots=True, past=(), box=(38, 92, 70)):
+    """計分板的小圖。past：打完的那幾局的比分，每一局一欄，這一局的那一欄往右移。box：這一局分數的底色。
+    dots：發球記號。True：第幾位發球員就幾個點；"number"：寫 1 或 2；"one"：只標哪一隊，永遠一個點；"bar"：只標哪一隊，左邊一條色塊；False：沒有。"""
     row, server, points = state
     img = Image.new("RGB", (250 + 36 * len(past), 62), (24, 34, 52))
     d, big, small = ImageDraw.Draw(img), ImageFont.load_default(23), ImageFont.load_default(17)
-    d.rectangle((200 + 36 * len(past), 0, 250 + 36 * len(past), 62), fill=(38, 92, 70))
+    d.rectangle((200 + 36 * len(past), 0, 250 + 36 * len(past), 62), fill=box)
     for r, name in enumerate(("REDWOOD/FERN", "GRANITE/POND")):
         y = 16 + 30 * r
         d.text((12, y), name, (235, 238, 240), small, anchor="lm")
         for g, q in enumerate((*past, points)):
             d.text((225 + 36 * g, y), str(q[r]), (250, 250, 250), big, anchor="mm")
-        for k in range(server if dots and r == row else 0):
+        if r == row and dots == "number":
+            d.text((180, y), str(server), (250, 214, 60), small, anchor="mm")
+        if r == row and dots == "bar":
+            d.rectangle((0, y - 13, 4, y + 13), fill=(250, 214, 60))
+        for k in range({True: server, "one": 1}.get(dots, 0) if r == row else 0):
             d.ellipse((168 + 13 * k, y - 4, 176 + 13 * k, y + 4), fill=(250, 214, 60))
     return np.array(img)[:, :, ::-1]
 
 
-def make(path, n=10, seed=0, points=(9, 8), dots=True, lag=(0.8, 2.5), sound=True, gap=2, tail=5.0, rest=0.0, grow=False, replay=(), over=False):
+def make(path, n=10, seed=0, points=(9, 8), dots=True, box=(38, 92, 70), lag=(0.8, 2.5), sound=True, gap=2, tail=5.0, rest=0.0, grow=False, replay=(), over=False):
     """寫出影片，回傳 [{"hits": 每一拍的時間, row, won, …}]。lag：打完之後計分板幾秒才變。gap：隔幾秒一張關鍵幀。tail：最後一次變了之後，影片還有幾秒。
     rest：一局打完，計分板停在最後的比分幾秒才歸零。grow：每打完一局，計分板就往右多一欄。replay：第幾分之後插播重播（計分板不見，畫面和打球的時候同一個鏡頭）。over：打完最後一分整場就結束，計分板停在最後的比分。"""
     rng = np.random.default_rng(seed)
@@ -75,15 +80,15 @@ def make(path, n=10, seed=0, points=(9, 8), dots=True, lag=(0.8, 2.5), sound=Tru
     cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", *(["-i", wav, "-c:a", "aac"] if sound else []),
            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-g", str(gap * FPS), "-pix_fmt", "yuv420p", str(path)]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as p:
-        view, until, board = 0, 0.0, scoreboard((truth[0]["row"], truth[0]["server"], truth[0]["points"]), dots)
+        view, until, board = 0, 0.0, scoreboard((truth[0]["row"], truth[0]["server"], truth[0]["points"]), dots, (), box)
         past, coming = [], []  # 計分板要變的時刻和變成什麼樣子
         for q in truth:
             if q["final"]:
                 stay = q["reset"] > q["change"]
-                coming.append((q["change"], scoreboard(q["final"] if stay else q["after"], dots, past if stay or not grow else [*past, q["final"][2]])))
+                coming.append((q["change"], scoreboard(q["final"] if stay else q["after"], dots, past if stay or not grow else [*past, q["final"][2]], box)))
                 past += [q["final"][2]] * grow
             if q["reset"] > q["change"] or not q["final"]:
-                coming.append((q["reset"], scoreboard(q["after"], dots, past)))
+                coming.append((q["reset"], scoreboard(q["after"], dots, past, box)))
         for i in range(int(seconds * FPS)):
             t = i / FPS
             if t >= until:
