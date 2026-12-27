@@ -1,6 +1,8 @@
 """做給 Windows 用的 ZIP：解壓縮、點兩下「開始標記」就能用。
 
-  python windows/pack.py 匹克球標記工具.zip --models 模型資料夾 [--sample 比賽資料夾 [--video 影片檔] [--source 影片連結]]
+  python windows/pack.py 匹克球標記工具.zip --models 模型資料夾 [--sample 比賽資料夾 [--video 影片檔] [--source 影片連結]] [--later 比賽資料夾 影片連結]
+
+--sample 連影片一起放進去；--later 只放分析好的結果，影片太大，按「繼續」的時候才從連結下載。
 
 模型資料夾裡要有 ball_eye.npz、ball_eye.onnx、yolo26n-pose.onnx（.onnx 用 python -m pickleball_analyzer.fast 轉）。
 ball_eye 是用轉播畫面訓練的，附的比賽也是轉播畫面：這個 ZIP 只能私下給人，不能放到公開的地方。
@@ -20,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from pickleball_analyzer import __version__, marks  # noqa: E402
+from pickleball_analyzer.fetch import video_id  # noqa: E402
 from pickleball_analyzer.stamp import code  # noqa: E402
 
 UV = "0.14.0"
@@ -68,7 +71,19 @@ def sample(folder: str, video: str | None, source: str | None) -> tuple[dict[str
     return {to + k: json.dumps(v, ensure_ascii=False).encode() for k, v in text.items()}, copy
 
 
-def pack(out: str, models: str, samples: list[tuple] = ()):
+def later(folder: str, link: str) -> dict[str, bytes]:
+    """一場已經分析好的比賽，影片不放進來：按「繼續」就從連結下載，下載完就能標，不用再分析一次。"""
+    load = lambda name: json.load(open(os.path.join(folder, name), encoding="utf-8"))
+    m, found = load("match.json"), load("found.json")
+    if found["about"].get("code") != code() or not all(r.get("looked") for r in found["rallies"]):
+        raise SystemExit("附的比賽不是用這一版程式算完的，先重算再打包。")
+    found["about"]["video"] = {"link": video_id(link), "name": "從連結下載"}
+    m.update(file="", source=link, state="stopped", tuned=True, message=f"這一場已經分析好了（{len(found['rallies'])} 分），只差影片。按「繼續」會下載影片，下載完就能開始標，不用再等分析。")
+    text = {"match.json": m, "found.json": found, "marks.json": marks.refresh(marks.fresh(), found["rallies"], found["about"], found.get("teams") or {})}
+    return {f"app/samples/{m['id']}/{k}": json.dumps(v, ensure_ascii=False).encode() for k, v in text.items()}
+
+
+def pack(out: str, models: str, samples: list[tuple] = (), links: list[tuple] = ()):
     root = os.path.dirname(HERE)
     with open(os.path.join(HERE, "start.bat"), "rb") as f:
         text = {"開始標記.bat": f.read()}
@@ -85,6 +100,8 @@ def pack(out: str, models: str, samples: list[tuple] = ()):
         a, b = sample(*s)
         text.update(a)
         copy.update(b)
+    for s in links:
+        text.update(later(*s))
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for k, v in text.items():
             z.writestr(f"{TOP}/{k}", v)
@@ -100,6 +117,7 @@ if __name__ == "__main__":
     p.add_argument("--sample", action="append", default=[], help="標記工具的一場比賽（matches 裡的一個資料夾）")
     p.add_argument("--video", help="附的比賽改用這個影片檔（例如縮小過的）")
     p.add_argument("--source", help="附的比賽是從哪個連結來的")
+    p.add_argument("--later", nargs=2, action="append", default=[], metavar=("比賽資料夾", "影片連結"), help="分析好的比賽，影片等要看的時候才從連結下載")
     a = p.parse_args()
-    n = pack(a.out, a.models, [(s, a.video, a.source) for s in a.sample])
+    n = pack(a.out, a.models, [(s, a.video, a.source) for s in a.sample], a.later)
     print(f"{a.out}：{n} 個檔案，{os.path.getsize(a.out) / 1e6:.0f} MB")

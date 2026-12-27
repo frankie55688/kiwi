@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -372,6 +373,25 @@ def test_a_match_from_start_to_finish(match):
     assert found["about"]["measured"]["聲音比畫面晚"] in ("0.16 秒", "0.17 秒", "0.18 秒")
     sheet = marks.refresh(marks.fresh(), found["rallies"], found["about"], found["teams"])
     assert [r["final"]["total"] for r in marks.shown(sheet)["rallies"]] == [len(truth[k]["hits"]) for k in truth]
+
+
+def test_a_match_analyzed_on_another_computer_only_needs_the_video(match, monkeypatch):
+    """別台電腦算好的一場只差影片：下載到同一部就直接用；換了程式、或下載到的不一樣長，就要重算。"""
+    video, out, looked, _ = match
+    link, store, told = "https://youtu.be/abcdefghijk?t=3", os.path.join(out, "found.json"), []
+    found = study.study(video, out)
+    done = json.loads(json.dumps({**found, "length": 0.1, "about": {**found["about"], "video": {"link": "abcdefghijk"}}}))
+    monkeypatch.setattr(study, "fetch", lambda *a, **k: SimpleNamespace(path=video, title="一場比賽"))
+
+    def again(**about):
+        told.clear()
+        with open(store, "w") as f:
+            json.dump({**done, "length": about.pop("length", 0.1), "about": {**done["about"], **about}}, f)
+        return study.study(link, out, told.append)
+
+    assert again() == done and {"found": 1} in told and any(d.get("title") == "一場比賽" for d in told) and not any(d.get("stage") in ("cut", "look") for d in told)
+    for other in ({"length": 9.0}, {"code": "舊版"}, {"video": {"link": "kjihgfedcba"}}):
+        assert again(**other)["about"]["video"]["bytes"] == os.path.getsize(video) and any(d.get("stage") == "cut" for d in told)
 
 
 def test_the_viewer_is_told_what_the_scoreboard_looks_like(match, monkeypatch):

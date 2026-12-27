@@ -162,6 +162,14 @@ def test_the_package(tmp_path, monkeypatch):
     (match / "marks.json").write_text(json.dumps({"rallies": [{"id": "r1", "mine": {"serve": "B"}}]}))
     p.pack(str(tmp_path / "w.zip"), str(models), [(str(match), None, "https://example.com/v")])
     old = json.loads((match / "found.json").read_text())
+    with pytest.raises(SystemExit):  # 還沒算完的，不能只附結果
+        p.pack(str(tmp_path / "x.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
+    (match / "found.json").write_text(json.dumps({**old, "rallies": [{**old["rallies"][0], "looked": True}], "about": {**old["about"], "code": p.code()}}))
+    p.pack(str(tmp_path / "l.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
+    z = zipfile.ZipFile(tmp_path / "l.zip")
+    m, got = (json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/{n}.json")) for n in ("match", "found"))
+    assert not any(n.endswith(".mp4") for n in z.namelist()) and m["file"] == "" and m["state"] == "stopped" and m["source"].endswith("abcdefghijk") and "只差影片" in m["message"]
+    assert got["about"]["video"]["link"] == "abcdefghijk" and "s.mp4" not in json.dumps(got)
     (match / "found.json").write_text(json.dumps({**old, "about": {**old["about"], "code": "舊版"}}))
     with pytest.raises(SystemExit):  # 附的答案一定要是同一版程式算的
         p.pack(str(tmp_path / "x.zip"), str(models), [(str(match), None, None)])

@@ -25,7 +25,8 @@ import numpy as np
 from . import __version__, cells, solve
 from .ahead import Ahead, Broken
 from .cut import cut, edge
-from .fetch import fetch, is_link
+from .decoder import NEVER
+from .fetch import fetch, is_link, video_id
 from .marks import UNSURE
 from .stamp import code
 
@@ -99,16 +100,37 @@ def _together(seen: list[Seen], clicks: np.ndarray) -> tuple[solve.Stand, float 
     return where, None if lag is None else round(lag, 2)
 
 
-def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool]]:
-    """把細看過的每一分填進表裡。→ 哪幾分的前面、後面看得不夠。"""
-    first, short = [], {}
+def _ends(rows: list[dict], seen: dict[str, Seen]) -> list[tuple[str | None, float]]:
+    """每一分，A 隊在畫面的哪一邊（cells.ends）：由看得到的發球一起決定。"""
+    first = []
     for r in rows:
         w, get = seen.get(r["id"]), lambda f: r["auto"].get(f, {}).get("v")
         p = max((p for p in w.plays if p.served and p.shots), key=lambda p: len(p.shots), default=None) if w else None
         while p and (q := cells.near(w.plays, p, -1)):  # 被拆成兩段的時候，前面那一段的第一拍才是發球
             p = q if q.served else None
         first.append({"serve": get("serve"), "side": p.shots[0]["side"] if p else None, "new_game": bool(get("new_game"))})
-    for r, end in zip(rows, cells.ends(first)):
+    return cells.ends(first)
+
+
+def _settle(rows: list[dict], seen: dict[str, Seen], lag: float | None, clicks: np.ndarray):
+    """球路和計分板說的不一樣的那幾分：照計分板的得分隊，再挑一次結尾。挑不出說得通的，就維持原來的。"""
+    for r, end in zip(rows, _ends(rows, seen)):
+        w, (serve, winner) = seen.get(r["id"]), cells.sides(r, end)
+        p, later = cells.parts(w.plays, serve) if w is not None else (None, None)
+        if p is None or winner is None or (later or p).winner in (None, winner):
+            continue
+        s, old = w.scene, (w.scene.rallies, w.plays)
+        solve.decode(s, clicks, lag, cells.judge(winner, s.feet, s.fps, s.t, s.ball))
+        w.plays = [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies]
+        p, later = cells.parts(w.plays, serve)
+        if p is None or (later or p).raw.extra >= NEVER or (later or p).winner not in (None, winner):
+            s.rallies, w.plays = old
+
+
+def _fill(rows: list[dict], seen: dict[str, Seen]) -> dict[str, tuple[bool, bool]]:
+    """把細看過的每一分填進表裡。→ 哪幾分的前面、後面看得不夠。"""
+    short = {}
+    for r, end in zip(rows, _ends(rows, seen)):
         w = seen.get(r["id"])
         if w is None:
             continue
@@ -197,10 +219,25 @@ def _look(path: str, folder: str, found: dict, models: dict, only: list[int] | N
         stand, lag = _together(list(seen.values()), clicks)
         for w in seen.values():
             _solve(w, stand, lag, clicks)
+        _settle(rows, seen, lag, clicks)
         _fill(rows, seen)
         found["about"]["measured"] = {"聲音比畫面晚": "聽不出來，沒有用聲音" if lag is None else f"{lag:.2f} 秒", "鏡頭": f"{len(stand.spots)} 個位置",
                                       "看畫面用": "、".join(sorted({w.raw.by for w in seen.values() if w.raw.by})) or "沒有記錄"}
         tell()
+
+
+def _ready(folder: str, link: str, path: str) -> dict | None:
+    """別台電腦已經算好、只差影片的一場（windows/pack.py --later）：下載到的是同一部、一樣長，就直接用，不用重算。"""
+    try:
+        with open(os.path.join(folder, "found.json"), encoding="utf-8") as f:
+            found = json.load(f)
+    except (OSError, ValueError):
+        return None
+    cap = cv2.VideoCapture(path)
+    length = cap.get(cv2.CAP_PROP_FRAME_COUNT) / (cap.get(cv2.CAP_PROP_FPS) or 1.0)
+    cap.release()
+    same = found["about"]["video"].get("link") == video_id(link) and found["about"].get("code") == code() and abs(length - found["length"]) < 1.0
+    return found if same else None
 
 
 def study(source: str, folder: str, tell=None, cookies: str | None = None, only: list[int] | None = None) -> dict:
@@ -221,6 +258,9 @@ def study(source: str, folder: str, tell=None, cookies: str | None = None, only:
         clip = fetch(source, os.path.join(folder, "video"), 0.0, None, cookies=cookies, progress=progress("download"))
         path = clip.path
         note({"file": os.path.abspath(path), "title": clip.title})
+        if done := _ready(folder, source, path):
+            note({"found": 1})
+            return done
     if not os.path.isfile(path):
         raise ValueError(f"找不到影片檔：{path}")
     store, models = os.path.join(folder, "found.json"), _models()

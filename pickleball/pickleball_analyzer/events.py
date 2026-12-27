@@ -22,6 +22,7 @@ class RallyTrack:
     events: list[Event] = field(default_factory=list)
     flights: list[Flight] = field(default_factory=list)
     rmse_px: float = 0.0
+    extra: float = 0.0  # 見 decoder.Decoded.extra
 
     @property
     def partial(self) -> bool:
@@ -102,10 +103,17 @@ class _At:
         return p if np.isfinite(p[0]) else None
 
 
+def _track(d) -> RallyTrack:
+    ev, fl = settle(d.events, d.flights)
+    seen = np.array([f.n_obs for f in fl], float)
+    rmse = float(np.sqrt((seen * np.square([f.rmse_px for f in fl])).sum() / max(1.0, seen.sum())))
+    return RallyTrack(ev[0].t, ev[-1].t, ev, fl, rmse, d.extra)
+
+
 def _decode_span(args):
-    P, traj, fps, feet, sides, sigma, cfg, cam, late, swings, view, heard, s, e = args
+    P, traj, fps, feet, sides, sigma, cfg, cam, late, swings, view, heard, judge, s, e = args
     players = {p: {"pos": _At(feet[p]), "side": sides[p], "swing": swings.get(p)} for p in sides}
-    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam, late, view, heard).decode(s, e)
+    return RallyDecoder(P, traj, fps, players, sigma, cfg, cam, late, view, heard).decode(s, e, None if judge is None else lambda out: judge([_track(d) for d in out]))
 
 
 def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray:
@@ -116,14 +124,14 @@ def noise_by_camera(traj: np.ndarray, cam: np.ndarray, count: int) -> np.ndarray
 def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cfg: DecoderConfig | None = None,
                 sigma=None, workers: int | None = None, progress=None, cam: np.ndarray | None = None,
                 late: np.ndarray | None = None, swings: dict | None = None, jumps=(), view: np.ndarray | None = None, sides: dict | None = None,
-                heard: np.ndarray | None = None) -> list[RallyTrack]:
+                heard: np.ndarray | None = None, judge=None) -> list[RallyTrack]:
     """traj: (N, 2) 每幀球的影像座標（NaN = 看不到）；feet: 球員 id → (N, 2) 球場座標。
 
     P：(3, 4) 投影矩陣；多機位時是 (C, 3, 4)，cam 是每一幀的機位（-1 = 不是現場畫面），
     late 是每一幀比它的時間格晚多少（不到一幀的部分；見 sync.py）；swings 是各球員的球拍位置（見 pose.swing）。
     jumps：跳接後的第一幀：前後是不相干的兩段，解其中一段時，另一段當作不是現場畫面。
     view：鏡頭會動的時候，每一幀用 P 的第幾個；cam 是第幾個連續鏡頭。sides：每位球員在哪一側（沒給就看平均位置）。
-    heard：每一幀如果有人擊球，錄音聽起來像不像（見 RallyDecoder）。"""
+    heard：每一幀如果有人擊球，錄音聽起來像不像（見 RallyDecoder）。judge([RallyTrack]) → 另外要付的代價，用來挑結尾（見 RallyDecoder.decode）。"""
     P = np.asarray(P, float).reshape(-1, 3, 4)
     own = np.zeros(len(traj), int) if cam is None else np.asarray(cam, int)
     take = np.searchsorted(np.sort(jumps), np.arange(len(traj)), "right") if len(jumps) else np.zeros(len(traj), int)
@@ -135,7 +143,7 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
     sides = sides or player_sides(feet)
     spans = visible_runs(traj, max(8, int(0.5 * fps)), max_gap=int(1.2 * fps), sky_gap=int(3.2 * fps), cam=own, jumps=jumps)
     only = lambda s: (traj, own) if not take[-1] else (np.where((take == take[s])[:, None], traj, np.nan), np.where(take == take[s], own, -1))
-    jobs = [(P, q, fps, feet, sides, sigma, cfg, c, late, swings or {}, view, heard, s, e) for s, e in spans for q, c in [only(s)]]
+    jobs = [(P, q, fps, feet, sides, sigma, cfg, c, late, swings or {}, view, heard, judge, s, e) for s, e in spans for q, c in [only(s)]]
     workers = min(len(jobs), workers or os.cpu_count() or 1)
     decoded = []
 
@@ -156,10 +164,4 @@ def reconstruct(P, traj: np.ndarray, fps: float, feet: dict[int, np.ndarray], cf
             collect(map(_decode_span, jobs))
     else:
         collect(map(_decode_span, jobs))
-    out = []
-    for d in decoded:
-        ev, fl = settle(d.events, d.flights)
-        seen = np.array([f.n_obs for f in fl], float)
-        rmse = float(np.sqrt((seen * np.square([f.rmse_px for f in fl])).sum() / max(1.0, seen.sum())))
-        out.append(RallyTrack(ev[0].t, ev[-1].t, ev, fl, rmse))
-    return sorted(out, key=lambda r: r.start)
+    return sorted(map(_track, decoded), key=lambda r: r.start)

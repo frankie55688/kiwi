@@ -28,6 +28,7 @@ from .court import COURT_LENGTH, COURT_WIDTH, FAR, NEAR, NET_HEIGHT_CENTER, NET_
 from .physics import G_FTPS2
 
 DRAG_K = 0.0125  # ½ρCdA/m（1/ft）。匹克球：直徑約 74 mm、26 g、Cd≈0.42
+NEVER = 1000.0  # judge 用：這樣結尾是不可能的
 E_Z = 0.71  # 落地的垂直恢復係數：真實轉播 50 個落地點平均 0.72（官方規格 78 吋落下彈起 30–34 吋 → 較快的 20 ft/s 約 0.64）
 
 
@@ -125,6 +126,7 @@ class Decoded:
     flights: list[Flight] = field(default_factory=list)
     cost: float = np.inf
     rmse_px: float = 0.0
+    extra: float = 0.0  # 照 judge 的說法挑了別的結尾，比最像的那一種多付多少代價
 
 
 def drag_basis(dt, kappa):
@@ -586,8 +588,8 @@ class RallyDecoder:
         xy = self.players[self.pids[h]]["pos"](int(f))
         return xy is not None and bool(xy[1] > COURT_LENGTH - 2.0 if self.lab_side[h] == 0 else xy[1] < 2.0)
 
-    def decode(self, s: int, e: int) -> list[Decoded]:
-        """解出 s..e 幀之間的所有回合。"""
+    def decode(self, s: int, e: int, judge=None) -> list[Decoded]:
+        """解出 s..e 幀之間的所有回合。judge(回合們) → 另外要付的代價：從別的地方知道這一分誰贏的話，多看幾種結尾，用它來挑。"""
         self._set_span(s, e)
         if len(self._vis) < 6:
             return []
@@ -600,21 +602,29 @@ class RallyDecoder:
                 done[key] = _Refiner(self, path, end).run()
             return done[key]
 
-        best, ways = (np.inf, rallies), self._ways()
-        for total, way in ways if len(ways) > 1 else ():  # 粗略搜尋分不出高下的幾種結尾：精算之後再比
+        def real(way):
+            out = [refine(path, end) for path, end in way if len(path) + (end is not None) >= 2]
+            return [r for r in out if r.flights and any(ev.kind == "hit" for ev in r.events)]
+
+        ways, best, likely = self._ways(3 if judge else 1), (np.inf, rallies), np.inf
+        for total, way in ways if len(ways) > 1 or judge else ():  # 粗略搜尋分不出高下的幾種結尾：精算之後再比
             for path, end, rough in way:
                 if len(path) + (end is not None) >= 2:
                     total += refine(path, end).cost - rough
+            likely, way = min(likely, total), [(path, end) for path, end, _ in way]
+            total += judge(real(way)) if judge else 0.0
             if total < best[0]:
-                best = total, [(path, end) for path, end, _ in way]
-        out = [refine(path, end) for path, end in best[1] if len(path) + (end is not None) >= 2]
-        return [r for r in out if r.flights and any(ev.kind == "hit" for ev in r.events)]
+                best = total, way
+        out = real(best[1])
+        for r in out:
+            r.extra = max(0.0, best[0] - likely) if judge else 0.0
+        return out
 
-    def _ways(self) -> list[tuple[float, list]]:
+    def _ways(self, more: int = 1) -> list[tuple[float, list]]:
         """粗略搜尋裡代價最低的幾種結尾：[(總代價, [(事件, 結束的那一幀, 這個回合球路本身的代價), …])]。最後一拍是誰打的、怎麼結束的，至少要有一樣不同。"""
         cfg, node, out, seen = self.cfg, self._nodes, [], set()
         for total, n, end in sorted(self._finals, key=lambda q: q[0]):
-            if out and total > out[0][0] + cfg.tie or len(out) == cfg.ways:
+            if out and total > out[0][0] + more * cfg.tie or len(out) == more * cfg.ways:
                 break
             way = self._trace(n, end)
             last = [lab for _, lab in way[-1][0] if not self.lab_dead[lab] and not self.TAP <= lab < self.DROP][-3:] if way else []

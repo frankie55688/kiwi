@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 
-JUDGES = ("analytics", "ball", "board", "calibrate", "camera", "cells", "court", "cut", "decoder", "events", "eye", "fast", "finder", "follow", "look", "physics", "players", "rallies", "solve", "study")
+JUDGES = ("analytics", "ball", "board", "calibrate", "camera", "cells", "court", "cut", "decoder", "events", "eye", "fast", "finder", "follow", "look", "physics", "players", "rallies", "sift", "solve", "study")
 
 
 def code() -> str:

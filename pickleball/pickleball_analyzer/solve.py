@@ -1,9 +1,9 @@
 """細看的結果（look.Raw）→ 這一分的球路、每一拍、球員位置。
 
   1. 鏡頭：每個連續鏡頭去掉抖動，換成「朝向固定」的虛擬相機（follow.py）；場邊的鏡頭分不出哪一邊是近端，用切換前後球員站的位置決定。
-  2. 球：網路給的候選裡，接得起來、總分最高的那一串（ball.link）；一直停在原地的（鞋子、招牌、場邊的球）扣分。
+  2. 球：每個候選有多像球（sift.py：網路的分數，加上它動起來像不像球）→ 接得起來、總分最高的那一串（ball.link）。
   3. 人：一直站在場邊不動的（裁判、線審）不算；每一邊固定兩個人。
-  4. 球路：規則約束的 3D 解碼（decoder.py）→ 每一拍的時間、是哪一邊打的、落點。
+  4. 球路：規則約束的 3D 解碼（decoder.py）→ 每一拍的時間、是哪一邊打的、落點。和計分板對不上的，照計分板再挑一次結尾。
 """
 from __future__ import annotations
 
@@ -12,20 +12,22 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import follow
-from .ball import N_FEAT, LinkConfig, find_static, link
+from . import follow, sift
+from .ball import N_FEAT, LinkConfig, link
 from .calibrate import _to_court
 from .court import FAR, NEAR
-from .decoder import DecoderConfig
+from .decoder import NEVER, DecoderConfig
 from .events import RallyTrack, reconstruct
 from .look import Raw, detections
 from .players import associate, feet_of, fill, turned
 
 _TURN = np.array([[-1, 0, 0, 20.0], [0, -1, 0, 44.0], [0, 0, 1, 0], [0, 0, 0, 1.0]])  # 球場轉 180 度
-LIKE, STILL, SPEED = 1.6, 3.0, 130.0  # 候選的分數：log 勝算加多少；停在原地扣多少；球在畫面上每 1/30 秒最多移動幾個像素
+MORE, MISS, SPEED = 1.0, 0.35, 130.0  # 接球：勝算再加多少（寧可多接一點）；一張沒看到扣多少；球在畫面上每 1/30 秒最多移動幾個像素
+STILL = 3.0  # 接起來之後，停在原地不動的那一小段，每一張扣多少
 FAST = 102.0  # ft/s：球最快飛多快（實測的真球換算成畫面上的移動，最快約 104）
 SNAP = 2.2, 6.0  # 兩張之間移動的速度，最多是前後速度的幾倍、再加每 1/30 秒幾個像素；超過就是跳到別的東西上了
 HOVER = 4, 2.0  # 連續幾張都在幾個像素以內：停著不動。飛行中的球只有在最高點、又正對著鏡頭飛的時候才會這樣
+WIPE = 2.5  # 秒：重播和現場之間的過場動畫，最長多久
 SAME_SPOT = 6.0  # ft：相機位置差這麼多以內，是同一台
 REPLY, QUICK = 2.6, 0.6  # 秒：球打過去，對方最慢這麼久之內會打到；真的死球之後，沒有人這麼快就再打一下（實測最快 0.9）
 WHOLE = DecoderConfig(cost_restart=80.0, cost_tap=30.0)  # 看起來把球判死了、其實還在打的時候，再解一次用的：不讓它輕易說「死球之後又有人打」
@@ -222,18 +224,18 @@ def _flying(i: np.ndarray, xy: np.ndarray, s: np.ndarray, most: np.ndarray, room
     return keep
 
 
-def ball_track(cands: list[np.ndarray], fps: float, P: np.ndarray | None = None) -> np.ndarray:
-    """一個鏡頭裡每一張的候選 [(x, y, 分數)] → 球的位置 (n, 2)，看不到是 NaN。P：每一張的投影矩陣，用來擋掉快得不可能的跳動。"""
+def ball_track(cands: list[np.ndarray], fps: float, P: np.ndarray | None = None, people: list[np.ndarray] | None = None, screen: list[np.ndarray] | None = None) -> np.ndarray:
+    """一個鏡頭裡每一張的候選 [(x, y, 分數)] → 球的位置 (n, 2)，看不到是 NaN。
+
+    P：每一張的投影矩陣，用來擋掉快得不可能的跳動；people：每一張的人 (幾個人, 17, 3)；screen：候選在畫面上原來的位置（見 sift.odds）。"""
     C, S = [], []
-    for q in cands:
+    for q, u in zip(cands, sift.odds(cands, fps, people, screen)):
         f = np.zeros((len(q), N_FEAT), np.float32)
         if len(q):
             f[:, :2] = q[:, :2]
-        p = np.clip(q[:, 2] if len(q) else np.zeros(0), 1e-3, 0.98)
         C.append(f)
-        S.append(LIKE + np.log(p / (1 - p)))
-    S = [s - STILL * np.asarray(k, float) for s, k in zip(S, find_static(C, fps, 2.5))]
-    cfg = LinkConfig()
+        S.append(np.r_[np.clip(u[:len(q)] + MORE, -9.0, 6.0), np.full(max(0, len(q) - sift.TOP), -9.0)])
+    cfg = LinkConfig(miss=MISS)
     for _ in range(6):  # 球被擋住的那幾格，鞋子、帽子會乘虛而入：前後都跳得太快的一小段拿掉，再接一次
         pick = link(C, S, fps, SPEED, cfg)
         i = np.where(pick >= 0)[0]
@@ -280,6 +282,7 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     n, fps = len(raw.t), raw.fps
     cam, P, ball = np.full(n, -1), np.zeros((n, 3, 4)), np.full((n, 2), np.nan)
     frame = raw.ball[:, 0].astype(int) if len(raw.ball) else np.zeros(0, int)
+    who = raw.people[:, 0].astype(int) if len(raw.people) else np.zeros(0, int)
     dets, courts, sure, moves = {}, {}, np.inf, {}
     for k, s in enumerate(cut):
         j = where.of(s.spot)
@@ -289,12 +292,14 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
         P[s.rows], cam[s.rows] = p @ _TURN if turn else p, k
         a, b = s.rows[0], s.rows[-1] + 1
         moves.update({int(i): (move, m) for m, i in enumerate(s.rows)})
-        cands = [np.zeros((0, 3))] * (b - a)
+        cands, screen, people = [np.zeros((0, 3))] * (b - a), [np.zeros((0, 3))] * (b - a), [np.zeros((0, 17, 3))] * (b - a)
         for m, i in enumerate(s.rows):
             q = raw.ball[frame == i, 1:]
             if len(q):
-                cands[i - a] = np.column_stack([move(m, q[:, :2]), q[:, 2]])
-        ball[a:b] = ball_track(cands, fps, P[a:b])
+                cands[i - a], screen[i - a] = np.column_stack([move(m, q[:, :2]), q[:, 2]]), q
+            if (who == i).any():
+                people[i - a] = np.stack([_moved(kp, move, m) for kp in raw.people[who == i, 6:]])
+        ball[a:b] = ball_track(cands, fps, P[a:b], people, screen)
         d, c = _crowd(raw, s, turn)
         dets.update(_players(d, c))
         courts.update(c)
@@ -303,12 +308,18 @@ def scene(raw: Raw, where: Stand | None = None) -> Scene | None:
     tracks = associate(dets, courts, fps, 2)
     feet = {p: fill(t, n, fps, cam)[0] for p, t in tracks.items()}
     joints = {p: {f: _moved(v[3], *moves[f]) for f, v in t.items() if v[3] is not None and f in moves} for p, t in tracks.items()}
-    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints, _replays(raw), fit=raw.support)
+    return Scene(raw.t, fps, cam, P, ball, feet, tracks, cut, sure, joints, _replays(raw, cam), fit=raw.support)
 
 
-def _replays(raw: Raw) -> list[tuple[float, float]]:
-    d = np.diff(np.r_[0, ~raw.live(), 0].astype(int))
-    return [(float(raw.t[a]), float(raw.t[b - 1])) for a, b in zip(np.where(d > 0)[0], np.where(d < 0)[0])]
+def _replays(raw: Raw, cam: np.ndarray) -> list[tuple[float, float]]:
+    """哪幾段看不到現場。計分板先回來、過場的圖案還擋著球場的那一下，也算在裡面。"""
+    d, out = np.diff(np.r_[0, ~raw.live(), 0].astype(int)), []
+    for a, b in zip(np.where(d > 0)[0], np.where(d < 0)[0]):
+        z = b
+        while z < len(cam) and cam[z] < 0:
+            z += 1
+        out.append((float(raw.t[a]), float(raw.t[(z if raw.t[min(z, len(cam) - 1)] - raw.t[b - 1] < WIPE else b) - 1])))
+    return out
 
 
 def _moved(kp: np.ndarray, move, m: int) -> np.ndarray:
@@ -342,13 +353,13 @@ def lag_of(hits: np.ndarray, clicks: np.ndarray) -> float | None:
     return float(at[k]) if got[k] > rest.mean() + max(4 * rest.std(), 0.15) else None
 
 
-def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None) -> list[RallyTrack]:
-    """3D 解碼。結果的時間是從第一張算起的秒數。"""
+def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None, judge=None) -> list[RallyTrack]:
+    """3D 解碼。結果的時間是從第一張算起的秒數。judge(回合們) → 另外要付的代價：已經知道這一分誰贏的話，用它挑結尾（見 cells.judge）。"""
     heard = None if clicks is None or lag is None else hearing(np.asarray(clicks, float), s.t, lag)
     s.clicks = None if heard is None else np.sort(np.asarray(clicks, float)) - lag
-    run = lambda cfg=None: reconstruct(s.P, s.ball, s.fps, s.feet, cfg, cam=s.cam, view=np.arange(len(s.t)), sides={p: NEAR if p < 3 else FAR for p in s.feet}, workers=1, heard=heard)  # noqa: E731
+    run = lambda cfg=None: reconstruct(s.P, s.ball, s.fps, s.feet, cfg, cam=s.cam, view=np.arange(len(s.t)), sides={p: NEAR if p < 3 else FAR for p in s.feet}, workers=1, heard=heard, judge=judge)  # noqa: E731
     s.rallies = run()
-    if torn(s.rallies):
+    if torn(s.rallies) and (judge is None or max((r.extra for r in s.rallies), default=0.0) >= NEVER):
         whole, most = run(WHOLE), lambda q: max((sum(e.kind == "hit" for e in r.events) for r in q), default=0)
         if most(whole) > most(s.rallies) + 1:  # 接起來真的多了好幾拍才算；只多一拍，可能是死球之後順手碰的
             s.rallies = whole

@@ -26,7 +26,7 @@ function card(m) {
   if (busy) act.append(b('暫停', () => ask(`/api/m/${m.id}/stop`).then(load))); else if (m.state !== 'done') act.append(b(m.state === 'error' ? '再試一次' : '繼續', () => ask(`/api/m/${m.id}/start`).then(load)))
   if (m.outdated) act.append(b('重新分析', () => again(m)))
   act.append(b('刪除', () => sure(m), 'quiet'))
-  if (m.rallies || m.state === 'done') { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a)
+  if (m.state === 'done' || (m.rallies && m.file)) { const a = el('a', 'main', m.seen ? '繼續標記' : '開始標記'); a.href = `/m/${m.id}/`; act.append(a)
     if (m.fresh && !m.tuned && !m.sample) a.onclick = e => { e.preventDefault(); dialog(`「${m.title || m.source}」要拿來做信度嗎？`, ['看過軟體答案的分，就不能拿來做信度了。', '要做信度的話先不要打開：等要一起比的幾場都分析好，在下面的「信度」抽樣，再打開來標。'], '先去抽樣', '不做信度，直接打開', () => { location.href = a.href }, () => $('#trust').scrollIntoView({ behavior: 'smooth' })) }
   }
   d.append(left, act); if (busy) { const pb = el('div', 'pb'), i = el('i'); i.style.width = 100 * (m.of ? m.done / m.of : m.progress) + '%'; pb.append(i); d.append(pb) }
