@@ -37,6 +37,7 @@ OFF, ASTRAY = 3.0, 6.0  # 算出來的球路和畫面差幾個像素（寬 960�
 LOOSE = 0.5  # 場地線對得上不到這麼多：換算出來的位置不可靠
 HIDDEN, AWAY = "重播遮住", "切鏡頭"  # 備註要寫的字（標記規則）
 VAGUE = "場地線只對上一部分，位置算不準"
+FORCED = "看得到的球很少，本來看不出球路；因為這裡一定有一分，才勉強找出來的"
 PACE, WAIT = 0.45, 0.9  # 秒：好幾拍都看不到的時候，平均一拍最少隔這麼久；球落地（或飛到手邊）之後，最晚這麼久就要打
 LOW, BEHIND = 7.0, "鏡頭很低、貼在球員背後：球常常被人擋住，遠近也看不準"  # ft：一般的轉播鏡頭在 9.5 以上，場邊手持的在 4.7 左右
 
@@ -134,7 +135,7 @@ def without_last(p: Play, feet: dict, fps: float, t: np.ndarray, ball: np.ndarra
     k = max((i for i, e in enumerate(ev) if e.kind == "hit"), default=0)
     if k < 1 or len(p.shots) < 2:
         return None
-    return play(RallyTrack(p.raw.start, ev[k - 1].t if ev[k - 1].kind != "hit" else ev[k].t, ev[:k], p.raw.flights[:k], p.raw.rmse_px, joined=p.raw.joined), feet, fps, t, ball)
+    return play(RallyTrack(p.raw.start, ev[k - 1].t if ev[k - 1].kind != "hit" else ev[k].t, ev[:k], p.raw.flights[:k], p.raw.rmse_px, joined=p.raw.joined, forced=p.raw.forced), feet, fps, t, ball)
 
 
 def twice(got: dict, deaf: dict):
@@ -495,6 +496,8 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         doubt.append((0.5 * len(p.blind), f"第 {'、'.join(str(k + lost + 1) for k in p.blind)} 拍之前有一段看不到球" + (f"（{HIDDEN}）" if replay == "middle" else "")))
     if p.off > OFF:
         doubt.append((2.0, "算出來的球路和畫面對不起來"))
+    if forced := p.raw.forced:
+        doubt.append((2.0, FORCED))
     if pairs := unheard(p, scene):
         doubt.append((1.0, f"第 {'、'.join(f'{lost + k + 1} 和 {lost + k + 2}' for k in pairs)} 拍隔不到 {CLOSE} 秒，又都聽不到聲音，可能不是有人打（那就要少兩拍）"))
     if not later and (p.reason == "kitchen_fault" or abs(p.shots[-1]["contact"][1] - 22) < AT_NET):
@@ -538,6 +541,8 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         for f in SHOTS[1:]:
             if behind and out.get(f, {}).get("c") == "高":
                 out[f].update(c="中", why=BEHIND)
+            if forced and out.get(f, {}).get("c") in ("高", "中"):
+                out[f].update(c="低", why=FORCED)
     for f, v in implied(total, board["serve"], board["winner"]).items():
         out[f] = cell(v, level, "照總拍數推的")
     shots = []

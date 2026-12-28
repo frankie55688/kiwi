@@ -50,7 +50,7 @@ def lessons(raw, fps: float, plays: list) -> dict[int, tuple[float, float, float
     for r in raw.ball:
         by.setdefault(int(r[0]), []).append(r[1:4])
     out = {}
-    for f in (f for p in plays for f in p.raw.flights):
+    for f in (f for p in plays if not p.raw.forced for f in p.raw.flights):
         if f.n_obs < SURE[0] or f.rmse_px > SURE[1] or f.t1 - f.t0 < SURE[2]:
             continue
         on = [i for i in range(int(np.ceil((f.t0 + 0.03) * fps)), int((f.t1 - 0.03) * fps) + 1) if 0 < i < len(raw.t) - 1 and np.isfinite(raw.th[i, 0])]

@@ -100,14 +100,14 @@ def _solve(w: Seen, where: solve.Stand, lag: float | None, clicks: np.ndarray):
 
 
 def _plays(s: solve.Scene, *sound) -> list:
-    solve.decode(s, *sound)
+    solve.decode(s, *sound, sure=True)
     return [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies]
 
 
 def _together(seen: list[Seen], clicks: np.ndarray, more: tuple | list = ()) -> tuple[solve.Stand, float | None]:
     """整場一起決定的兩件事：場邊鏡頭的方向、聲音比畫面晚幾秒。more：另外找到的方向證據（_aim）。"""
     where = solve.stand([(s.spot, len(s.rows)) for w in seen for s in w.cut], [*(e for w in seen for e in w.proof), *more])
-    hits = [q["at"] for w in seen for p in w.deaf for q in p.shots]
+    hits = [q["at"] for w in seen for p in w.deaf if not p.raw.forced for q in p.shots]
     lag = solve.lag_of(np.sort(hits), clicks) if hits else None
     return where, None if lag is None else round(lag, 2)
 
@@ -121,7 +121,7 @@ def _failed(r: dict):
 
 def _serve(w: Seen | None) -> tuple[str, int] | None:
     """看到的發球 → (近端還是遠端, 用哪一台拍的：solve.Stand 的第幾台)"""
-    p = max((p for p in w.plays if p.served and p.shots), key=lambda p: len(p.shots), default=None) if w else None
+    p = max((p for p in w.plays if p.served and p.shots and not p.raw.forced), key=lambda p: len(p.shots), default=None) if w else None
     while p and (q := cells.near(w.plays, p, -1)):  # 被拆成兩段的時候，前面那一段的第一拍才是發球
         p = q if q.served else None
     if not p:

@@ -318,7 +318,7 @@ def test_nothing_to_see():
 
 def test_short_rallies_decide_the_later_cells():
     ev = [("serve", 1.0, "near"), ("return", 2.0, "far")]
-    p = cells.Play([{"at": t, "t": t, "side": s, "foot": [10.0, 46.0 if s == "near" else -2.0], "contact": [10.0, 45.0 if s == "near" else -1.0, 2.0]} for _, t, s in ev], True, 1.0, 3.0, "near", "out")
+    p = cells.Play([{"at": t, "t": t, "side": s, "foot": [10.0, 46.0 if s == "near" else -2.0], "contact": [10.0, 45.0 if s == "near" else -1.0, 2.0]} for _, t, s in ev], True, 1.0, 3.0, "near", "out", raw=RallyTrack(1.0, 3.0))
     got, _ = cells.fill(row("A", "A"), [p], ("near", 9.0))
     assert {f: got[f]["v"] for f in ("total", "third", "fourth", "fifth", "net")} == {"total": 2, "third": EMPTY, "fourth": "結束", "fifth": "無", "net": "無"}
 

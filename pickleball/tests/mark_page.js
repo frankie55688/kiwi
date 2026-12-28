@@ -58,6 +58,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await p.locator('#filter').selectOption('all'); await p.locator('#games .cell').nth(4).click(); const third = p.locator('.row[data-f=third]')
   await wait('確認之後軟體又改了，要說出來', async () => /你確認過/.test(await third.innerText()) && /變成 吊球/.test(await third.innerText())); assert.match(await third.locator('.on').innerText(), /抽球/, '最後採用的還是確認過的')
   const drawn = await p.request.post(`${base}/api/draw`, { headers: { 'X-App': 'pickle.replay' }, data: { ids: [id], n: 1 } }); assert.ok(drawn.ok(), await drawn.text())
+  await p.evaluate(k => localStorage.setItem(k, JSON.stringify([{ ops: [{ do: 'place', place: { id: 'r004', filter: 'all' } }], back: false }])), 'unsent ' + id) // 關掉的時候還沒回覆的「看到哪裡了」
   await p.reload(); await p.waitForSelector('#hid:not([hidden])'); assert.match(await text('#which'), /第 2 局.*第 3 回合/, '抽完樣一打開就是抽到的那一分，答案藏起來'); assert.equal(await p.locator('#rows .on').count(), 0)
   await p.locator('#filter').selectOption('all'); await p.locator('#games .cell').nth(0).click(); await p.locator('#blind').click(); await wait('先不隱藏', async () => !(await sheet()).blind)
   await p.locator('#filter').selectOption('sample'); await wait('選抽樣的就自動隱藏', async () => (await sheet()).blind && /第 2 局.*第 3 回合/.test(await text('#which'))); assert.equal(await p.locator('#rows .on').count(), 0)

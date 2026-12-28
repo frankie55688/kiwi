@@ -15,6 +15,7 @@ const mmss = t => { const m = Math.floor(t / 60), h = Math.floor(m / 60), s = (t
 // ---------------------------------------------------------------- 和伺服器說話：一個接一個送，送不出去就留著再送
 const KEEP = 'unsent ' + ID
 let line = JSON.parse(localStorage.getItem(KEEP) || '[]'), busy = false
+if (line.every(q => q.ops.every(o => o.do === 'place'))) line = [] // 只剩「看到哪裡了」就不用補存：可能早就存進去了，再送一次會蓋掉後來抽樣指定的那一分
 const keep = () => line.length ? localStorage.setItem(KEEP, JSON.stringify(line)) : localStorage.removeItem(KEEP)
 function send(ops, back) { line.push({ ops, back: !!back }); keep(); if (back) pending.push(back); flush() }
 const pending = []

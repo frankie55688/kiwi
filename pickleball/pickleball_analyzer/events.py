@@ -26,6 +26,7 @@ class RallyTrack:
     rushed: int = 0  # 見 decoder.Decoded.rushed
     whole: float = 0.0  # 見 decoder.Decoded.whole
     joined: bool = False  # 從別的地方（計分板）知道看到的第一拍不是發球
+    forced: bool = False  # 本來看不出有人在打球，是因為這段時間裡一定有一分，才勉強找出來的
 
     @property
     def partial(self) -> bool:

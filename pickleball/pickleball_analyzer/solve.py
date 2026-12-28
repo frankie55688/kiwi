@@ -29,9 +29,11 @@ SNAP = 2.2, 6.0  # 兩張之間移動的速度，最多是前後速度的幾倍�
 HOVER = 4, 2.0  # 連續幾張都在幾個像素以內：停著不動。飛行中的球只有在最高點、又正對著鏡頭飛的時候才會這樣
 WIPE = 2.5  # 秒：重播和現場之間的過場動畫，最長多久
 SAME_SPOT = 6.0  # ft：相機位置差這麼多以內，是同一台
+FOUND = 3  # 勉強找出來的球路，要有這麼多拍才算；一兩拍可能只是發球前在拍球
 REPLY, QUICK = 2.6, 0.6  # 秒：球打過去，對方最慢這麼久之內會打到；真的死球之後，沒有人這麼快就再打一下（實測最快 0.9）
 LIVE = DecoderConfig(quickest=0.22)  # 兩邊在網前對抽，最快也要隔這麼久（實測最快 0.25）；更快的多半是切鏡頭的時候認錯球
 WHOLE = DecoderConfig(quickest=0.22, cost_restart=80.0, cost_tap=30.0)  # 看起來把球判死了、其實還在打的時候，再解一次用的：不讓它輕易說「死球之後又有人打」
+SURE = DecoderConfig(quickest=0.22, skip_obs=6.0, skip_held=2.5)  # 這段時間裡一定有一分，卻算成沒有人在打球的時候，再解一次用的
 
 
 @dataclass
@@ -361,14 +363,20 @@ def lag_of(hits: np.ndarray, clicks: np.ndarray) -> float | None:
     return float(at[k]) if got[k] > rest.mean() + max(4 * rest.std(), 0.15) else None
 
 
-def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None, judge=None) -> list[RallyTrack]:
-    """3D 解碼。結果的時間是從第一張算起的秒數。judge(回合們) → 另外要付的代價：已經知道這一分誰贏的話，用它挑結尾（見 cells.judge）。"""
+def decode(s: Scene, clicks: np.ndarray | None = None, lag: float | None = None, judge=None, sure: bool = False) -> list[RallyTrack]:
+    """3D 解碼。結果的時間是從第一張算起的秒數。judge(回合們) → 另外要付的代價：已經知道這一分誰贏的話，用它挑結尾（見 cells.judge）。
+    sure：這段時間裡一定有一分（計分板變了一次）。"""
     heard = None if clicks is None or lag is None else hearing(np.asarray(clicks, float), s.t, lag)
     s.clicks = None if heard is None else np.sort(np.asarray(clicks, float)) - lag
     run = lambda cfg=LIVE: reconstruct(s.P, s.ball, s.fps, s.feet, cfg, cam=s.cam, view=np.arange(len(s.t)), sides={p: NEAR if p < 3 else FAR for p in s.feet}, workers=1, heard=heard, judge=judge)  # noqa: E731
+    most = lambda q: max((sum(e.kind == "hit" for e in r.events) for r in q), default=0)  # noqa: E731
     s.rallies = run()
+    if sure and not most(s.rallies):  # 看得到的球太少，算成沒有人在打球比較划算；可是一定有人在打
+        s.rallies = q if most(q := run(SURE)) >= FOUND else []
+        for r in s.rallies:
+            r.forced = True
     if torn(s.rallies) and (judge is None or max((r.extra for r in s.rallies), default=0.0) >= NEVER):
-        whole, most = run(WHOLE), lambda q: max((sum(e.kind == "hit" for e in r.events) for r in q), default=0)
+        whole = run(WHOLE)
         if most(whole) > most(s.rallies) + 1:  # 接起來真的多了好幾拍才算；只多一拍，可能是死球之後順手碰的
             s.rallies = whole
     return s.rallies

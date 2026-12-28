@@ -106,7 +106,7 @@ def test_only_contradicting_rallies_are_solved_again(monkeypatch, again, want):
     scene = lambda: SimpleNamespace(feet={}, fps=30.0, t=np.arange(9.0), ball=np.zeros((9, 2)), rallies=["old"], **main)  # noqa: E731
     seen = {"a": SimpleNamespace(scene=scene(), plays=[first]), "b": SimpleNamespace(scene=scene(), plays=[second])}
 
-    def decode(s, clicks, lag, judge):
+    def decode(s, clicks, lag, judge, sure):
         asked.append((s, judge))
         s.rallies = ["new"] if again else []
 
@@ -128,6 +128,33 @@ def test_an_ending_chosen_by_the_scoreboard_is_never_certain():
         plays[0].raw.extra = paid
         got = cells.fill(r, plays, ("near", 9.0), s)[0]["total"]
         assert got["c"] == level and ("兩種可能" in got.get("why", "")) == (level != "高")
+
+
+def test_a_rally_is_looked_for_again_where_there_must_be_one(monkeypatch):
+    """計分板變了一次，這段時間裡就一定有一分。看得到的球太少、算成沒有人在打球，就再找一次；找到的不太可靠，信心只到「低」，也不拿來推別的。"""
+    s, plays, gt = watch(1403, shots=(9, 10))
+    n, asked, real = 4, [], solve.reconstruct
+    track = lambda: [RallyTrack(1.0, n + 1.0, [Event("hit", 1.0 + k, np.zeros(3)) for k in range(n)], [], 1.0)]  # noqa: E731
+    monkeypatch.setattr(solve, "reconstruct", lambda P, ball, fps, feet, cfg, **k: asked.append(cfg) or (track() if cfg is solve.SURE else []))
+    assert solve.decode(s) == [] and asked == [solve.LIVE]  # 沒說一定有一分，就不硬找
+    got = solve.decode(s, sure=True)
+    assert len(got) == 1 and got[0].forced and asked == [solve.LIVE, solve.LIVE, solve.SURE]
+    n = solve.FOUND - 1
+    assert solve.decode(s, sure=True) == []  # 一兩拍：可能只是發球前在拍球
+    monkeypatch.setattr(solve, "reconstruct", real)
+    asked.clear()
+    assert not any(r.forced for r in solve.decode(s, sure=True))  # 看得出球路的，不受影響
+
+    who, team = sides(gt), {"near": "A", "far": "B"}
+    r = row(team[who[0]], team[gt["rallies"][0]["winner"]])
+    s.shots, s.where = [SimpleNamespace(spot=np.zeros(3))], solve.Stand([np.zeros(3)], [False], {(False,): 0.0})
+    sure = cells.fill(r, plays, ("near", 9.0), s)[0]
+    assert sure["total"]["c"] == "高" and study._serve(study.Seen(None, [], [], s, plays))
+    for p in plays:
+        p.raw.forced = True
+    got = cells.fill(r, plays, ("near", 9.0), s)[0]
+    assert {f: got[f]["v"] for f in cells.SHOTS} == {f: sure[f]["v"] for f in cells.SHOTS} and all(got[f]["c"] == "低" for f in cells.SHOTS)
+    assert cells.FORCED in got["total"]["why"] and study._serve(study.Seen(None, [], [], s, plays)) is None
 
 
 def test_an_impossibly_fast_exchange_is_not_an_answer(monkeypatch):
@@ -155,7 +182,7 @@ def test_every_rally_is_also_solved_without_the_sound(monkeypatch):
     s, _, gt = watch(1403)
     asked, decode, clicks = [], solve.decode, np.array([h["t"] + 0.12 for h in gt["hits"]])
     monkeypatch.setattr(solve, "scene", lambda raw, where: s)
-    monkeypatch.setattr(solve, "decode", lambda scene, *a: asked.append(a) or decode(scene, *a))
+    monkeypatch.setattr(solve, "decode", lambda scene, *a, **k: asked.append(a) or decode(scene, *a, **k))
     w = study.Seen(None, [], [])
     study._solve(w, None, None, clicks)
     assert w.plays is w.deaf and asked == [()] and s.clicks is None
@@ -167,7 +194,7 @@ def test_every_rally_is_also_solved_without_the_sound(monkeypatch):
     study._solve(w, None, 0.18, clicks)
     assert len(asked) == 3 and w.deaf is deaf
     at = np.cumsum(np.random.default_rng(1).uniform(0.5, 1.6, 30))
-    play = lambda off: [SimpleNamespace(shots=[{"at": t + off} for t in at])]  # noqa: E731
+    play = lambda off: [SimpleNamespace(shots=[{"at": t + off} for t in at], raw=SimpleNamespace(forced=False))]  # noqa: E731
     assert abs(study._together([SimpleNamespace(cut=[], proof=[], deaf=play(0.0), plays=play(0.06))], at + 0.12)[1] - 0.12) < 0.02
 
 
