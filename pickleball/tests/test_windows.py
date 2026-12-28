@@ -111,9 +111,9 @@ def test_an_update_never_touches_the_marks(pc, capsys):
     pc.s.main()
     assert open(mine).read() == "我改的"
 
-    def write(folder, by, look):  # 新版重算過的答案、細看的紀錄
+    def write(folder, by, look, at=""):  # 新版重算過的答案、細看的紀錄
         os.makedirs(os.path.join(folder, "look"), exist_ok=True)
-        for name, v in (("found.json", json.dumps({"about": {"code": by, "models": {}}, "rallies": []})), (os.path.join("look", look), "x")):
+        for name, v in (("found.json", json.dumps({"about": {"code": by, "models": {}, "date": at}, "rallies": []})), (os.path.join("look", look), "x")):
             with open(os.path.join(folder, name), "w") as f:
                 f.write(v)
     my, answers = os.path.dirname(mine), lambda d: json.load(open(os.path.join(d, "found.json")))["about"]["code"]
@@ -133,6 +133,13 @@ def test_an_update_never_touches_the_marks(pc, capsys):
     n = len(os.listdir(os.path.join(my, "look")))
     pc.s.main()
     assert n == len(os.listdir(os.path.join(my, "look")))  # 同一版：不動
+    looks = lambda: os.listdir(os.path.join(my, "look"))  # noqa: E731
+    write(src, "更新", "redone.npz", "2026-12-28 02:30")
+    pc.s.main()
+    assert "redone.npz" in looks() and "again.npz" not in looks()  # 同一版程式又重算了一次：附的比較新，換
+    write(my, "更新", "own.npz", "2026-12-28 10:40")
+    pc.s.main()
+    assert "own.npz" in looks()  # 在自己的電腦重算過的比較新：留著
     os.makedirs(os.path.join(pc.s.MATCHES, "已刪除"))
     os.rename(os.path.join(pc.s.MATCHES, "s1"), os.path.join(pc.s.MATCHES, "已刪除", "s1"))
     pc.s.main()

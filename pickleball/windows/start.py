@@ -108,13 +108,13 @@ def env() -> dict:
 
 
 def made_by(folder: str):
-    """這一場的答案是哪一版程式、哪一個模型算的。"""
+    """這一場的答案：(哪一版程式, 哪一個模型)、什麼時候算的。"""
     try:
         with open(os.path.join(folder, "found.json"), encoding="utf-8") as f:
             about = json.load(f)["about"]
-        return about.get("code"), about.get("models")
+        return (about.get("code"), about.get("models")), about.get("date") or ""
     except (OSError, ValueError, KeyError):
-        return None
+        return None, ""
 
 
 def samples():
@@ -128,7 +128,8 @@ def samples():
             continue
         if os.path.exists(to):
             try:
-                if made_by(new) and made_by(new) != made_by(to):
+                (by, at), (was, then) = made_by(new), made_by(to)
+                if by and (by != was or at > then):  # 同一版程式：附的比較新才換，在這台電腦自己重算過的（比較新）留著
                     shutil.rmtree(os.path.join(to, "look"), ignore_errors=True)
                     if os.path.isdir(os.path.join(new, "look")):
                         shutil.copytree(os.path.join(new, "look"), os.path.join(to, "look"), copy_function=shutil.copyfile, dirs_exist_ok=True)

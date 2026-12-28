@@ -75,10 +75,10 @@ class Desk:
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         for m in sorted(self.matches.values(), key=lambda m: m.created):
+            if self.stale(m):  # 拿到新版的時候，附的那一場換了新算好的答案（影片還沒放進來的也要換）
+                self.merge(m)
             if m.state in ("queued", "running"):  # 上次做到一半：接著做
                 self.start(m)
-            elif m.state == "done" and self.stale(m):  # 拿到新版的時候，附的那一場換了新算好的答案
-                self.merge(m)
         threading.Thread(target=self._work, daemon=True).start()
 
     def path(self, match_id: str, *parts: str) -> str:
@@ -172,13 +172,13 @@ class Desk:
             return marks.shown(self.sheet(m))
 
     def stale(self, m: Match) -> bool:
-        """標記表裡的答案，和這一場最後算好的不是同一版。"""
+        """標記表裡的答案，和這一場最後算好的不是同一份。"""
         try:
             with open(self.path(m.id, "found.json"), encoding="utf-8") as f:
                 about = json.load(f)["about"]
         except (OSError, ValueError, KeyError):
             return False
-        return [about.get(k) for k in ("code", "models")] != [self.sheet(m)["about"].get(k) for k in ("code", "models")]
+        return [about.get(k) for k in ("code", "models", "date")] != [self.sheet(m)["about"].get(k) for k in ("code", "models", "date")]
 
     def merge(self, m: Match):
         """軟體有新的答案：放進標記表，自己標過的不動。"""
