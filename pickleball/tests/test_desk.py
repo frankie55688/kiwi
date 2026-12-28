@@ -124,6 +124,13 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert r.status == 200 and old["swapped"] and old["fields"]["serve"]["agree"] == 1.0 and old["fields"]["winner"]["agree"] == 1.0
     r, _ = c.raw("POST", f"/api/m/{i}/old?S9", (d / "old.xlsx").read_bytes())
     assert r.status == 400
+    wb.active.append(["T10-另一場", 1, 1, "勝隊", "勝隊", 3, "吊球", ""])  # 一個檔案放好幾場：沒說是哪一場，或說得不夠清楚，不可以全部拿來比
+    wb.save(d / "all.xlsx")
+    for q in ("", "T1"):
+        r, data = c.raw("POST", f"/api/m/{i}/old?{q}", (d / "all.xlsx").read_bytes())
+        assert r.status == 400 and "2 場（T1-測試、T10-另一場）" in json.loads(data)["error"]
+    r, data = c.raw("POST", f"/api/m/{i}/old?{quote('T1-')}", (d / "all.xlsx").read_bytes())
+    assert r.status == 200 and json.loads(data)["fields"]["serve"]["n"] == len(truth)
 
     rep = c.get("/api/report")
     assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None, "peeked": 0} and rep["mixed"] is False

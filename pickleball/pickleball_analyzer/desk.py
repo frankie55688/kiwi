@@ -221,6 +221,8 @@ class Desk:
         rows = agree.read_old(tmp, match or None)
         if not rows:
             raise ValueError("表裡沒有這一場的資料" + (f"（場次編號開頭是「{match}」的）" if match else ""))
+        if len(which := list(dict.fromkeys(str(r["match"]) for r in rows if r.get("match")))) > 1:
+            raise ValueError(f"這張表裡有 {len(which)} 場（{'、'.join(which[:6])}）。請先在旁邊那一格寫這一場的場次編號，再選一次檔案")
         with open(self.path(m.id, "old.json"), "w", encoding="utf-8") as f:
             json.dump(rows, f, ensure_ascii=False)
         return self.against(m)

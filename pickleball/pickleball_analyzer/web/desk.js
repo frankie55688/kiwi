@@ -80,7 +80,7 @@ function part(title, why, d) {
 }
 $('#rep').onclick = async () => {
   const d = await (await fetch('/api/report?' + [...picked].join())).json(), box = $('#report'); box.hidden = false
-  const up = d.matches.map(m => { const l = el('div', 'add'), f = el('label', '', `${m.title}：放舊標記表（Excel）`), i = el('input'), w = el('input'); w.type = 'text'; w.placeholder = '場次編號，例如 S1（只有一場就空著）'; i.type = 'file'; i.accept = '.xlsx'; i.onchange = async () => { try { await post(`/api/m/${m.id}/old?${encodeURIComponent(w.value.trim())}`, i.files[0]); $('#rep').click() } catch (x) { tell($('#msg2'), x.message, true) } }; f.append(i); l.append(w, f); return l })
+  const up = d.matches.map(m => { const l = el('div', 'add'), f = el('label', '', `${m.title}：放舊標記表（Excel）`), i = el('input'), w = el('input'), why = el('p'); w.type = 'text'; w.placeholder = '場次編號，例如 S1（只有一場就空著）'; i.type = 'file'; i.accept = '.xlsx'; i.onchange = async () => { if (!i.files[0]) return; try { await post(`/api/m/${m.id}/old?${encodeURIComponent(w.value.trim())}`, i.files[0]); $('#rep').click() } catch (x) { tell(why, x.message, true); i.value = '' } }; f.append(i); l.append(w, f, why); return l }) // 錯在哪裡寫在選檔案的旁邊；清掉才能再選同一個檔
   const of = on => d.matches.filter(m => m.tuned === on).map(m => m.title).join('、')
   box.replaceChildren(el('h2', '', '一致性報告'), el('p', '', 'kappa 達到 .80 的欄位（綠色），軟體先填、你確認；沒達到的（紅色），到標記畫面的「設定」關掉，由你自己標。「無法判斷」算不一致，漏掉的分另外列。'),
     ...(d.mixed ? [el('p', 'warn', '這幾場不是用同一版程式和模型算的，合起來的數字不能用。請先在上面按「重新分析」，讓每一場都用同一版。')] : []),
