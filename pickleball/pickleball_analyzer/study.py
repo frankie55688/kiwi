@@ -179,13 +179,13 @@ def _settle(rows: list[dict], seen: dict[str, Seen], lag: float | None, clicks: 
     """球路和計分板說的不一樣的那幾分：照計分板的得分隊，再挑一次結尾。挑不出說得通的，就維持原來的。"""
     for r, end in zip(rows, _ends(rows, seen)):
         w, (serve, winner) = seen.get(r["id"]), cells.sides(r, end)
-        p, later = cells.parts(w.plays, serve) if w is not None else (None, None)
+        p, later = cells.parts(w.plays, serve, w.scene) if w is not None else (None, None)
         if p is None or winner is None or (later or p).winner in (None, winner):
             continue
         s, old, n = w.scene, (w.scene.rallies, w.plays), len(p.shots) + (len(later.shots) if later else 0)
         try:
             w.plays = _plays(s, clicks, lag, cells.judge(winner, s.feet, s.fps, s.t, s.ball))
-            p, later = cells.parts(w.plays, serve)
+            p, later = cells.parts(w.plays, serve, s)
         except Exception:  # noqa: BLE001 — 留著原來的答案
             traceback.print_exc()
             p = None

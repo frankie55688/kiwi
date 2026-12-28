@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -28,6 +28,8 @@ STRAIGHT = 0.7  # 碰球前後的方向（cos）比這還一致、又繼續往�
 GRAZE_S = 0.07, 0.6  # 落地之後幾秒到幾秒之間的聲音，才可能是對方碰到的（更早的是落地聲）
 AFTER = 2.5  # 看不到球之後這麼久以內又有人碰球：後面可能還有
 AT_NET = 3.5  # ft：最後一拍離網這麼近，多半只是球碰到網子（算對的最近 1.5 公尺）
+TAPE, ALONE = 1.0, 7.0  # ft：最後一拍就在網子上，那一隊的人又都離這麼遠：一定是球碰到網子
+ANSWER, CLEAR = 2.0, 8  # 說結束之後幾秒內、看得到幾張畫面的球：對方又打了一拍，就是還沒結束
 FLY, EARLY, LATE = 6.0, 2.0, 1.0  # 每 1/30 秒移動超過幾個像素（寬 960）算在飛；第一拍之前、死球之後，不屬於任何一拍的飛行超過幾秒就是少算了（算對的最多 1.5、0.6）
 SOON, FAINT, DEAD, HUM = 6, 0.4, 0.85, (0.15, 3.2, 3)  # 說打不到幾拍就結束的要多查一次：之後還有幾秒的球在飛；最後一拍之後過了幾秒才死球，那段時間（幾秒到幾秒）又有幾聲像擊球
 KMH = 1.09728  # 每秒 1 呎是時速幾公里
@@ -78,7 +80,7 @@ def play(track: RallyTrack, feet: dict, fps: float, t: np.ndarray, ball: np.ndar
                 out.winner, out.reason = None, "line"
             elif land is not None and out.reason == "winner":  # 落地之後球路就斷了，旁邊又有人：也許有人碰到了
                 i, side = int(round(land.t * fps)), (3, 4) if land.pos[1] < 22 else (1, 2)
-                close = [np.hypot(*(feet[p][i:i + int(0.5 * fps)] - land.pos[:2]).T).min(initial=99) for p in side if p in feet]
+                close = [np.nan_to_num(np.hypot(*(feet[p][i:i + int(0.5 * fps)] - land.pos[:2]).T), nan=99).min(initial=99) for p in side if p in feet]  # 沒看到的人（nan）不算
                 out.touch = min(close, default=99) < 5.0 and not any(e.t > land.t + 0.05 for e in track.events)
         after = [b["t"] for b in d["bounces"] if b["t"] > last]
         nets = [n["t"] for n in d["nets"] if n["t"] > last]
@@ -132,7 +134,7 @@ def without_last(p: Play, feet: dict, fps: float, t: np.ndarray, ball: np.ndarra
     k = max((i for i, e in enumerate(ev) if e.kind == "hit"), default=0)
     if k < 1 or len(p.shots) < 2:
         return None
-    return play(RallyTrack(p.raw.start, ev[k - 1].t if ev[k - 1].kind != "hit" else ev[k].t, ev[:k], p.raw.flights[:k], p.raw.rmse_px), feet, fps, t, ball)
+    return play(RallyTrack(p.raw.start, ev[k - 1].t if ev[k - 1].kind != "hit" else ev[k].t, ev[:k], p.raw.flights[:k], p.raw.rmse_px, joined=p.raw.joined), feet, fps, t, ball)
 
 
 def twice(got: dict, deaf: dict):
@@ -222,7 +224,15 @@ def near(plays: list[Play], p: Play, step: int) -> Play | None:
     return many[i] if b.shots[0]["at"] - a.shots[-1]["at"] < APART else None
 
 
-def parts(plays: list[Play], serve: str | None) -> tuple[Play | None, Play | None]:
+def received(p: Play, serve: str | None, scene) -> Play:
+    """計分板說是另一邊發球：看到的第一拍是接發球，不是發球。發球的規則（要落在對角的發球區、前兩拍要等球落地）套錯了人，
+    會把好球當成發球失誤、後面的都不算，所以照接發球重看一次。"""
+    if scene is None or serve is None or not p.served or not p.shots or p.shots[0]["side"] == serve:
+        return p
+    return play(replace(p.raw, joined=True, events=[replace(e, role=None) if e.role == "serve" else e for e in p.raw.events]), scene.feet, scene.fps, scene.t, scene.ball)
+
+
+def parts(plays: list[Play], serve: str | None, scene=None) -> tuple[Play | None, Play | None]:
     """(這一分, 看不到球之後的後半段)。計分板兩次變動之間只會有一分：前後兩段都連打了好幾拍、隔得又不久，多半是中間看不到球、被拆開了。
 
     從最前面的那一段開始算拍；後半段是第幾拍開始的不知道，只知道還沒打完。"""
@@ -234,7 +244,7 @@ def parts(plays: list[Play], serve: str | None) -> tuple[Play | None, Play | Non
         p = q
     while q := near(plays, last, 1):
         last = q
-    return p, None if last is p else last
+    return received(p, serve, scene), None if last is p else last
 
 
 def between(p: Play, later: Play, scene) -> list[float] | None:
@@ -307,9 +317,28 @@ def unseen(p: Play, winner: str, scene) -> float | None:
     if e.kind != "end" or p.shots[-1]["side"] == winner or c is None or not len(c):
         return None
     i = min(int(e.t * scene.fps), len(scene.t) - 1)
-    near = min((float(np.hypot(*(scene.feet[z][i] - e.pos[:2]))) for z in ((1, 2) if winner == NEAR else (3, 4)) if z in scene.feet), default=99.0)
+    near = min((float(np.nan_to_num(np.hypot(*(scene.feet[z][i] - e.pos[:2])), nan=99)) for z in ((1, 2) if winner == NEAR else (3, 4)) if z in scene.feet), default=99.0)
     at = float(np.interp(e.t * scene.fps, np.arange(len(scene.t)), scene.t))
     return at if near < BESIDE and np.abs(c - at).min() < QUIET else None
+
+
+def taped(p: Play, scene) -> bool:
+    """最後一拍碰球的地方就在網子上，那一隊的兩個人又都搆不到：是球碰到網子，不是有人打。"""
+    x = p.shots[-1]
+    i, who = min(int(x["t"] * scene.fps), len(scene.t) - 1), (1, 2) if x["side"] == NEAR else (3, 4)
+    far = [float(np.hypot(*(scene.feet[z][i] - x["contact"][:2]))) for z in who if z in scene.feet]
+    return abs(x["contact"][1] - 22) < TAPE and len(far) == 2 and all(v > ALONE for v in far)  # 有人沒看到（nan）就不算
+
+
+def answered(plays: list[Play], p: Play) -> float | None:
+    """說這一分結束了，可是對方很快又打了一拍，球也看得很清楚：擦網過去了、或是落在線上，其實還在打。→ 結束之後幾秒。"""
+    for q in plays:
+        if q is p or not q.shots or not q.raw or q.shots[0]["side"] == p.shots[-1]["side"]:
+            continue
+        gone, out = q.shots[0]["at"] - p.over, next((f for f in q.raw.flights if f.t0 > q.shots[0]["t"] - 0.02), None)
+        if q.shots[0]["at"] > p.shots[-1]["at"] and gone < ANSWER and out is not None and out.n_obs >= CLEAR:
+            return gone
+    return None
 
 
 def grazed(p: Play, scene) -> float | None:
@@ -394,7 +423,7 @@ def short(r: dict, plays: list[Play], end: tuple[str | None, float], scene) -> t
     """要不要再往前、往後多看一點：這一分被切斷了，或整段都沒看到球。"""
     serve = r["auto"].get("serve", {}).get("v")
     side = None if end[0] is None or serve not in ("A", "B") else end[0] if serve == "A" else other_side(end[0])
-    p, later = parts(plays, side)
+    p, later = parts(plays, side, scene)
     return (True, True) if p is None else (broken(p, missing(p, side)[0], scene, 5.0)[0], broken(later or p, 0, scene)[1])
 
 
@@ -404,28 +433,33 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     board = {f: r["auto"].get(f, {}).get("v") for f in ("serve", "winner")}
     team = {} if end[0] is None else {end[0]: "A", other_side(end[0]): "B"}
     (serve, winner), told = sides(r, end), board["winner"] in ("A", "B")
-    p, later = parts(plays, serve)
+    p, later = parts(plays, serve, scene)
     if p is None:
         note = remark(p, 0, "", scene)
         return {**{f: cell(UNSURE, "低", "這一段看不出球路" + (f"（{note}）" if note else "")) for f in SHOTS}, **({"note": cell(note, "中")} if note else {})}, []
     doubt: list[tuple[float, str]] = []
+    clash: list[str] = []  # 和看到的拍數互相矛盾的證據：有的話，這個拍數不可能對
     last = None  # 最後一拍看不到球、只聽到聲音的話，是第幾秒
-    if not later and scene and passed(p) and (q := without_last(p, scene.feet, scene.fps, scene.t, scene.ball)) and q.shots and q.winner in (None, winner or q.winner):
+    if not later and scene and (by := passed(p) or taped(p, scene)) and (q := without_last(p, scene.feet, scene.fps, scene.t, scene.ball)) and q.shots and q.winner in (None, winner or q.winner):
+        by = "球的方向沒有變，當成只是從旁邊經過" if passed(p) else "是球碰到網子，旁邊沒有人"
         p = q
-        doubt.append((0.6, "最後還有一下，球的方向沒有變，當成只是從旁邊經過，沒有算進去"))
+        doubt.append((0.6, f"最後還有一下，{by}，沒有算進去"))
     gap = between(p, later, scene) if later and scene else None  # 中間看不到的那幾拍
     if later:
         away = f"打到一半有 {later.shots[0]['at'] - p.shots[-1]['at']:.0f} 秒看不到球"
         doubt.append((2.0, f"{away}，後面又還在打") if gap is None else (0.6, f"{away}，照前後的球路和兩隊輪流打，推算中間{'打了 %d 拍' % len(gap) if gap else '沒有漏掉'}"))
         if gap is not None and winner and later.winner != winner:
-            doubt.append((0.6, "看不出最後一球落在哪裡，沒辦法和得分隊核對") if later.winner is None else (2.0, "球路看起來的得分隊和計分板不一樣，可能少算或多算一拍"))
+            if later.winner:
+                clash.append(f"照球路看是{_team(team, later.winner)}得分，和計分板不一樣")
+            else:
+                doubt.append((0.6, "看不出最後一球落在哪裡，沒辦法和得分隊核對"))
     elif winner and p.winner and winner != p.winner:  # 對不上：最後碰的那一下，可能是球死了之後順手碰的
         q = without_last(p, scene.feet, scene.fps, scene.t, scene.ball) if scene else None
         if q is not None and q.shots and q.winner == winner:
             p, touched = q, True
             doubt.append((0.6, "最後還有人碰了一下球，看起來已經死球，沒有算進去"))
         else:
-            doubt.append((2.0, f"照球路看是{_team(team, p.winner)}得分，和計分板不一樣，可能少算或多算一拍"))
+            clash.append(f"照球路看是{_team(team, p.winner)}得分，和計分板不一樣")
     elif winner and not p.winner and scene and (last := unseen(p, winner, scene)):
         doubt.append((0.6, "最後一拍看不到球：球飛到得分的那一隊手邊的時候有擊球聲，所以多算一拍"))
     elif winner == p.shots[-1]["side"] and scene and (last := grazed(p, scene)):
@@ -436,6 +470,8 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
             doubt.append((1.0, "看不到球之後又有人碰球，後面可能少算了"))
     elif not told and not p.winner:
         doubt.append((1.0, "看不出最後一球落在哪裡，也沒有計分板可以核對"))
+    if last is None and (later or p).winner and (gone := answered(plays, later or p)) is not None:
+        clash.append(f"看起來結束之後 {max(gone, 0):.1f} 秒，對方又打了一拍，其實還沒結束")
     if (raw := (later or p).raw) and raw.extra > 0.5:
         doubt.append((0.6 + min(1.0, raw.extra / 10), "最後一拍怎麼結束，看起來有兩種可能，選了和計分板對得上的那一種"))
     if scene is not None and turned_over(p, scene):
@@ -465,7 +501,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         doubt.append((1.0, "最後一拍貼著網子，可能只是球碰到網子、不是有人打（那就要少一拍）"))
     early, late = adrift(plays, p.shots[0]["at"], (later or p).over, scene) if scene else (0.0, 0.0)
     if late > LATE:
-        doubt.append((2.0, f"打完之後還有 {late:.0f} 秒看得到球在飛，後面可能少算了"))
+        clash.append(f"看起來結束之後，還有 {late:.0f} 秒看得到球在飛")
     if early > EARLY:
         doubt.append((1.0, f"第一拍之前還有 {early:.0f} 秒看得到球在飛，前面可能少算了"))
     seen = lost + len(p.shots)
@@ -479,7 +515,7 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
     total = seen + (last is not None) if gap is None else resume + len(later.shots)
     if late <= LATE and (why := hasty(later or p, total, late, scene) if scene else ""):
         doubt.append((0.6, why))
-    bad = sum(d for d, _ in doubt)
+    bad = 2.0 * len(clash) + sum(d for d, _ in doubt)
     level = "高" if bad < 0.5 else "中" if bad < 1.4 else "低"
     out = {"total": cell(total, level, "；".join(w for _, w in doubt))}
     if scene and total >= 5:  # 讀不到計分板：看到誰發球，就是誰
@@ -535,6 +571,15 @@ def fill(r: dict, plays: list[Play], end: tuple[str | None, float], scene=None) 
         for f, v in (("net", "沒到"), ("third", EMPTY), ("fourth", "結束"), ("fifth", "無"), ("net", "無")):  # 後面還會不會有，不知道
             if out.get(f, {}).get("v") == v:
                 out[f] = cell(UNSURE, "低", why)
+    elif clash:  # 少算或多算了，差幾拍不知道：不猜
+        why = "；".join(clash)
+        out["total"] = cell(UNSURE, "低", f"看到 {total} 拍，但{why}")
+        out["end"].update(c="低", why=why)
+        for f, v in (("third", EMPTY), ("fourth", "結束"), ("fifth", "無"), ("net", "無")):  # 照總拍數推的，也不能算
+            if out.get(f, {}).get("v") == v:
+                out[f] = cell(UNSURE, "低", why)
+        if out.get("net", {}).get("v") == "沒到":
+            out["net"].update(c="低", why=why)
     if note := remark(p, lost, replay, scene):
         out["note"] = cell(note, "高" if replay else "中")
     if began or halfway or (replay == "start" and not back):  # 只看到後半段，不知道第一個看到的是第幾拍：不猜

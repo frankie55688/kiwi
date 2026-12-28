@@ -176,7 +176,7 @@ function draw() {
   const { match: m, sheet: s } = D, r = R()
   document.title = $('#title').textContent = m.title || '標記'; $('#title').title = m.title
   const n = s.rallies.filter(r => r.state !== 'skip').length, seen = s.rallies.filter(r => r.state === 'done').length
-  $('#work').textContent = `已看 ${seen} / ${n} 分` + (m.state === 'running' ? `　軟體：${m.stage_name}${m.of ? ` ${m.done} / ${m.of}` : ` ${Math.round(100 * m.progress)}%`}` : m.state === 'queued' ? '　排隊等分析' : m.state === 'error' ? '　分析停下來了' : '')
+  $('#work').textContent = `已看 ${seen} / ${n} 分` + (m.state === 'running' ? `　軟體：${m.stage_name.split('（')[0]}${m.of ? ` ${m.done} / ${m.of}` : ` ${Math.round(100 * m.progress)}%`}` : m.state === 'queued' ? '　排隊等分析' : m.state === 'error' ? '　分析停下來了' : '')
   $('#work').title = m.message || m.note.join('\n')
   const sel = $('#filter'); if (document.activeElement !== sel) { sel.replaceChildren(...Object.entries(SHOW).filter(([k]) => k !== 'sample' || s.sample).map(([k, t]) => { const o = el('option', '', `${t.split('（')[0]}　${k === 'all' ? n : s.rallies.filter(r => { const f = filter; filter = k; const w = wanted(r); filter = f; return w }).length} 分`); o.value = k; return o })); sel.value = filter }
   $('#blind').checked = s.blind; $('#half').classList.toggle('on', slow); $('#slow').hidden = !slow
@@ -258,7 +258,7 @@ $('#more').onclick = () => {
 $('#filter').onchange = e => {
   filter = e.target.value; e.target.blur()
   const pick = () => { const l = list().filter(wanted); if (l.length && !l.some(r => r.id === cur)) go(l[0].id); else { send([{ do: 'place', place: { id: cur, filter, slow } }]); draw(); if (!l.length) say('沒有這樣的分') } }
-  filter === 'sample' && !D.sheet.blind ? send([{ do: 'blind', on: true }], () => { pick(); say('做信度的分，軟體的答案先藏起來') }) : pick() // 先藏好再換過去，才不會先閃出來
+  filter === 'sample' ? send([{ do: 'blind', on: true }], () => { pick(); say('做信度的分，軟體的答案先藏起來') }) : pick() // 先藏好再換過去，才不會先閃出來。已經藏著也再說一次：剛按了「不隱藏」、還沒回覆的時候，這裡看到的是舊的
 }
 $('#blind').onchange = e => { const on = e.target.checked; e.target.blur(); send([{ do: 'blind', on }], () => say(on ? '軟體的答案藏起來了' : '顯示軟體的答案')) }
 function keys(code, e) {

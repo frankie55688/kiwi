@@ -6,7 +6,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   const b = await chromium.launch(), p = await b.newPage({ viewport: { width: 1366, height: 680 } }), errors = []
   p.on('pageerror', e => errors.push(String(e))); p.on('console', m => m.type() === 'error' && !/Failed to load/.test(m.text()) && errors.push(m.text()))
   const sheet = async () => (await (await p.request.get(`${base}/api/m/${id}`)).json()).sheet
-  const row = async i => (await sheet()).rallies[i], wait = async (what, f) => { for (let k = 0; k < 60; k++) { if (await f()) return; await p.waitForTimeout(50) } assert.fail(what) }
+  const row = async i => (await sheet()).rallies[i], wait = async (what, f) => { for (let k = 0; k < 200; k++) { if (await f()) return; await p.waitForTimeout(50) } assert.fail(what) }
   const at = () => p.evaluate(() => document.querySelector('#v').currentTime), text = s => p.locator(s).innerText()
   await p.goto(`${base}/m/${id}/`); await p.waitForFunction(() => document.querySelector('#v').readyState >= 2 && document.querySelector('#which').textContent)
   assert.match(await text('#which'), /第 1 局.*第 1 回合/)

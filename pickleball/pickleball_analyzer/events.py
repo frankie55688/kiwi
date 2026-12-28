@@ -25,11 +25,12 @@ class RallyTrack:
     extra: float = 0.0  # 見 decoder.Decoded.extra
     rushed: int = 0  # 見 decoder.Decoded.rushed
     whole: float = 0.0  # 見 decoder.Decoded.whole
+    joined: bool = False  # 從別的地方（計分板）知道看到的第一拍不是發球
 
     @property
     def partial(self) -> bool:
         """影片開始時（或球進入畫面時）回合已經在進行，沒看到發球。"""
-        return bool(self.events) and self.events[0].kind == "start"
+        return bool(self.events) and (self.joined or self.events[0].kind == "start")
 
     def pos(self, t: float) -> np.ndarray | None:
         for f in self.flights:

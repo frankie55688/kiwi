@@ -75,7 +75,8 @@ def test_where_the_return_lands(seen):
     assert checked >= 3
 
 
-def test_a_wrong_scoreboard_lowers_the_confidence(seen):
+def test_a_count_the_scoreboard_contradicts_is_not_given(seen):
+    """照球路看是另一隊得分：拍數一定少算或多算了，差幾拍不知道，就填「無法判斷」，把看到幾拍寫在原因裡。"""
     for s, plays, gt in seen.values():
         who, team = sides(gt), {"near": "A", "far": "B"}
         won = gt["rallies"][0]["winner"]
@@ -83,7 +84,9 @@ def test_a_wrong_scoreboard_lowers_the_confidence(seen):
         if p.winner != won:
             continue
         got, _ = cells.fill(row(team[who[0]], "AB"[team[won] == "A"]), plays, ("near", 9.0))
-        assert got["total"]["c"] == "低" and "計分板不一樣" in got["total"]["why"]
+        seen_ = cells.fill(row(team[who[0]], team[won]), plays, ("near", 9.0))[0]["total"]["v"]
+        assert (got["total"]["v"], got["total"]["c"]) == (UNSURE, "低") and "計分板不一樣" in got["total"]["why"] and f"看到 {seen_} 拍" in got["total"]["why"]
+        assert all(got[f]["v"] not in (EMPTY, "結束", "無") for f in ("third", "fourth", "fifth", "net") if f in got)  # 照總拍數推的也不能給
 
 
 def filled(s, gt, plays=None):
@@ -129,6 +132,20 @@ def piece(s, track, a, b):
     """只留第 a 到第 b 個事件：中間看不到球，一分被拆成幾段的樣子。"""
     ev = track.events[a:b + 1]
     return cells.play(RallyTrack(ev[0].t, ev[-1].t, ev, track.flights[a:b], track.rmse_px), s.feet, s.fps, s.t, s.ball)
+
+
+@pytest.mark.parametrize("seed, n", [(1504, 3), (1507, 3), (1500, 4)])
+def test_a_return_is_not_taken_for_a_serve_out_of_the_box(seed, n):
+    """沒拍到發球，接發球的人又站在底線後面：不要把接發球當成發球、說它沒有落在發球區。計分板說是另一邊發的。"""
+    s, plays, gt = watch(seed, shots=(3, 5))
+    whole = plays[0].raw
+    hit = [i for i, e in enumerate(whole.events) if e.kind == "hit"]
+    q = piece(s, whole, hit[1], len(whole.events) - 1).raw
+    p = cells.play(replace(q, events=[replace(q.events[0], role="serve"), *q.events[1:]]), s.feet, s.fps, s.t, s.ball)
+    assert p.served and p.reason == "serve_fault"  # 只看這一段的話，真的會看錯
+    got, shots = cells.fill(row(*({"near": "A", "far": "B"}[x] for x in (sides(gt)[0], gt["rallies"][0]["winner"]))), [p], ("near", 9.0), s)
+    assert got["total"]["v"] == n and [q["n"] for q in shots] == list(range(1, n + 1)) and shots[0]["c"] == "低"
+    assert "沒看到發球" in got["total"]["why"] and "計分板不一樣" not in got["total"]["why"]
 
 
 def test_a_rally_in_two_pieces_is_not_taken_for_a_short_one():
@@ -284,9 +301,9 @@ def test_a_clip_that_ends_in_the_middle_of_a_rally():
 def test_a_clip_that_starts_in_the_middle_of_a_rally():
     _, _, gt = watch(1403, shots=(9, 10))
     who, team = sides(gt), {"near": "A", "far": "B"}
-    s, plays, gt = watch(1403, start=gt["hits"][3]["t"] + 0.2, shots=(9, 10))
-    for q in (p for x in plays for p in x.shots):
-        q["at"] -= 100.0 + gt["hits"][3]["t"]  # 影片從第 4 拍打完才開始
+    s, _, gt = watch(1403, start=gt["hits"][3]["t"] + 0.2, shots=(9, 10))
+    s = replace(s, t=np.maximum(s.t - 100.0 - gt["hits"][3]["t"], 0.0))  # 影片從第 4 拍打完才開始
+    plays = [cells.play(q, s.feet, s.fps, s.t, s.ball) for q in s.rallies]
     r = {**row(team[who[0]], team[gt["rallies"][0]["winner"]]), "edge": [True, False]}
     got, shots = cells.fill(r, plays, ("near", 9.0), s)
     assert all(got[f]["v"] == UNSURE and "一開始就已經在打了" in got[f]["why"] for f in ("total", "second", "third", "fourth", "fifth", "net"))
@@ -340,6 +357,35 @@ def test_the_kind_of_a_shot_comes_from_its_path(back, mph, up, want):
     assert got["v"] == want and (got["c"] == "高" or got["why"]), (got, cells.flatness(e, f))
     if want == UNSURE:
         assert ("挑高球" if up > 30 else "抽球") in got["why"] and "吊球" in got["why"] and not any(c.isdigit() for c in got["why"])  # 說得出在哪兩種中間；不寫球速
+
+
+def test_a_hit_right_after_the_end_means_it_went_on():
+    """看起來結束了，對方卻馬上又打一拍，球也看得很清楚：擦網過去了，其實還在打。這個拍數不可能對，就不要填。"""
+    s, plays, gt = watch(1410, shots=(4, 5))
+    p, before = plays[0], filled(s, gt, plays)["total"]
+    assert before["c"] == "高" and p.winner
+
+    def extra(gap, side=None, seen=20):
+        t = p.over + gap
+        hit = {**p.shots[-1], "side": side or cells.other_side(p.shots[-1]["side"]), "at": t, "t": t}
+        return cells.Play([hit], True, t, t + 1, raw=RallyTrack(t, t + 1, [], [SimpleNamespace(t0=t, t1=t + 1, n_obs=seen)], 0.5))
+
+    got = filled(s, gt, [p, extra(0.5)])
+    assert got["total"]["v"] == UNSURE and got["total"]["c"] == "低" and "又打了一拍" in got["total"]["why"] and f"看到 {before['v']} 拍" in got["total"]["why"]
+    assert got["second"] == filled(s, gt, plays)["second"] and got["third"] == filled(s, gt, plays)["third"]  # 前面幾拍都看到了，照填
+    assert got["end"]["c"] == "低"
+    for q in (extra(4.0), extra(0.5, p.shots[-1]["side"]), extra(0.5, seen=3)):  # 隔很久、同一隊撿球、只閃過幾張：不算
+        assert filled(s, gt, [p, q])["total"]["c"] == "高"
+
+
+def test_a_ball_on_the_tape_with_nobody_near_is_not_a_shot():
+    """最後一拍就在網子上，那一隊的人都搆不到：是球碰到網子。有人在旁邊、或有人沒看到，就不能這樣說。"""
+    def tape(y=22.2, feet=((8.0, 11.0), (14.0, 10.0))):
+        p = cells.Play([{"t": 1.0, "side": "near"}, {"t": 2.0, "side": "far", "contact": [10.0, y, 2.7]}])
+        return cells.taped(p, SimpleNamespace(fps=30, t=np.arange(90) / 30, feet={3 + k: np.tile(q, (90, 1)) for k, q in enumerate(feet)}))
+
+    assert tape() and not tape(y=18.5) and not tape(feet=((8.0, 11.0), (11.0, 17.0)))
+    assert not tape(feet=((8.0, 11.0), (np.nan, np.nan))) and not tape(feet=((8.0, 11.0),))
 
 
 def test_a_shot_answered_at_once_was_hit_hard():
