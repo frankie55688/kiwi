@@ -133,7 +133,7 @@ def test_from_a_video_file_to_a_marked_table(made):
     assert r.status == 200 and json.loads(data)["fields"]["serve"]["n"] == len(truth)
 
     rep = c.get("/api/report")
-    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None, "peeked": 0} and rep["mixed"] is False
+    assert rep["old"]["fields"]["serve"]["n"] == len(truth) and rep["tuned"] == {"blind": None, "old": None, "peeked": 0, "teams": {"A": "A 隊", "B": "B 隊"}} and rep["teams"] == {"A": "計分板上面那一隊", "B": "計分板下面那一隊"} and rep["mixed"] is False
     j = c.desk.new("另一場", "x.mp4").id  # 不同版程式算的兩場，不可以合起來看
     assert [q["id"] for q in c.get("/api/report")["matches"]] == [i]  # 還沒有切出任何一分的，不列
     c.desk.sheets[j] = {**json.loads(json.dumps(c.desk.sheet(c.desk.matches[i]))), "about": {"code": "舊版"}}

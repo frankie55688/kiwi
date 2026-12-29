@@ -21,21 +21,22 @@
 </div>
 <div id="desk">
   <section id="left">
-    <div id="screen"><video id="v" playsinline preload="auto"></video><div id="tags"><div id="slow" hidden>0.5 倍速</div><div id="shot" hidden></div></div><div id="wait" hidden></div></div>
+    <div id="screen"><video id="v" playsinline preload="auto"></video><div id="shot" hidden></div><div id="wait" hidden></div></div>
     <div id="bar" role="slider" aria-label="這一分的時間"></div>
     <div class="keys">
       <button type="button" data-k="Space" id="play"><kbd>空白</kbd><span>播放</span></button>
-      <button type="button" data-k="Digit0"><kbd>0</kbd>重播這一分</button>
+      <button type="button" data-k="Digit0"><kbd>0</kbd>重播</button>
       <button type="button" data-k="ArrowLeft"><kbd>←</kbd>退一格</button>
       <button type="button" data-k="ArrowRight"><kbd>→</kbd>進一格</button>
-      <button type="button" data-k="KeyS" id="half"><kbd>S</kbd>0.5 倍速</button>
+      <button type="button" data-k="KeyS"><kbd>S</kbd>0.5 倍</button>
+      <button type="button" data-k="KeyD"><kbd>D</kbd>0.75 倍</button>
     </div>
     <div class="keys" id="jump"></div>
     <div id="games"></div>
     <div class="key" id="legend"><span><i class="cell"></i>還沒看</span><span><i class="cell seen"></i>看過了</span><span><i class="cell mid"></i>有中信心</span><span><i class="cell low"></i>有低信心或無法判斷</span></div>
   </section>
   <section id="right">
-    <div id="head"><h2 id="which"></h2><span id="pts" class="num"></span><span id="state"></span></div>
+    <div id="head"><h2 id="which"></h2><span id="pts"></span><span id="state"></span></div>
     <div id="hid" hidden></div>
     <div id="clash" hidden></div>
     <div id="rows"></div>

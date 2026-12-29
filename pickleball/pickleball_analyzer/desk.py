@@ -2,7 +2,7 @@
 
   python -m pickleball_analyzer mark
 
-每一場比賽一個資料夾：影片（或影片在哪裡）、found.json（軟體的答案）、marks.json（標記表，含自己的答案）、marks.log.jsonl（每一次修改，只加不改）。
+每一場比賽一個資料夾：影片（或影片在哪裡）、found.json（軟體的答案）、marks.json（標記表，含自己的答案）、marks.log.jsonl（每一次修改，只加不改）、names.json（附的比賽才有：兩隊的名字）。
 只用標準函式庫，只有這台電腦能開。分析在獨立的行程裡一場一場做；做到一半關掉，下次打開會接著做。
 """
 from __future__ import annotations
@@ -157,7 +157,9 @@ class Desk:
     def sheet(self, m: Match) -> dict:
         with self.lock:
             if m.id not in self.sheets:
-                self.sheets[m.id] = marks.load(self.path(m.id, "marks.json")) or marks.fresh()
+                s = self.sheets[m.id] = marks.load(self.path(m.id, "marks.json")) or marks.fresh()
+                for t, name in (marks.load(self.path(m.id, "names.json")) or {}).items():  # 附的比賽：兩隊的名字先寫好。自己改過、清掉的不動
+                    s["teams"].setdefault(t, {}).setdefault("name", name)
             return self.sheets[m.id]
 
     def edit(self, m: Match, ops: list[dict]) -> dict:
@@ -247,7 +249,7 @@ class Desk:
             for m in ms:
                 groups.setdefault(video_id(m.source) if is_link(m.source) else (m.source, round(m.length)), []).append(m)
             once = lambda q, get: agree.pool([max(r, key=lambda x: x["rallies"]["matched"]) for g in groups.values() if (r := [x for m in g if m in q and (x := get(m))])])
-            both = lambda q: {"blind": once(q, lambda m: agree.blind(self.sheet(m))), "old": once(q, self.against), "peeked": sum(agree.peeked(self.sheet(m)) for m in q)}
+            both = lambda q: {"blind": once(q, lambda m: agree.blind(self.sheet(m))), "old": once(q, self.against), "peeked": sum(agree.peeked(self.sheet(m)) for m in q), "teams": marks.common([self.sheet(m) for m in q])}
             return {**both([m for m in ms if not m.tuned]), "tuned": both([m for m in ms if m.tuned]), "same": [[m.title or m.source for m in g] for g in groups.values() if len(g) > 1], "mixed": len({json.dumps([a.get("code"), a.get("models")], sort_keys=True) for m in ms if (a := self.sheet(m)["about"])}) > 1,
                     "matches": [{"id": m.id, "title": m.title or m.source, "tuned": m.tuned, "blind": agree.blind(self.sheet(m)), "old": self.against(m)} for m in ms]}
 

@@ -3,6 +3,7 @@
   python windows/pack.py 匹克球標記工具.zip --models 模型資料夾 [--sample 比賽資料夾 [--video 影片檔] [--source 影片連結]] [--later 比賽資料夾 影片連結]
 
 --sample 連影片一起放進去；--later 只放分析好的結果，影片太大，按「繼續」的時候才從連結下載。
+比賽資料夾裡有 names.json 的話，兩隊的名字也先寫好：{"A": "計分板上面那一隊兩個人的全名，中間用 / 隔開", "B": "下面那一隊的"}。
 
 模型資料夾裡要有 ball_eye.npz、ball_eye.onnx、yolo26n-pose.onnx（.onnx 用 python -m pickleball_analyzer.fast 轉）。
 ball_eye 是用轉播畫面訓練的，附的比賽也是轉播畫面：這個 ZIP 只能私下給人，不能放到公開的地方。
@@ -66,7 +67,7 @@ def sample(folder: str, video: str | None, source: str | None) -> tuple[dict[str
     sheet = marks.refresh(marks.fresh(), found["rallies"], found["about"], found.get("teams") or {})
     text = {"match.json": m, "found.json": found, "marks.json": sheet}
     copy = {to + name: video}
-    for f in glob.glob(os.path.join(folder, "look", "*")) + glob.glob(os.path.join(folder, "old.json")):
+    for f in [f for name in ("look/*", "old.json", "names.json") for f in glob.glob(os.path.join(folder, name))]:
         copy[to + os.path.relpath(f, folder).replace(os.sep, "/")] = f
     return {to + k: json.dumps(v, ensure_ascii=False).encode() for k, v in text.items()}, copy
 
@@ -80,8 +81,9 @@ def later(folder: str, link: str) -> dict[str, bytes]:
     found["about"]["video"] = {"link": video_id(link), "name": "從連結下載"}
     m.update(file="", source=link, state="stopped", tuned=True, message=f"這一場已經分析好了（{len(found['rallies'])} 分），只差影片。按「繼續」會下載影片，下載完就能開始標，不用再等分析。")
     text = {"match.json": m, "found.json": found, "marks.json": marks.refresh(marks.fresh(), found["rallies"], found["about"], found.get("teams") or {})}
-    if os.path.isfile(os.path.join(folder, "old.json")):  # 舊標記表：一致性報告一打開就有
-        text["old.json"] = load("old.json")
+    for name in ("old.json", "names.json"):  # 舊標記表：一致性報告一打開就有
+        if os.path.isfile(os.path.join(folder, name)):
+            text[name] = load(name)
     return {f"app/samples/{m['id']}/{k}": json.dumps(v, ensure_ascii=False).encode() for k, v in text.items()}
 
 

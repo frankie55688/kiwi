@@ -7,9 +7,12 @@ const F = {
   fourth: ['第四拍', 'R', ['高', '低', '高擋', '低擋', '落地', '結束']], fifth: ['第五拍球種', 'T', ['吊球', '抽球', '其他', '無']],
   net: ['第幾拍到網前', 'Y', null], total: ['總拍數', 'U', null], winner: ['得分隊', 'I', ['A', 'B']]
 }
+const PACE = { KeyS: .5, KeyD: .75 } // 慢速鍵；同一個鍵再按一次，回到正常速度
 const SHOW = { all: '全部', check: '要確認的（中、低信心或無法判斷）', left: '還沒看的', sample: '抽樣的（做信度）' }
-let D = null, cur = null, act = null, undo = [], slow = false, stopAt = null, typed = '', typedAt = 0, filter = 'all', asked = null
+let D = null, cur = null, act = null, undo = [], slow = 0, stopAt = null, typed = '', typedAt = 0, filter = 'all', asked = null
 const R = () => D.sheet.rallies.find(r => r.id === cur)
+const who = t => (D.sheet.teams[t] || {}).short || t, team = t => (D.sheet.teams[t] || {}).short || t + ' 隊' // 隊名；兩隊的名字還沒寫就是 A、B
+const word = (f, v) => f === 'serve' || f === 'winner' ? who(v) : v
 const mmss = t => { const m = Math.floor(t / 60), h = Math.floor(m / 60), s = (t % 60).toFixed(1).padStart(4, '0'); return (h ? h + ':' + String(m % 60).padStart(2, '0') : m) + ':' + s }
 
 // ---------------------------------------------------------------- 和伺服器說話：一個接一個送，送不出去就留著再送
@@ -33,7 +36,7 @@ async function flush() {
 let opened = false
 function begin() { // 第一次拿到這一場的資料（可能是補存之後伺服器回的）：從上次的地方接著看
   if (opened) return
-  opened = true; filter = D.sheet.place.filter || 'all'; slow = !!D.sheet.place.slow; v.src = 'video'
+  opened = true; filter = D.sheet.place.filter || 'all'; slow = D.sheet.place.slow === true ? .5 : +D.sheet.place.slow || 0; v.src = 'video'
   const l = list(); if (l.length) go((l.find(r => r.id === D.sheet.place.id) || l[0]).id, false)
 }
 async function load() {
@@ -75,14 +78,14 @@ function step(d) {
 // ---------------------------------------------------------------- 影片
 const fps = () => D.match.fps || 30
 const span = r => r.play && r.own.start == null && !(r.mine.start != null || r.mine.end != null) ? r.play : [Math.max(0, r.final.start - 1.2), r.final.end + 1]
-function start(play = true) { const r = R(); if (!r) return; stopAt = span(r)[1]; v.playbackRate = slow ? .5 : 1; v.currentTime = span(r)[0]; play ? v.play().catch(() => {}) : v.pause() }
+function start(play = true) { const r = R(); if (!r) return; stopAt = span(r)[1]; v.playbackRate = slow || 1; v.currentTime = span(r)[0]; play ? v.play().catch(() => {}) : v.pause() }
 function toggle() { if (v.paused) { const r = R(); if (r && stopAt != null && v.currentTime >= stopAt - .05) return start(); v.play().catch(() => {}) } else v.pause() }
 function nudge(d) { v.pause(); v.currentTime = Math.max(0, (Math.round(v.currentTime * fps() - .5) + d + .5) / fps()) }
 function jump(n) {
   const r = R(); if (!r) return
   const s = n === 'last' ? r.shots[r.shots.length - 1] : r.shots.find(s => s.n === n)
   if (!s) return say(r.looked ? `軟體沒有找到第 ${n} 拍` : '這一分還沒有細看完，不能跳到第幾拍')
-  stopAt = Math.max(span(r)[1], s.t + 1); v.playbackRate = slow ? .5 : 1
+  stopAt = Math.max(span(r)[1], s.t + 1); v.playbackRate = slow || 1
   const now = performance.now(), again = jump.k === r.id + n && now - jump.at < 4000 // 再按一次：停在碰到球的那一格
   jump.k = again ? '' : r.id + n; jump.at = now
   if (again) { v.pause(); v.currentTime = (Math.floor(s.t * fps()) + .5) / fps(); return say(`停在第 ${s.n} 拍碰到球的那一刻，前後可能差一兩格，用 ← → 調整`) }
@@ -105,7 +108,8 @@ function tick() {
     if (!v.paused && stopAt != null && t >= stopAt) { v.pause(); v.currentTime = stopAt }
     const s = r.hidden ? null : [...r.shots].reverse().find(s => s.t <= t + .02), box = $('#shot')
     box.hidden = !s || t - s.t > 1.6
-    if (s && !box.hidden && box.dataset.k !== r.id + s.n + (s.team || '')) { box.dataset.k = r.id + s.n + (s.team || ''); box.replaceChildren(`第 ${s.n} 拍`, ...(s.team ? [el('i', '', s.team + ' 隊')] : [])) }
+    const k = s && r.id + s.n + (s.team ? team(s.team) : '')
+    if (s && !box.hidden && box.dataset.k !== k) { box.dataset.k = k; box.replaceChildren(`第 ${s.n} 拍`, ...(s.team ? [el('i', s.team, team(s.team))] : [])) }
   }
   requestAnimationFrame(tick)
 }
@@ -180,14 +184,15 @@ function draw() {
   $('#work').textContent = `已看 ${seen} / ${n} 分` + (m.state === 'running' ? `　軟體：${m.stage_name.split('（')[0]}${m.of ? ` ${m.done} / ${m.of}` : ` ${Math.round(100 * m.progress)}%`}` : m.state === 'queued' ? '　排隊等分析' : m.state === 'error' ? '　分析停下來了' : '')
   $('#work').title = m.message || m.note.join('\n')
   const sel = $('#filter'); if (document.activeElement !== sel) { sel.replaceChildren(...Object.entries(SHOW).filter(([k]) => k !== 'sample' || s.sample).map(([k, t]) => { const o = el('option', '', `${t.split('（')[0]}　${k === 'all' ? n : s.rallies.filter(r => { const f = filter; filter = k; const w = wanted(r); filter = f; return w }).length} 分`); o.value = k; return o })); sel.value = filter }
-  $('#blind').checked = s.blind; $('#half').classList.toggle('on', slow); $('#slow').hidden = !slow
+  $('#blind').checked = s.blind; for (const k in PACE) $(`[data-k=${k}]`).classList.toggle('on', slow === PACE[k])
   games(s); $('#right').style.visibility = r ? '' : 'hidden'
   if (!r) { const w = $('#wait'); w.hidden = false; w.textContent = m.state === 'error' ? m.message : m.state === 'done' ? '這支影片裡沒有找到回合。可以播放影片，在發球的時候按 N 自己加。' : '正在切出每一分，切好就會出現在這裡'; if (m.state === 'done') w.hidden = true; return }
   const [g, k] = r.n || [0, 0]
   $('#which').textContent = r.state === 'skip' ? '這不是一分' : `第 ${g} 局　第 ${k} 回合`
-  $('#pts').replaceChildren(...(r.score ? [el('small', '', '打完'), el('b', 'A', 'A'), `${r.score[0]}  :  ${r.score[1]}`, el('b', 'B', 'B')] : []))
+  const pts = el('span', 'board num'); if (r.score) pts.append(el('b', 'A', team('A')), el('b', '', r.score[0]), el('b', 'B', team('B')), el('b', '', r.score[1])) // 上下兩排，和轉播的計分板一樣
+  $('#pts').replaceChildren(...(r.score ? ['打完', pts] : []))
   const fact = (k, t) => { const s = el('span', '', k); s.append(el('b', '', t)); return s }
-  $('#auto').replaceChildren('自動算：', fact('結束　', r.ending ? `第 ${r.ending[0]} 拍，${r.ending[1]} 隊` : '—'), fact('第三拍效果　', r.effect || '—'))
+  $('#auto').replaceChildren('自動算：', fact('結束　', r.ending ? `第 ${r.ending[0]} 拍，${team(r.ending[1])}` : '—'), fact('第三拍效果　', r.effect || '—'))
   const st = $('#state'); st.textContent = r.state === 'done' ? (r.locked ? '標完、已鎖住' : '看過了') : r.state === 'skip' ? '不算' : '還沒看'; st.className = r.state
   $('#hid').hidden = !r.hidden && !(r.locked && s.blind); $('#hid').textContent = r.hidden ? '軟體的答案藏起來了。先標完每一格，再按 Enter 看軟體的答案。' : '虛線框是軟體的答案。你原本的答案已經鎖住，之後再改的會另外記。'
   $('#clash').hidden = !r.clash.length; $('#clash').textContent = r.clash.join('。')
@@ -199,7 +204,7 @@ function rows(r) {
   const out = Object.entries(F).map(([f, [name, key]]) => {
     const row = el('div', 'row' + (act === f ? ' act' : '')), b = el('button', '', ''), chips = el('div', 'chips'), a = r.auto[f], hold = held(r, f), val = hold ? null : r.final[f]
     row.dataset.f = f; b.type = 'button'; b.append(el('kbd', '', key), name); b.onclick = () => { act = act === f ? null : f; draw() }
-    const soft = r.locked && a && !hold ? a.v : undefined, chip = (o, i) => { const c = el('button', (o === val ? 'on ' : '') + (o === UNSURE ? 'un ' : '') + (o === soft ? 'soft' : '')); c.type = 'button'; c.append(el('i', '', hint(f, o, i)), String(o)); c.setAttribute('aria-pressed', o === val); c.onclick = () => { put(f, o); act = null }; return c }
+    const soft = r.locked && a && !hold ? a.v : undefined, chip = (o, i) => { const c = el('button', (o === val ? 'on ' : '') + (o === UNSURE ? 'un ' : '') + (o === soft ? 'soft' : '')); c.type = 'button'; c.append(el('i', '', hint(f, o, i)), String(word(f, o))); if (word(f, o) !== o) c.classList.add('num'); c.setAttribute('aria-pressed', o === val); c.onclick = () => { put(f, o); act = null }; return c }
     if (f === 'total') {
       const m = el('button', 'step', '−'), p = el('button', 'step', '＋'), o = el('output', typeof val === 'number' ? 'on' : 'no', typeof val === 'number' ? val : '？'); m.type = p.type = 'button'; m.onclick = () => bump(-1); p.onclick = () => bump(1)
       chips.append(m, o, p, chip(UNSURE, 9))
@@ -208,14 +213,14 @@ function rows(r) {
     const s = el('div', 'say'), own = r.mine[f] ?? r.blind[f], tag = (t, c) => b.append(el('small', c || '', t))
     if (r.locked && a && r.own[f] != null && a.v !== (r.blind[f] ?? r.own[f])) row.classList.add('diff')
     if (!r.hidden) {
-      if (r.mine[f] != null || (own != null && !r.locked)) { tag('你改的'); s.append(a ? `軟體：${a.v}（信心${a.c}）` : '') }
-      else if (r.own[f] != null && own == null) { tag('照總拍數'); s.append(a && a.v !== r.own[f] ? `軟體：${a.v}` : '') }
+      if (r.mine[f] != null || (own != null && !r.locked)) { tag('你改的'); s.append(a ? `軟體：${word(f, a.v)}（信心${a.c}）` : '') }
+      else if (r.own[f] != null && own == null) { tag('照總拍數'); s.append(a && a.v !== r.own[f] ? `軟體：${word(f, a.v)}` : '') }
       else if (hold) tag('由你自己標')
-      else if (a && (r.kept || {})[f] != null && r.kept[f] !== a.v) { tag('你確認過'); s.append(`你確認之後，軟體重算的答案變成 ${a.v}（信心${a.c}）`) }
+      else if (a && (r.kept || {})[f] != null && r.kept[f] !== a.v) { tag('你確認過'); s.append(`你確認之後，軟體重算的答案變成 ${word(f, a.v)}（信心${a.c}）`) }
       else if (a) { if (!r.locked) r.looked || D.match.state !== 'running' || f === 'serve' || f === 'winner' ? tag('信心 ' + a.c, a.c) : tag('還在算'); s.append(a.why || '') }
       else tag(r.looked || D.match.state === 'done' ? '請自己標' : '還沒分析到')
     }
-    const body = el('div', 'body'); body.append(chips); if (s.textContent) body.append(s)
+    const body = el('div', 'body'); body.append(chips); if (f === 'serve') body.append(...pair(val)); if (s.textContent) body.append(s)
     row.append(b, body); return row
   })
   const nr = el('div', 'row'), nb = el('button'), ni = typing ? note : el('input'); nb.type = 'button'; nb.append(el('kbd', '', 'O'), '備註'); nb.onclick = () => ni.focus()
@@ -223,6 +228,11 @@ function rows(r) {
   nr.append(nb, ni); out.push(nr)
   if (typing && note.isConnected) { [...box.children].slice(0, -1).forEach((c, i) => c.replaceWith(out[i])) } else box.replaceChildren(...out)
   box.scrollTop = at
+}
+function pair(t) { // 發球隊後面：發球的是哪一對，寫全名
+  const q = D.sheet.teams[t]
+  if (who('A') === 'A') { const b = el('button', 'pair', '寫上兩隊的名字'); b.type = 'button'; b.onclick = () => $('#more').click(); return [b] }
+  return q && q.name !== q.short ? [el('div', 'pair ' + t, '發球：' + q.name)] : []
 }
 function near() { const c = $('.cell.now'); if (c && near.k !== cur) { near.k = cur; c.scrollIntoView({ block: 'nearest' }) } }
 function jumps(r) {
@@ -245,16 +255,16 @@ function games(s) {
 // ---------------------------------------------------------------- 視窗
 function dialog(...kids) { const d = $('#dlg'), f = el('form'), b = el('button', 'main', '關閉'); f.method = 'dialog'; f.append(b); d.replaceChildren(...kids, f); d.showModal(); v.pause() }
 $('#help').onclick = () => {
-  const dl = el('dl'), rows = [['空白', '播放、暫停'], ['0', '從頭重播這一分'], ['1 2 3 4 5', '跳到第幾拍，從前面一點開始播；再按一次，停在碰到球的那一格'], ['6', '跳到最後一拍'], ['S', '0.5 倍速'], ['← →', '退一格、進一格（按住 Shift 是 1 秒）'], ['Enter', '確認，到下一分'], ['⌫', '回上一分'],
+  const dl = el('dl'), rows = [['空白', '播放、暫停'], ['0', '從頭重播這一分'], ['1 2 3 4 5', '跳到第幾拍，從前面一點開始播；再按一次，停在碰到球的那一格'], ['6', '跳到最後一拍'], ['S', '0.5 倍速；再按一次，回到正常速度'], ['D', '0.75 倍速；再按一次，回到正常速度'], ['← →', '退一格、進一格（按住 Shift 是 1 秒）'], ['Enter', '確認，到下一分'], ['⌫', '回上一分'],
     ['Q W E R T Y U I', '選一個欄位；再按數字選答案。同一個鍵再按一次，換下一個答案'], ['＋ －', '總拍數加一、減一'], ['O', '寫備註'], ['[ ]', '把開始、結束時間設成現在這一刻'], ['Delete', '這不是一分（重播、熱身）；再按一次改回來'], ['N', '軟體漏掉一分：停在發球的那一刻按'], ['G', '從這一分開始是新的一局'], ['Ctrl Z', '復原']]
   for (const [k, t] of rows) { const dt = el('dt'); dt.append(...k.split(' ').map(x => el('kbd', '', x))); dl.append(dt, el('dd', '', t)) }
   dialog(el('h2', '', '按鍵說明'), dl)
 }
 $('#more').onclick = () => {
   const s = D.sheet, t = el('div'), names = el('dl')
-  for (const k of ['A', 'B']) { const i = el('input'); i.type = 'text'; i.maxLength = 40; i.value = (s.teams[k] || {}).name || ''; i.placeholder = '要不要寫名字都可以'; i.onchange = () => send([{ do: 'team', team: k, name: i.value.trim() }]); const dt = el('dt', '', k + ' 隊'), dd = el('dd', '', ((s.teams[k] || {}).where || '') + '　'); dd.append(i); names.append(dt, dd) }
+  for (const k of ['A', 'B']) { const i = el('input'); i.type = 'text'; i.maxLength = 80; i.value = (s.teams[k] || {}).name || ''; i.placeholder = 'Alex Rivera / Sam Okafor'; i.onchange = () => send([{ do: 'team', team: k, name: i.value.trim() }]); const q = el('label', '', (s.teams[k] || {}).where || k + ' 隊'), dt = el('dt'), dd = el('dd'); i.id = 'team' + k; q.htmlFor = i.id; dt.append(q); dd.append(i); names.append(dt, dd) }
   for (const f in F) { const l = el('label', 'sw'), i = el('input'); i.type = 'checkbox'; i.checked = s.fill[f] !== false; i.onchange = () => send([{ do: 'fill', field: f, on: i.checked }]); l.append(i, F[f][0]); l.style.margin = '7px 0'; t.append(l) }
-  dialog(el('h2', '', '設定'), el('h3', '', 'A 隊、B 隊是誰'), names, el('h3', '', '哪些欄位讓軟體先填'), el('p', '', '信度沒有達到 .80 的欄位，關掉就由你自己標，軟體只負責跳到那一拍。'), t, ...(D.match.note.length ? [el('h3', '', '軟體的提醒'), ...D.match.note.map(n => el('p', '', n))] : []))
+  dialog(el('h2', '', '設定'), el('h3', '', '兩隊的名字'), el('p', '', '寫兩位球員的英文全名，中間用 / 隔開。兩隊都寫好，畫面和 Excel 就會用名字，不用 A、B。'), names, el('h3', '', '哪些欄位讓軟體先填'), el('p', '', '信度沒有達到 .80 的欄位，關掉就由你自己標，軟體只負責跳到那一拍。'), t, ...(D.match.note.length ? [el('h3', '', '軟體的提醒'), ...D.match.note.map(n => el('p', '', n))] : []))
 }
 $('#filter').onchange = e => {
   filter = e.target.value; e.target.blur()
@@ -278,7 +288,7 @@ function keys(code, e) {
   if (f) { if (act === f) cycle(f, e.shiftKey ? -1 : 1); else { number.end(); act = f; typed = ''; draw(); $('.row.act').scrollIntoView({ block: 'nearest' }) } return true }
   switch (code) {
     case 'Space': toggle(); return true
-    case 'KeyS': slow = !slow; v.playbackRate = slow ? .5 : 1; send([{ do: 'place', place: { id: cur, filter, slow } }]); draw(); return true
+    case 'KeyS': case 'KeyD': slow = slow === PACE[code] ? 0 : PACE[code]; v.playbackRate = slow || 1; send([{ do: 'place', place: { id: cur, filter, slow } }]); draw(); return true
     case 'ArrowLeft': case 'ArrowRight': { const d = code === 'ArrowLeft' ? -1 : 1; e.shiftKey ? (v.currentTime = Math.max(0, v.currentTime + d)) : nudge(d); return true }
     case 'Enter': case 'NumpadEnter': if (act === 'total' && number.n) { number.end(); act = null; draw(); return true } if (!e.repeat) done(); return true
     case 'Backspace': case 'PageUp': step(-1); return true

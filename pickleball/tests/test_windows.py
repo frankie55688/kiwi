@@ -138,8 +138,11 @@ def test_an_update_never_touches_the_marks(pc, capsys):
     pc.s.main()
     assert "redone.npz" in looks() and "again.npz" not in looks()  # 同一版程式又重算了一次：附的比較新，換
     write(my, "更新", "own.npz", "2026-12-28 10:40")
+    with open(os.path.join(src, "names.json"), "w") as f:  # 新版多附了兩隊的名字：以前放過的也補上
+        f.write("名字")
     pc.s.main()
     assert "own.npz" in looks()  # 在自己的電腦重算過的比較新：留著
+    assert open(os.path.join(my, "names.json")).read() == "名字" and open(mine).read() == "我改的" and not [f for f in os.listdir(my) if f.endswith(".part")]
     os.makedirs(os.path.join(pc.s.MATCHES, "已刪除"))
     os.rename(os.path.join(pc.s.MATCHES, "s1"), os.path.join(pc.s.MATCHES, "已刪除", "s1"))
     pc.s.main()
@@ -167,6 +170,7 @@ def test_the_package(tmp_path, monkeypatch):
     (match / "found.json").write_text(json.dumps({"rallies": [{"id": "r1", "auto": auto, "shots": []}], "about": {"version": "1", "video": {"name": "s.mp4", "bytes": 5}}, "teams": {}}))
     (match / "match.json").write_text(json.dumps({"id": "0101-000000-abcd", "title": "範例", "source": "/home/me/s.mp4", "file": str(tmp_path / "s.mp4"), "state": "done"}))
     (match / "marks.json").write_text(json.dumps({"rallies": [{"id": "r1", "mine": {"serve": "B"}}]}))
+    (match / "names.json").write_text(json.dumps({"A": "Alex Rivera / Sam Okafor", "B": "Kit Moreau / Lee Tanaka"}))
     p.pack(str(tmp_path / "w.zip"), str(models), [(str(match), None, "https://example.com/v")])
     old = json.loads((match / "found.json").read_text())
     with pytest.raises(SystemExit):  # 還沒算完的，不能只附結果
@@ -177,7 +181,8 @@ def test_the_package(tmp_path, monkeypatch):
     (match / "old.json").unlink()
     z = zipfile.ZipFile(tmp_path / "l.zip")
     assert json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/old.json"))[0]["total"] == 5
-    m, got = (json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/{n}.json")) for n in ("match", "found"))
+    m, got, names = (json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/{n}.json")) for n in ("match", "found", "names"))
+    assert names["B"] == "Kit Moreau / Lee Tanaka"
     assert not any(n.endswith(".mp4") for n in z.namelist()) and m["file"] == "" and m["state"] == "stopped" and m["source"].endswith("abcdefghijk") and "只差影片" in m["message"]
     assert got["about"]["video"]["link"] == "abcdefghijk" and "s.mp4" not in json.dumps(got)
     (match / "found.json").write_text(json.dumps({**old, "about": {**old["about"], "code": "舊版"}}))
@@ -190,6 +195,7 @@ def test_the_package(tmp_path, monkeypatch):
     assert not any("__pycache__" in n or n.endswith("pickleball_analyzer/ball_eye.npz") for n in names)
     s = "app/samples/0101-000000-abcd/"
     m, sheet = json.loads(get(s + "match.json")), json.loads(get(s + "marks.json"))
+    assert json.loads(get(s + "names.json"))["A"] == "Alex Rivera / Sam Okafor"
     assert m["tuned"] is True and not m.get("note") and m["file"] == "video.mp4" and m["source"] == "https://example.com/v" and get(s + "video.mp4") == b"video"
     assert sheet["rallies"][0]["auto"] == auto and not sheet["rallies"][0]["mine"] and "/home/me" not in "".join(get(n).decode("utf-8", "ignore") for n in names if n.endswith(".json"))
     assert get("請先看.txt").startswith(b"\xef\xbb\xbf") and b"\r\n" in get("請先看.txt")

@@ -11,6 +11,11 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await p.goto(`${base}/m/${id}/`); await p.waitForFunction(() => document.querySelector('#v').readyState >= 2 && document.querySelector('#which').textContent)
   assert.match(await text('#which'), /第 1 局.*第 1 回合/)
 
+  assert.match(await text('#pts'), /A 隊\s+1\s+B 隊\s+0/); await p.locator('button.pair').click() // 兩隊的名字：寫好之後整個畫面都用名字，存的還是 A、B
+  await p.locator('#teamA').fill('Alex Rivera / Sam Okafor'); await p.locator('#teamB').fill('Kit Moreau / Lee Tanaka'); await keys(p, 'Escape'); await wait('隊名', async () => /Moreau/.test(await text('#pts')))
+  assert.match(await text('#pts'), /Rivera \/ Okafor\s+1\s+Moreau \/ Tanaka\s+0/); assert.match(await text('.row[data-f=serve]'), /Rivera \/ Okafor\s+Moreau \/ Tanaka\s+無法判斷\s+發球：Alex Rivera \/ Sam Okafor/)
+  assert.doesNotMatch(await text('#right'), /(^|[^A-Za-z])[AB]([^A-Za-z]|$)/m); assert.equal((await row(0)).final.serve, 'A')
+
   await keys(p, 'KeyE', 'Digit2'); await wait('第三拍', async () => (await row(0)).mine.third === '抽球')
   await keys(p, 'Equal'); await wait('加一拍', async () => (await row(0)).mine.total === 10)
   await keys(p, 'Control+KeyZ'); await wait('復原一次', async () => !('total' in (await row(0)).mine))
@@ -25,7 +30,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await keys(p, 'Digit3'); await p.waitForTimeout(150); assert.ok(Math.abs(await at() - (s.shots[2].t - .7)) < .5, '跳到第 3 拍')
   await keys(p, 'Digit3'); await p.waitForTimeout(150); assert.ok(await p.evaluate(() => document.querySelector('#v').paused) && Math.abs(await at() - s.shots[2].t) <= .06, '再按一次，停在碰到球的那一格')
   await keys(p, 'Digit3'); await p.waitForTimeout(100); assert.ok(!await p.evaluate(() => document.querySelector('#v').paused), '第三次又從前面播')
-  await keys(p, 'KeyS'); assert.equal(await p.evaluate(() => document.querySelector('#v').playbackRate), .5)
+  for (const [k, want] of [['KeyS', .5], ['KeyS', 1], ['KeyD', .75], ['KeyS', .5], ['KeyD', .75]]) { await keys(p, k); assert.equal(await p.evaluate(() => document.querySelector('#v').playbackRate), want); assert.equal(await p.locator('.keys .on').count(), +(want < 1)) } // 兩種慢速；同一個鍵再按一次是正常速度
   await keys(p, 'Space'); const t = await at(); await keys(p, 'ArrowRight', 'ArrowRight', 'ArrowRight'); await p.waitForTimeout(150)
   assert.ok(Math.abs(await at() - t - 3 / 10) < .11, `逐格：${await at() - t}`)
   await keys(p, 'KeyO'); await p.keyboard.type('重播遮住'); await keys(p, 'Enter'); await wait('備註', async () => (await row(1)).mine.note === '重播遮住')
@@ -36,7 +41,7 @@ const keys = async (p, ...ks) => { for (const k of ks) { await p.keyboard.press(
   await wait('斷線時改的補存進去', async () => (await row(1)).mine.third === '其他')
   await p.waitForFunction(() => document.querySelector('#v').readyState >= 1 && /第 2 回合/.test(document.querySelector('#which').textContent), null, { timeout: 5000 }) // 還有東西沒存就重新打開：畫面和影片照樣出來
   await p.reload(); await p.waitForFunction(() => document.querySelector('#which').textContent)
-  assert.match(await text('#which'), /第 2 回合/, '關掉再開，從上次的地方繼續'); assert.ok(await p.locator('#slow').isVisible())
+  assert.match(await text('#which'), /第 2 回合/, '關掉再開，從上次的地方繼續'); assert.ok(await p.locator('[data-k=KeyD].on').isVisible())
 
   await keys(p, 'Enter'); await wait('第 3 分', async () => /第 3 回合/.test(await text('#which')))
   await p.locator('#blind').click(); await wait('隱藏', async () => (await sheet()).blind)

@@ -208,6 +208,53 @@ def test_a_clip_that_shows_only_part_of_the_match():
     assert agree.pool([agree.against(sheet(whole[:15]), whole)] * 2)["rallies"]["outside"] == 210
 
 
+# ---------------------------------------------------------------- 兩隊的名字
+FULL = {"A": "Alex Rivera / Sam Okafor", "B": "Kit Moreau / Lee Tanaka"}
+
+
+def name(s, **who):
+    for t, n in (who or FULL).items():
+        marks.edit(s, {"do": "team", "team": t, "name": n})
+    return s
+
+
+@pytest.mark.parametrize("full, short", [
+    (FULL["A"], "Rivera / Okafor"), ("Alex Rivera/Sam Okafor", "Rivera / Okafor"), ("Alex Rivera ＆ Sam Okafor", "Rivera / Okafor"), ("Alex Rivera and Sam Okafor", "Rivera / Okafor"),
+    ("Rivera / Okafor", "Rivera / Okafor"), ("Andy Brand / Sandy Landon", "Brand / Landon"), ("王小明、李大華", "王小明 / 李大華"), ("Red Team", "Red Team")])
+def test_the_short_name_is_what_the_scoreboard_shows(full, short):
+    assert marks.surnames(full) == short
+
+
+def test_the_teams_are_called_by_their_names():
+    s = table([rally(0), rally(1, "B", "B"), rally(2, "A", "A")])  # 第 3 分應該還是 B 發球
+    s["rallies"][0]["auto"]["end"]["why"] = "照球路看是 A 隊得分，和計分板不一樣"
+    short = lambda: {t: q["short"] for t, q in marks.shown(s)["teams"].items()}  # noqa: E731
+    why, odd = lambda: view(s, "r000")["auto"]["end"]["why"], lambda: view(s, "r002")["clash"][0]  # noqa: E731
+    name(s, A="  Alex  Rivera / Sam Okafor ")
+    assert short() == {"A": "", "B": ""} and "A 隊得分" in why() and "應該是 B 隊發球" in odd()  # 只寫了一隊：還是 A、B，不要混著用
+    name(s, B=FULL["B"])
+    assert short() == {"A": "Rivera / Okafor", "B": "Moreau / Tanaka"} and marks.shown(s)["teams"]["A"]["name"] == FULL["A"]
+    assert "是 Rivera / Okafor 得分" in why() and "應該是 Moreau / Tanaka 發球" in odd()
+    assert view(s, "r000")["final"]["serve"] == "A" and "A 隊" in s["rallies"][0]["auto"]["end"]["why"]  # 存的一律是 A、B
+    with pytest.raises(ValueError):
+        name(s, B=FULL["A"])
+    marks.edit(s, {"do": "blind", "on": True})
+    assert "Okafor" not in json.dumps(marks.shown(s)["rallies"])  # 隱藏的時候，理由和順序的提醒都不送出去
+    marks.edit(s, {"do": "blind", "on": False})
+    marks.refresh(s, [rally(0)], {"version": "10"}, {"A": {"where": "上面"}, "B": {"where": "下面"}})
+    assert short()["B"] == "Moreau / Tanaka"
+    name(s, A="")
+    marks.refresh(s, [rally(0)], {"version": "11"}, {"A": {"where": "上面"}, "B": {"where": "下面"}})
+    assert s["teams"]["A"] == {"where": "上面", "name": ""} and short() == {"A": "", "B": ""}  # 自己清掉的，不會又跑回來
+    assert marks.called(name(table([]), A="Alex Moreau / Sam Tanaka", B=FULL["B"])) == {"A": "Alex Moreau / Sam Tanaka", "B": FULL["B"]}  # 兩隊的姓一樣：用全名
+
+
+def test_what_to_call_them_when_matches_are_put_together():
+    one, two = name(table([rally(0)])), name(table([rally(0)]), A="Bo Lindqvist / Ty Marsh", B=FULL["A"])
+    assert marks.common([one, one]) == marks.called(one) and marks.common([one, two]) == {"A": "上面", "B": "下面"}
+    assert marks.common([]) == marks.common([marks.fresh()]) == {"A": "A 隊", "B": "B 隊"}
+
+
 # ---------------------------------------------------------------- Excel
 def test_excel_round_trip(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
@@ -222,7 +269,7 @@ def test_excel_round_trip(tmp_path):
     wb = openpyxl.load_workbook(path)
     assert wb.sheetnames == ["標記表", "軟體和我的答案", "每一拍", "設定與版本"]
     rows = list(wb["標記表"].iter_rows(values_only=True))
-    assert list(rows[0]) == HEAD == ["局", "回合", "開始時間", "結束時間", "發球隊", "第二拍落點", "第三拍球種", "第四拍", "第五拍球種", "第幾拍到網前", "總拍數", "得分隊", "備註", "在第幾拍結束", "由哪一隊結束", "第三拍效果"]
+    assert list(rows[0]) == HEAD == ["局", "回合", "開始時間", "結束時間", "發球隊", "第二拍落點", "第三拍球種", "第四拍", "第五拍球種", "第幾拍到網前", "總拍數", "得分隊", "備註", "在第幾拍結束", "由哪一隊結束", "第三拍效果", "發球的是哪一對（英文全名）"]
     assert rows[1][:7] == (1, 1, "00:00:00.0", "00:00:09.0", "A", "後", "抽球") and rows[1][7] is None and rows[1][10] == 9
     assert rows[2][13:16] == (2, "B", None)
     both = list(wb["軟體和我的答案"].iter_rows(values_only=True))
@@ -234,3 +281,33 @@ def test_excel_round_trip(tmp_path):
     again = agree.read_old(str(path))  # 自己匯出的表也讀得回來
     assert [(q["serve"], q["winner"], q["total"], q["third"]) for q in again] == [("A", "B", 9, "抽球"), ("A", "A", 2, EMPTY), ("A", "B", 9, "吊球")]
     assert again[0]["start"] == 0.0 and again[1]["start"] == 20.0
+
+
+def test_excel_uses_the_names(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    from pickleball_analyzer.sheet import book
+
+    s = name(table([rally(0, "B", "B", 4, fourth="結束", fifth="無", net="無"), rally(1, "B", "A", 7), rally(2, "B", UNSURE), rally(3, "A", "A")]))
+    s["rallies"][1]["auto"]["total"]["why"] = s["rallies"][1]["shots"][0]["why"] = "照球路看是 A 隊得分"
+    put(s, "r003", "note", "A")
+    path = tmp_path / "out.xlsx"
+    path.write_bytes(book(s))
+    wb = openpyxl.load_workbook(path)
+    rows = list(wb["標記表"].iter_rows(values_only=True))
+    assert [(r[4], r[11], r[14], r[16]) for r in rows[1:4]] == [("Moreau / Tanaka", "Moreau / Tanaka", "Rivera / Okafor", FULL["B"]), ("Moreau / Tanaka", "Rivera / Okafor", "Moreau / Tanaka", FULL["B"]), ("Moreau / Tanaka", UNSURE, "Moreau / Tanaka", FULL["B"])]
+    assert rows[4][12] == "A"  # 自己寫的備註不動
+    assert [c for w in wb for r in w.iter_rows(values_only=True) for c in r if c in ("A", "B") or " A 隊" in str(c)] == ["A"]  # 四頁裡只剩那一格備註
+    again = agree.read_old(str(path))  # 讀回來：先出現的那一隊當 A，比的時候會自己對調
+    assert [(q["serve"], q["winner"]) for q in again] == [("A", "A"), ("A", "B"), ("A", UNSURE), ("B", "B")]
+    rep = agree.against(s, again)
+    assert rep["swapped"] and rep["fields"]["serve"]["agree"] == 1.0 and rep["fields"]["winner"]["agree"] == 1.0
+    wb = openpyxl.Workbook()
+    wb.active.append(["場次編號", "局", "回合", "發球隊", "得分隊", "總拍數"])
+    for m, k, sv, w in (("T1", 1, "Rivera / Okafor", "Moreau / Tanaka"), ("T1", 2, "Moreau  / Tanaka ", "Rivera / Okafor"), ("T2", 1, "Moreau / Tanaka", "Lindqvist / Marsh"), ("T3", 1, "勝隊", "負隊")):  # 一個檔案放好幾場，每一場各自配
+        wb.active.append([m, 1, k, sv, w, 5])
+    wb.save(path)
+    assert [(q["serve"], q["winner"]) for q in agree.read_old(str(path))] == [("A", "B"), ("B", "A"), ("A", "B"), ("A", "B")]
+    wb.active.append(["T1", 1, 3, "Rivera / Okafor", "Lindqvist / Marsh", 5])
+    wb.save(path)
+    with pytest.raises(ValueError, match="3 種名字"):
+        agree.read_old(str(path), "T1")

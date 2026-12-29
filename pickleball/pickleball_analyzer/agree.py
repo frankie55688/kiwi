@@ -156,7 +156,8 @@ def peeked(sheet: dict) -> int:
 # ---------------------------------------------------------------- 舊的標記表
 def read_old(path: str, match: str | None = None, teams: dict | None = None) -> list[dict]:
     """人工標記的 Excel（「回合記錄」或新的「標記表」分頁）→ [{欄位: 答案}]。
-    match：只要哪一場（場次編號開頭，例如 S1）。teams：{"勝隊": "A", "負隊": "B"}；沒給就先照這個，之後可以用 swap() 對調。"""
+    match：只要哪一場（場次編號開頭，例如 S1）。teams：{"勝隊": "A", "負隊": "B"}；沒給就先照這個，之後可以用 swap() 對調。
+    寫隊名的表也可以：每一場先出現的那一隊當成 A。"""
     import openpyxl
 
     book, teams = openpyxl.load_workbook(path, data_only=True, read_only=True), teams or {"勝隊": "A", "負隊": "B"}
@@ -171,7 +172,7 @@ def read_old(path: str, match: str | None = None, teams: dict | None = None) -> 
             q = {k: v for k, v in zip(head, row) if k and v not in (None, "")}
             if not q.get("n") or not q.get("serve") or "範例" in str(q.get("match", "")) or (match and not str(q.get("match", "")).startswith(match)):
                 continue
-            q = {k: teams.get(v, v) if k in ("serve", "winner") else int(v) if k in ("game", "n", "total") else _seconds(v) if k in ("start", "end") else v for k, v in q.items()}
+            q = {k: " ".join(str(v).split()) if k in ("serve", "winner") else int(v) if k in ("game", "n", "total") else _seconds(v) if k in ("start", "end") else v for k, v in q.items()}
             if isinstance(q.get("net"), float):
                 q["net"] = int(q["net"])
             if "third" in head and "total" in q:
@@ -179,6 +180,15 @@ def read_old(path: str, match: str | None = None, teams: dict | None = None) -> 
             out.append(q)
     finally:
         book.close()
+    for name in dict.fromkeys(q.get("match") for q in out):
+        rows, to = [q for q in out if q.get("match") == name], teams
+        seen = list(dict.fromkeys(q[k] for q in rows for k in ("serve", "winner") if q.get(k, UNSURE) != UNSURE))
+        if not any(v in teams or v in marks.TEAMS for v in seen):
+            if len(seen) > 2:
+                raise ValueError(f"發球隊、得分隊寫了 {len(seen)} 種名字（{'、'.join(seen[:4])}{'…' if len(seen) > 4 else ''}），一場只能有兩隊")
+            to = dict(zip(seen, marks.TEAMS))
+        for q in rows:
+            q.update({k: to.get(q[k], q[k]) for k in ("serve", "winner") if k in q})
     return out
 
 
@@ -199,12 +209,13 @@ def swap(rows: list[dict]) -> list[dict]:
 
 
 def against(sheet: dict, truth: list[dict]) -> dict:
-    """軟體原本的答案和舊標記表比。舊表寫的是勝隊／負隊，先看哪一隊是 A：兩種都對一次，對得上比較多的那一種。"""
+    """軟體原本的答案和舊標記表比。舊表寫的是勝隊／負隊或隊名，先看哪一隊是 A：兩種都對一次，對得上比較多的那一種。"""
     auto, ways = flat(sheet), [truth, swap(truth)]
     if not any("start" in t for t in truth):
         auto = [{k: v for k, v in r.items() if k not in ("start", "end")} for r in auto]
     seen = [way[slice(*within(auto, way))] for way in ways]
-    k = min((0, 1), key=lambda k: price(auto, seen[k]))
+    same = lambda way: sum(auto[i].get(f) == way[j].get(f) for i, j in align(auto, way) if None not in (i, j) for f in ("serve", "winner"))
+    k = min((0, 1), key=lambda k: (price(auto, seen[k]), -same(seen[k])))  # 兩邊都有時間的話，是用時間對的，代價一樣大：看發球隊、得分隊
     pairs, rep = align(auto, seen[k]), compare(auto, seen[k])
     rep["rallies"]["outside"] = len(truth) - len(seen[k])
     return {**rep, "pairs": pairs, "swapped": bool(k), "truth": seen[k]}

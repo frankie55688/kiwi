@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 UNSURE = "無法判斷"
@@ -39,6 +40,36 @@ SAME = 0.5  # 兩段時間重疊超過這個比例，就是同一分
 
 def other(team: str) -> str:
     return "B" if team == "A" else "A"
+
+
+# ---------------------------------------------------------------- 兩隊的名字（存的一律是 A、B，給人看的時候才換成名字）
+def surnames(name: str) -> str:
+    """兩位球員的全名 → 姓，和轉播的計分板一樣：Alex Rivera / Sam Okafor → Rivera / Okafor。只有一個名字的照原樣。"""
+    who = [p.split()[-1] for p in re.split(r"[/／&＆、,，+＋]|(?i:\band\b)", name) if p.strip()]
+    return " / ".join(who) if len(who) > 1 else name.strip()
+
+
+def called(sheet: dict) -> dict[str, str]:
+    """畫面和 Excel 上怎麼叫這兩隊：{"A": 姓, "B": 姓}。兩隊的名字都寫了才有；沒有就是空的，照樣用 A、B。"""
+    full = {t: (sheet["teams"].get(t) or {}).get("name") or "" for t in TEAMS}
+    if not all(full.values()):
+        return {}
+    short = {t: surnames(n) for t, n in full.items()}
+    return short if short["A"] != short["B"] else full
+
+
+def told(text: str, names: dict) -> str:
+    """句子裡的「A 隊」換成名字。"""
+    return re.sub(r" ([AB]) 隊", lambda m: f" {names[m[1]]} ", text) if names else text
+
+
+def common(sheets: list[dict]) -> dict[str, str]:
+    """幾場放在一起看的時候怎麼叫：都是同樣兩隊就用名字，不然說是計分板上的哪一隊。"""
+    names, where = [called(s) for s in sheets], [{t: (s["teams"].get(t) or {}).get("where") for t in TEAMS} for s in sheets]
+    for q in (names, where):
+        if q and q[0] and all(q[0].values()) and all(x == q[0] for x in q):
+            return q[0]
+    return {t: f"{t} 隊" for t in TEAMS}
 
 
 def valid(field: str, v) -> bool:
@@ -232,9 +263,11 @@ def edit(sheet: dict, op: dict) -> list:
         sheet["fill"][op["field"]] = bool(op.get("on"))
         return ["", "fill", op["field"], bool(op.get("on")), ""]
     if do == "team":
-        name = str(op.get("name") or "")[:40]
+        name = " ".join(str(op.get("name") or "").split())[:80]
         if op.get("team") not in TEAMS:
             raise ValueError("只有 A 隊和 B 隊")
+        if name and name == (sheet["teams"].get(other(op["team"])) or {}).get("name"):
+            raise ValueError("兩隊的名字一樣，分不出來")
         old = sheet["teams"].get(op["team"], {}).get("name")
         sheet["teams"].setdefault(op["team"], {})["name"] = name
         return ["", "team " + op["team"], old, name, ""]
@@ -316,7 +349,7 @@ def refresh(sheet: dict, found: list[dict], about: dict, teams: dict) -> dict:
     sheet["rallies"] = sorted(out, key=lambda r: _span(r)[0])
     sheet["about"] = about
     for t, v in teams.items():
-        sheet["teams"][t] = {**v, **({"name": sheet["teams"][t]["name"]} if sheet["teams"].get(t, {}).get("name") else {})}
+        sheet["teams"][t] = {**v, **{k: x for k, x in sheet["teams"].get(t, {}).items() if k == "name"}}
     return sheet
 
 
@@ -354,7 +387,7 @@ def _jumps(r: dict) -> list[dict]:
 def shown(sheet: dict) -> dict:
     """給畫面看的：加上編號、比分、對不起來的地方。隱藏模式下還沒標完的那幾分，只送隱藏的時候自己標的；
     軟體的答案（包括以前按過確認、照著改過的）根本不送出去。"""
-    num, pts, odd = number(sheet), score(sheet), order(sheet)
+    num, pts, odd, names = number(sheet), score(sheet), order(sheet), called(sheet)
     rows = []
     for r in sorted(sheet["rallies"], key=lambda r: _span(r)[0]):
         hide = sheet["blind"] and not r.get("locked")
@@ -362,7 +395,9 @@ def shown(sheet: dict) -> dict:
             r = {**{k: v for k, v in r.items() if k not in ("kept", "seen", "peeked", "earlier", "heard", "trail")}, "shots": _jumps(r),
                  "auto": {k: {"v": v["v"]} for k, v in r["auto"].items() if k in ("start", "end", "new_game")}, "mine": {k: v for k, v in r["mine"].items() if k not in JUDGED}}
         q = {**r, "n": num.get(r["id"]), "score": None if hide else pts.get(r["id"]), "effect": effect(r), "ending": ending(r),
-             "clash": clashes(r) + ([odd[r["id"]]] if r["id"] in odd and not hide else [])}
+             "clash": clashes(r) + ([told(odd[r["id"]], names)] if r["id"] in odd and not hide else [])}
+        if names:
+            q["auto"] = {f: {**a, "why": told(a["why"], names)} if a.get("why") else a for f, a in r["auto"].items()}
         if hide:
             q["hidden"] = True
         elif not all(sheet["fill"].values()):  # 沒達到標準的欄位：不先填，由自己標
@@ -370,4 +405,5 @@ def shown(sheet: dict) -> dict:
         q["final"] = {f: answer(r, f) for f in FIELDS}
         q["own"] = {f: own(r, f) for f in JUDGED}
         rows.append(q)
-    return {**{k: v for k, v in sheet.items() if k not in ("rallies", "older")}, "rallies": rows}
+    teams = {t: {**(sheet["teams"].get(t) or {}), "short": names.get(t, "")} for t in TEAMS}
+    return {**{k: v for k, v in sheet.items() if k not in ("rallies", "older")}, "teams": teams, "rallies": rows}

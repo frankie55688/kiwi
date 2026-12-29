@@ -63,7 +63,7 @@ $('#draw').onsubmit = async e => { e.preventDefault(); if (!picked.size) return 
 // ---------------------------------------------------------------- 一致性報告
 const FEW = 60  // 少於這麼多分，kappa 晃得太厲害，不能用來決定
 const pct = v => v == null ? '—' : Math.round(100 * v) + '%', dec = v => v == null ? '—' : v.toFixed(2)
-function summary(rep) {
+function summary(rep, teams) {
   const t = el('table'), h = el('tr'), len = q => Array.isArray(q) ? q.length : q
   for (const x of ['欄位', '幾分', '一致', 'kappa', '無法判斷', '只看有判斷的：一致', 'kappa']) h.append(el('th', '', x)); t.append(h)
   for (const [f, q] of Object.entries(rep.fields)) { const r = el('tr'); for (const x of [NAME[f], q.n, pct(q.agree), dec(q.kappa), pct(q.unsure), pct(q.judged.agree), dec(q.judged.kappa)]) r.append(el('td', x === NAME[f] ? '' : 'num', x)); if (q.kappa != null && q.n >= FEW) r.children[3].classList.add(q.kappa >= .8 ? 'hit' : 'miss'); t.append(r) }
@@ -71,12 +71,12 @@ function summary(rep) {
   const d = rep.fields.total && rep.fields.total.diff
   return [el('p', '', `人標 ${len(rep.rallies.truth)} 分，軟體切出 ${len(rep.rallies.auto)} 分；漏掉 ${len(rep.rallies.missed)} 分，多切 ${len(rep.rallies.extra)} 分。` + (rep.rallies.outside ? `標記表另外有 ${rep.rallies.outside} 分不在這段影片裡，沒有比。` : '') + (d ? `總拍數平均差 ${d.mean > 0 ? '+' : ''}${d.mean.toFixed(2)} 拍，不看正負平均差 ${d.abs.toFixed(2)} 拍，差 1 拍以內 ${pct(d.within1)}。` : '')), ...(few ? [el('p', 'warn', `不到 ${FEW} 分的欄位沒有上顏色：太少，數字會晃得很厲害，還不能用來決定。`)] : []), box,
     ...Object.entries(rep.fields).filter(([, q]) => q.table).map(([f, q]) => {
-      const e = el('details'), m = el('table'), top = el('tr'); e.append(el('summary', '', NAME[f] + '　混淆矩陣（直的是人，橫的是軟體）')); top.append(el('th', '', '')); q.table.labels.forEach(l => top.append(el('th', '', l))); m.append(top)
-      for (const a of q.table.labels) { const r = el('tr'); r.append(el('td', '', a)); for (const b of q.table.labels) { const n = q.table.rows[a][b]; r.append(el('td', 'num ' + (n ? a === b ? 'hit' : 'miss' : ''), n || '')) } m.append(r) } e.append(m); return e
+      const e = el('details'), m = el('table'), top = el('tr'); e.append(el('summary', '', NAME[f] + '　混淆矩陣（直的是人，橫的是軟體）')); top.append(el('th', '', '')); const word = l => (f === 'serve' || f === 'winner') && teams[l] || l; q.table.labels.forEach(l => top.append(el('th', '', word(l)))); m.append(top)
+      for (const a of q.table.labels) { const r = el('tr'); r.append(el('td', '', word(a))); for (const b of q.table.labels) { const n = q.table.rows[a][b]; r.append(el('td', 'num ' + (n ? a === b ? 'hit' : 'miss' : ''), n || '')) } m.append(r) } e.append(m); return e
     })]
 }
 function part(title, why, d) {
-  return [el('h3', '', title), ...(why ? [el('p', '', why)] : []), el('h4', '', '和你隱藏答案時標的比'), ...(d.peeked ? [el('p', 'warn', `有 ${d.peeked} 分，標之前就在畫面上看過軟體的答案，不能算信度，沒有放進來。`)] : []), ...(d.blind ? summary(d.blind) : [el('p', '', '還沒有標完的抽樣。')]), el('h4', '', '和舊標記表比'), ...(d.old ? summary(d.old) : [el('p', '', '還沒有放舊標記表。')])]
+  return [el('h3', '', title), ...(why ? [el('p', '', why)] : []), el('h4', '', '和你隱藏答案時標的比'), ...(d.peeked ? [el('p', 'warn', `有 ${d.peeked} 分，標之前就在畫面上看過軟體的答案，不能算信度，沒有放進來。`)] : []), ...(d.blind ? summary(d.blind, d.teams) : [el('p', '', '還沒有標完的抽樣。')]), el('h4', '', '和舊標記表比'), ...(d.old ? summary(d.old, d.teams) : [el('p', '', '還沒有放舊標記表。')])]
 }
 $('#rep').onclick = async () => {
   const d = await (await fetch('/api/report?' + [...picked].join())).json(), box = $('#report'); box.hidden = false

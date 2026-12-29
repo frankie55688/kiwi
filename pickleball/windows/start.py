@@ -135,6 +135,9 @@ def samples():
                         shutil.copytree(os.path.join(new, "look"), os.path.join(to, "look"), copy_function=shutil.copyfile, dirs_exist_ok=True)
                     shutil.copyfile(os.path.join(new, "found.json"), os.path.join(to, "found.json.part"))
                     os.replace(os.path.join(to, "found.json.part"), os.path.join(to, "found.json"))  # 最後才換：中間斷掉，下次會再來一次
+                if os.path.isfile(os.path.join(new, "names.json")):  # 兩隊的名字：標記表裡自己寫過的還是照自己的
+                    shutil.copyfile(os.path.join(new, "names.json"), os.path.join(to, "names.json.part"))
+                    os.replace(os.path.join(to, "names.json.part"), os.path.join(to, "names.json"))
             except OSError as e:
                 say(f"  附的比賽還沒有換成新版的答案（{e}）。先用原本的，下次打開會再試。")
             continue

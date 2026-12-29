@@ -36,10 +36,8 @@ input[type=text],input[type=number],select{background:#0d1014;border:1px solid v
 #right{border-left:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
 #screen{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/9;flex:none;max-height:calc(100vh/var(--z) - 336px);min-height:200px}
 #screen video{width:100%;height:100%;display:block;object-fit:contain}
-#tags{position:absolute;right:10px;top:10px;display:flex;align-items:center;gap:8px;pointer-events:none} /* 右上角通常是觀眾席；計分板、球員都不在那裡 */
-#shot{padding:1px 12px;border-radius:8px;background:rgba(10,12,15,.78);font-weight:700;font-size:23px}
-#shot i{font-style:normal;font-size:18px;margin-left:7px}
-#slow{padding:2px 11px;border-radius:8px;background:var(--pick);color:var(--on-pick);font-weight:700}
+#shot{position:absolute;right:10px;top:10px;pointer-events:none;padding:1px 12px;border-radius:8px;background:rgba(10,12,15,.78);font-weight:700;font-size:23px}
+#shot i{font:600 22px/1 var(--num);margin-left:9px} /* 右上角通常是觀眾席；計分板、球員都不在那裡 */
 #wait{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#000;color:var(--mute)}
 #bar{position:relative;height:42px;border-radius:8px;background:#0d1014;cursor:pointer;touch-action:none;flex:none;overflow:hidden}
 #bar .in{position:absolute;top:0;bottom:0;background:#222a34}
@@ -62,8 +60,8 @@ input[type=text],input[type=number],select{background:#0d1014;border:1px solid v
 .cell.now{outline:3px solid var(--pick);outline-offset:1px}.cell.off{opacity:.25}
 .key{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--mute);font-size:15px}.key span{display:flex;align-items:center;gap:6px}.key .cell{width:18px;height:16px}
 /* 右邊 */
-#head{padding:10px 18px 6px;display:flex;align-items:baseline;gap:6px 14px;flex-wrap:wrap}
-#head h2{font-size:27px;line-height:1.25}#head .num{font-size:24px}#head small{color:var(--mute);font-size:16px}
+#head{padding:10px 18px 6px;display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap}
+#head h2{font-size:27px;line-height:1.25}
 #state{margin-left:auto;font-size:16px;padding:1px 11px;border-radius:12px;background:var(--raise)}#state.done{background:#2f5a41}
 #hid{margin:0 18px 4px;padding:6px 12px;border-radius:8px;background:#3b3350;font-size:16px}
 #clash{margin:0 18px 4px;padding:6px 12px;border-radius:8px;background:#4c2b2b;font-size:16px}
@@ -115,5 +113,9 @@ td.hit{background:#2f5a41}td.miss{background:#4c2b2b}
 .bad{color:var(--low)!important}.sw.small{font-size:16px;color:var(--mute);margin-top:6px;width:max-content;max-width:100%;white-space:normal}
 @media(max-width:1180px){#desk{grid-template-columns:1fr;height:auto}#right{border-left:0;border-top:1px solid var(--line)}#screen{max-height:none}}
 #auto{padding:7px 18px 5px;color:var(--mute);font-size:16px;display:flex;flex-wrap:wrap;gap:0 22px}#auto b{color:var(--ink);font-weight:600}
-#pts b{margin:0 5px}#pts small{font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif;font-weight:400;margin-right:3px}#pts .A{color:var(--a)}#pts .B{color:var(--b)}
-@media(max-height:800px) and (min-width:1181px){.row{padding:1px 8px}.row>button{min-height:37px;line-height:1.15}.row>button small{font-size:14px}.chips button,.chips output{min-height:34px;height:34px}.say{font-size:14.5px;line-height:1.2}#head{padding:6px 18px 2px}#auto{padding:3px 18px 2px;font-size:15px}#foot{padding:6px 18px 8px;gap:5px}#foot .main{min-height:44px}#left{padding:10px 14px;gap:7px}#note{height:34px}}
+#pts{display:flex;align-items:center;gap:9px;color:var(--mute);font-size:16px}.board{display:grid;grid-template-columns:auto auto;gap:0 12px;font-size:20px;line-height:1;color:var(--ink)}
+.board .A,.pair.A,#shot .A{color:var(--a)}.board .B,.pair.B,#shot .B{color:var(--b)}
+.chips .num{font-size:21px;padding-left:15px}.pair{flex:1 1 260px;font-size:17px;font-weight:600;line-height:1.3}button.pair{flex:none;min-height:0;padding:0;background:none;color:var(--pick);text-decoration:underline}
+#dlg label{font-weight:400}#dlg input[type=text]{width:min(440px,60vw/var(--z))}
+@media(max-width:1400px){.keys{gap:5px}.keys button{padding:0 5px;gap:5px;word-spacing:-2px}} /* 六顆按鍵一排放得下 */
+@media(max-height:800px) and (min-width:1181px),(min-width:1700px) and (min-height:860px) and (max-height:1060px){.row{padding:1px 8px}.row>button{min-height:35px;line-height:1.07}.row>button small{font-size:14px}.chips button,.chips output{min-height:34px;height:34px}.say{font-size:14.5px;line-height:1.2}.pair{font-size:16px;line-height:1.1}#head{padding:5px 18px 1px}#auto{padding:3px 18px 2px;font-size:15px}#foot{padding:6px 18px 8px;gap:5px}#foot .main{min-height:44px}#left{padding:10px 14px;gap:7px}#note{height:34px}#shot{right:6px;top:6px;padding:0 9px;font-size:18px}#shot i{font-size:18px;margin-left:7px}}
