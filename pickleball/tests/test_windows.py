@@ -178,12 +178,17 @@ def test_the_package(tmp_path, monkeypatch):
     (match / "found.json").write_text(json.dumps({**old, "rallies": [{**old["rallies"][0], "looked": True}], "about": {**old["about"], "code": p.code()}}))
     (match / "old.json").write_text(json.dumps([{"game": 1, "n": 1, "total": 5}]))
     p.pack(str(tmp_path / "l.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
+    info = (match / "match.json").read_text()
+    (match / "match.json").write_text(json.dumps({**json.loads(info), "tuned": False}))  # 測試用的比賽：不能標成拿來調整程式的
+    p.pack(str(tmp_path / "t.zip"), str(models), [], [(str(match), "https://youtu.be/abcdefghijk")])
+    assert json.loads(zipfile.ZipFile(tmp_path / "t.zip").read(f"{p.TOP}/app/samples/0101-000000-abcd/match.json"))["tuned"] is False
+    (match / "match.json").write_text(info)
     (match / "old.json").unlink()
     z = zipfile.ZipFile(tmp_path / "l.zip")
     assert json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/old.json"))[0]["total"] == 5
     m, got, names = (json.loads(z.read(f"{p.TOP}/app/samples/0101-000000-abcd/{n}.json")) for n in ("match", "found", "names"))
     assert names["B"] == "Kit Moreau / Lee Tanaka"
-    assert not any(n.endswith(".mp4") for n in z.namelist()) and m["file"] == "" and m["state"] == "stopped" and m["source"].endswith("abcdefghijk") and "只差影片" in m["message"]
+    assert not any(n.endswith(".mp4") for n in z.namelist()) and m["tuned"] is True and m["file"] == "" and m["state"] == "stopped" and m["source"].endswith("abcdefghijk") and "只差影片" in m["message"]
     assert got["about"]["video"]["link"] == "abcdefghijk" and "s.mp4" not in json.dumps(got)
     (match / "found.json").write_text(json.dumps({**old, "about": {**old["about"], "code": "舊版"}}))
     with pytest.raises(SystemExit):  # 附的答案一定要是同一版程式算的

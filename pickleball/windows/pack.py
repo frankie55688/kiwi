@@ -3,6 +3,7 @@
   python windows/pack.py 匹克球標記工具.zip --models 模型資料夾 [--sample 比賽資料夾 [--video 影片檔] [--source 影片連結]] [--later 比賽資料夾 影片連結]
 
 --sample 連影片一起放進去；--later 只放分析好的結果，影片太大，按「繼續」的時候才從連結下載。
+match.json 裡的 tuned 寫 false，就是測試用的比賽；沒寫就當成拿來調整程式的，數字不算準確率。
 比賽資料夾裡有 names.json 的話，兩隊的名字也先寫好：{"A": "計分板上面那一隊兩個人的全名，中間用 / 隔開", "B": "下面那一隊的"}。
 
 模型資料夾裡要有 ball_eye.npz、ball_eye.onnx、yolo26n-pose.onnx（.onnx 用 python -m pickleball_analyzer.fast 轉）。
@@ -79,7 +80,7 @@ def later(folder: str, link: str) -> dict[str, bytes]:
     if found["about"].get("code") != code() or not all(r.get("looked") for r in found["rallies"]):
         raise SystemExit("附的比賽不是用這一版程式算完的，先重算再打包。")
     found["about"]["video"] = {"link": video_id(link), "name": "從連結下載"}
-    m.update(file="", source=link, state="stopped", tuned=True, message=f"這一場已經分析好了（{len(found['rallies'])} 分），只差影片。按「繼續」會下載影片，下載完就能開始標，不用再等分析。")
+    m.update(file="", source=link, state="stopped", tuned=m.get("tuned") is not False, message=f"這一場已經分析好了（{len(found['rallies'])} 分），只差影片。按「繼續」會下載影片，下載完就能開始標，不用再等分析。")
     text = {"match.json": m, "found.json": found, "marks.json": marks.refresh(marks.fresh(), found["rallies"], found["about"], found.get("teams") or {})}
     for name in ("old.json", "names.json"):  # 舊標記表：一致性報告一打開就有
         if os.path.isfile(os.path.join(folder, name)):
